@@ -1,0 +1,289 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from "vue";
+import { Channel } from "@tauri-apps/api/core";
+import { Button } from "@/components/ui/button";
+import { api, blankAi, type AiProvider, type AiSuggestion, type OllamaProgress, type Settings } from "@/lib/api";
+import { copy } from "@/lib/clipboard";
+import { useApp } from "@/stores/app";
+
+const app = useApp();
+// copia profonda di `ai`: le modifiche non devono toccare lo snapshot prima del salvataggio
+const clone = (v: Settings) => ({ ...v, ai: { ...blankAi(), ...v.ai } });
+const s = ref(clone(app.settings));
+watch(
+  () => app.settings,
+  (v) => (s.value = clone(v)),
+);
+
+// ---------- assistente AI ----------
+const providers: { id: AiProvider; label: string }[] = [
+  { id: "", label: "Disattivato" },
+  { id: "local", label: "Server locale (Ollama / LM Studio)" },
+  { id: "anthropic", label: "Anthropic (chiave API)" },
+  { id: "openai", label: "OpenAI o compatibile (chiave API)" },
+  { id: "claude_cli", label: "Claude con abbonamento (CLI claude)" },
+];
+const ai = computed(() => s.value.ai);
+const isCloud = computed(() => ["anthropic", "openai", "claude_cli"].includes(ai.value.provider));
+const hasKey = computed(() => ai.value.provider === "anthropic" || ai.value.provider === "openai");
+const hasBaseUrl = computed(() => ai.value.provider === "local" || ai.value.provider === "openai");
+const consent = computed({
+  get: () => isCloud.value && ai.value.cloud_consent === ai.value.provider,
+  set: (on: boolean) => (ai.value.cloud_consent = on ? ai.value.provider : ""),
+});
+const modelHint = computed(
+  () =>
+    ({ local: "qwen2.5-coder:1.5b", anthropic: "claude-haiku-5-5", openai: "obbligatorio (nome del modello)", claude_cli: "haiku", "": "" })[
+      ai.value.provider
+    ],
+);
+const modelOptions = computed(() =>
+  ai.value.provider === "local"
+    ? ollamaList.value
+    : ai.value.provider === "anthropic"
+      ? ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+      : ai.value.provider === "claude_cli"
+        ? ["haiku", "sonnet", "opus"]
+        : [],
+);
+const baseHint = computed(() => (ai.value.provider === "local" ? "http://127.0.0.1:11434/v1 (LM Studio: http://127.0.0.1:1234/v1)" : "https://api.openai.com/v1"));
+
+const keys = ref({ anthropic: false, openai: false });
+const keyInput = ref("");
+async function loadKeys() {
+  keys.value = (await app.run(api.aiKeysStatus())) ?? keys.value;
+}
+async function saveKey(value: string) {
+  const p = ai.value.provider;
+  if (p !== "anthropic" && p !== "openai") return;
+  if ((await app.run(api.aiKeySet(p, value))) !== undefined) keyInput.value = "";
+  await loadKeys();
+}
+
+const testing = ref(false);
+const testResult = ref<AiSuggestion | null>(null);
+const testError = ref("");
+async function saveAi() {
+  await app.saveSettings(s.value);
+}
+async function testAi() {
+  testing.value = true;
+  testResult.value = null;
+  testError.value = "";
+  await app.saveSettings(s.value);
+  try {
+    testResult.value = await api.aiTest();
+  } catch (e) {
+    testError.value = String(e);
+  } finally {
+    testing.value = false;
+  }
+}
+
+// Ollama: solo 127.0.0.1:11434
+const ollamaList = ref<string[]>([]);
+const ollamaState = ref<"unknown" | "ok" | "missing">("unknown");
+const pullName = ref("qwen2.5-coder:1.5b");
+const pulling = ref(false);
+const pullStatus = ref("");
+const pullPct = ref<number | null>(null);
+async function loadOllama() {
+  try {
+    ollamaList.value = await api.ollamaModels();
+    ollamaState.value = "ok";
+  } catch {
+    ollamaList.value = [];
+    ollamaState.value = "missing";
+  }
+}
+async function pull() {
+  const name = pullName.value.trim();
+  if (!name) return;
+  pulling.value = true;
+  pullStatus.value = "avvio...";
+  pullPct.value = null;
+  const ch = new Channel<OllamaProgress>();
+  ch.onmessage = (p) => {
+    pullStatus.value = p.status;
+    pullPct.value = p.total > 0 ? Math.round((p.completed / p.total) * 100) : null;
+  };
+  try {
+    await api.ollamaPull(name, ch);
+    pullStatus.value = `${name} scaricato.`;
+    if (!ai.value.model) ai.value.model = name;
+  } catch (e) {
+    pullStatus.value = `Download non riuscito: ${e}`;
+  } finally {
+    pulling.value = false;
+    pullPct.value = null;
+    await loadOllama();
+  }
+}
+
+onMounted(() => {
+  void loadKeys();
+  void loadOllama();
+});
+
+const oldPw = ref("");
+const newPw = ref("");
+const newPw2 = ref("");
+const msg = ref("");
+const busy = ref(false);
+async function changePassword() {
+  msg.value = "";
+  if (newPw.value.length < 10) return (msg.value = "La nuova password deve avere almeno 10 caratteri.");
+  if (newPw.value !== newPw2.value) return (msg.value = "Le nuove password non coincidono.");
+  busy.value = true;
+  const ok = (await app.run(api.changePassword(oldPw.value, newPw.value))) !== undefined;
+  busy.value = false;
+  if (ok) {
+    oldPw.value = newPw.value = newPw2.value = "";
+    msg.value = "Password cambiata.";
+  }
+}
+</script>
+
+<template>
+  <div class="mx-auto max-w-xl space-y-8 overflow-y-auto p-8">
+    <section class="space-y-4">
+      <h2 class="text-lg font-semibold">Sicurezza</h2>
+      <div class="grid grid-cols-2 gap-4">
+        <div>
+          <label class="label" for="s-lock">Blocco automatico (minuti, 0 = mai)</label>
+          <input id="s-lock" v-model.number="s.auto_lock_minutes" class="input" type="number" min="0" max="1440" />
+        </div>
+        <div>
+          <label class="label" for="s-clip">Svuota appunti dopo (secondi, 0 = mai)</label>
+          <input id="s-clip" v-model.number="s.clipboard_clear_seconds" class="input" type="number" min="0" max="3600" />
+        </div>
+      </div>
+      <Button @click="app.saveSettings(s)">Salva impostazioni</Button>
+    </section>
+
+    <section class="space-y-4" aria-labelledby="ai-title">
+      <h2 id="ai-title" class="text-lg font-semibold">Assistente AI</h2>
+      <p class="text-[12px] text-muted-foreground">
+        Suggerisce comandi per il terminale in uso. Il comando viene solo scritto nel terminale: l'esecuzione resta a te.
+      </p>
+      <div>
+        <label class="label" for="ai-provider">Provider</label>
+        <select id="ai-provider" v-model="ai.provider" class="input">
+          <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.label }}</option>
+        </select>
+      </div>
+
+      <template v-if="ai.provider">
+        <div class="grid grid-cols-2 gap-4">
+          <div>
+            <label class="label" for="ai-model">Modello</label>
+            <input id="ai-model" v-model.trim="ai.model" class="input" list="ai-models" :placeholder="modelHint" autocomplete="off" />
+            <datalist id="ai-models">
+              <option v-for="m in modelOptions" :key="m" :value="m" />
+            </datalist>
+          </div>
+          <div v-if="hasBaseUrl">
+            <label class="label" for="ai-base">Base URL</label>
+            <input id="ai-base" v-model.trim="ai.base_url" class="input" :placeholder="baseHint" autocomplete="off" />
+          </div>
+        </div>
+        <p v-if="ai.provider === 'local'" class="text-[12px] text-muted-foreground">
+          Solo indirizzi locali (127.0.0.1, ::1, localhost): nessun dato lascia il computer.
+        </p>
+        <p v-if="ai.provider === 'claude_cli'" class="text-[12px] text-muted-foreground">
+          Usa il login della CLI <code class="font-mono">claude</code> (nessuna chiave). Se non hai fatto l'accesso, esegui
+          <code class="font-mono">claude</code> una volta in un terminale.
+        </p>
+
+        <div v-if="hasKey">
+          <label class="label" for="ai-key">
+            Chiave API · <span :class="keys[ai.provider as 'anthropic' | 'openai'] ? 'text-lime' : 'text-muted-foreground'">{{
+              keys[ai.provider as "anthropic" | "openai"] ? "impostata" : "non impostata"
+            }}</span>
+          </label>
+          <div class="flex gap-2">
+            <input id="ai-key" v-model="keyInput" class="input" type="password" autocomplete="off" placeholder="incolla la nuova chiave" />
+            <Button variant="secondary" :disabled="!keyInput.trim()" @click="saveKey(keyInput)">Salva chiave</Button>
+            <Button v-if="keys[ai.provider as 'anthropic' | 'openai']" variant="ghost" @click="saveKey('')">Rimuovi</Button>
+          </div>
+          <p class="mt-1 text-[12px] text-muted-foreground">Cifrata nel vault; dopo il salvataggio non viene più mostrata.</p>
+        </div>
+
+        <div v-if="isCloud" class="space-y-2 rounded-md border border-border bg-surface-2 p-3 text-[12px]">
+          <p>
+            Il provider è un servizio esterno. Riceve <strong>solo</strong> la tua richiesta, il tipo di shell, il sistema operativo e,
+            se disponibile, la cartella corrente. Non riceve mai l'output del terminale né dati del vault.
+          </p>
+          <label class="flex items-center gap-2">
+            <input v-model="consent" type="checkbox" />
+            Attiva l'invio a questo provider
+          </label>
+        </div>
+
+        <div class="flex gap-2">
+          <Button @click="saveAi">Salva assistente</Button>
+          <Button variant="secondary" :disabled="testing || (isCloud && !consent)" @click="testAi">{{ testing ? "Prova in corso..." : "Prova" }}</Button>
+        </div>
+        <p v-if="testError" role="alert" class="text-[12px] text-danger">{{ testError }}</p>
+        <div v-if="testResult" role="status" class="space-y-1 text-[12px]">
+          <p class="text-lime">Funziona. Esempio di risposta:</p>
+          <pre class="overflow-x-auto rounded bg-surface-2 p-2 font-mono">{{ testResult.command }}</pre>
+          <p class="text-muted-foreground">{{ testResult.explanation }}</p>
+        </div>
+      </template>
+
+      <div class="space-y-2 border-t border-border pt-4">
+        <h3 class="text-sm font-semibold">Modelli Ollama</h3>
+        <template v-if="ollamaState === 'ok'">
+          <p class="text-[12px] text-muted-foreground">
+            Installati: {{ ollamaList.length ? ollamaList.join(", ") : "nessuno" }}
+          </p>
+          <div class="flex gap-2">
+            <input v-model.trim="pullName" class="input" aria-label="Modello da scaricare" :disabled="pulling" />
+            <Button variant="secondary" :disabled="pulling || !pullName" @click="pull">Scarica modello</Button>
+          </div>
+          <div v-if="pullStatus" class="space-y-1 text-[12px] text-muted-foreground" role="status">
+            <p>{{ pullStatus }}<span v-if="pullPct !== null"> · {{ pullPct }}%</span></p>
+            <progress v-if="pullPct !== null" class="w-full" max="100" :value="pullPct" />
+          </div>
+        </template>
+        <div v-else-if="ollamaState === 'missing'" class="space-y-2 text-[12px] text-muted-foreground">
+          <p>Ollama non risponde su 127.0.0.1:11434. Installalo e avvialo, poi aggiorna.</p>
+          <div class="flex items-center gap-2">
+            <code class="font-mono text-foreground">https://ollama.com/download</code>
+            <Button variant="ghost" size="sm" @click="copy('https://ollama.com/download')">Copia link</Button>
+          </div>
+        </div>
+        <Button variant="ghost" size="sm" @click="loadOllama">Aggiorna</Button>
+      </div>
+    </section>
+
+    <form class="space-y-3" @submit.prevent="changePassword">
+      <h2 class="text-lg font-semibold">Password principale</h2>
+      <p class="text-[12px] text-muted-foreground">Cambia solo la chiave che protegge il vault: i dati non vengono ricifrati.</p>
+      <div>
+        <label class="label" for="pw-old">Password attuale</label>
+        <input id="pw-old" v-model="oldPw" class="input" type="password" autocomplete="current-password" />
+      </div>
+      <div class="grid grid-cols-2 gap-4">
+        <div>
+          <label class="label" for="pw-new">Nuova password</label>
+          <input id="pw-new" v-model="newPw" class="input" type="password" autocomplete="new-password" />
+        </div>
+        <div>
+          <label class="label" for="pw-new2">Ripeti</label>
+          <input id="pw-new2" v-model="newPw2" class="input" type="password" autocomplete="new-password" />
+        </div>
+      </div>
+      <p v-if="msg" role="status" class="text-[12px] text-muted-foreground">{{ msg }}</p>
+      <Button type="submit" variant="secondary" :disabled="busy || !oldPw || !newPw">Cambia password</Button>
+    </form>
+
+    <section class="space-y-1 text-[12px] text-muted-foreground">
+      <h2 class="text-lg font-semibold text-foreground">Scorciatoie</h2>
+      <p><kbd class="font-mono">Ctrl+L</kbd> blocca · <kbd class="font-mono">Ctrl+F</kbd> cerca nel vault</p>
+      <p><kbd class="font-mono">Ctrl+Shift+C / V</kbd> copia / incolla nel terminale · clic centrale chiude una scheda</p>
+      <p><kbd class="font-mono">Ctrl + / Ctrl − / Ctrl 0</kbd> zoom dei terminali · <kbd class="font-mono">Ctrl+Shift+D</kbd> o clic destro sulla scheda per duplicarla</p>
+    </section>
+  </div>
+</template>

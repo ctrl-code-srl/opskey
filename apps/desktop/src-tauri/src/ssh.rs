@@ -1,0 +1,143 @@
+//! Connessione SSH (russh) con credenziali prese dal vault e generazione chiavi.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use russh::client;
+use russh::keys::ssh_key::{LineEnding, private::{KeypairData, RsaKeypair}};
+use russh::keys::{Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key};
+use termadv_vault::{Server, SshKey};
+
+pub struct Handler {
+    /// Impronta attesa (vuota = primo collegamento, si accetta e si registra).
+    expected: String,
+    seen: Arc<Mutex<String>>,
+}
+
+impl client::Handler for Handler {
+    type Error = russh::Error;
+
+    async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
+        let data = match key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.key_data().clone(),
+            PublicKeyOrCertificate::Certificate(c) => c.public_key().clone(),
+        };
+        let fp = data.fingerprint(HashAlg::Sha256).to_string();
+        let ok = self.expected.is_empty() || self.expected == fp;
+        *self.seen.lock().unwrap() = fp;
+        Ok(ok)
+    }
+}
+
+pub type Handle = client::Handle<Handler>;
+
+/// Esito del collegamento: la sessione e l'impronta host vista
+/// (da salvare nella voce se era il primo collegamento).
+pub struct Connected {
+    pub handle: Handle,
+    pub host_key: String,
+}
+
+pub async fn connect(server: &Server, key: Option<&SshKey>) -> Result<Connected, String> {
+    if server.host.trim().is_empty() || server.username.trim().is_empty() {
+        return Err("host e utente sono obbligatori".into());
+    }
+    let config = Arc::new(client::Config {
+        keepalive_interval: Some(Duration::from_secs(30)),
+        ..Default::default()
+    });
+    let seen = Arc::new(Mutex::new(String::new()));
+    let handler = Handler { expected: server.host_key.clone(), seen: seen.clone() };
+    let port = if server.port == 0 { 22 } else { server.port };
+    let fut = client::connect(config, (server.host.trim(), port), handler);
+    let mut handle = match tokio::time::timeout(Duration::from_secs(15), fut).await {
+        Err(_) => return Err(format!("timeout collegandosi a {}:{port}", server.host)),
+        Ok(Err(e)) => {
+            let seen = seen.lock().unwrap().clone();
+            if !server.host_key.is_empty() && !seen.is_empty() && seen != server.host_key {
+                return Err(format!(
+                    "ATTENZIONE: la chiave host è cambiata.\nAttesa: {}\nRicevuta: {seen}\nCollegamento rifiutato. Se il cambio è legittimo, svuota l'impronta host nella voce del server.",
+                    server.host_key
+                ));
+            }
+            return Err(format!("collegamento fallito: {e}"));
+        }
+        Ok(Ok(h)) => h,
+    };
+    let user = server.username.trim().to_string();
+    let mut authed = false;
+    if let Some(k) = key.filter(|k| !k.private_key.trim().is_empty()) {
+        let pass = (!k.passphrase.is_empty()).then_some(k.passphrase.as_str());
+        let kp = decode_secret_key(&k.private_key, pass).map_err(|e| format!("chiave privata non leggibile: {e}"))?;
+        let hash = handle.best_supported_rsa_hash().await.map_err(|e| e.to_string())?.flatten();
+        authed = handle
+            .authenticate_publickey(user.clone(), PrivateKeyWithHashAlg::new(Arc::new(kp), hash))
+            .await
+            .map_err(|e| e.to_string())?
+            .success();
+    }
+    if !authed && !server.password.is_empty() {
+        authed = handle.authenticate_password(user, server.password.clone()).await.map_err(|e| e.to_string())?.success();
+    }
+    if !authed {
+        return Err("autenticazione rifiutata dal server".into());
+    }
+    let host_key = seen.lock().unwrap().clone();
+    Ok(Connected { handle, host_key })
+}
+
+/// Genera una coppia di chiavi in formato OpenSSH; la privata è cifrata se `passphrase` non è vuota.
+pub fn generate_key(algorithm: &str, comment: &str, passphrase: &str) -> Result<SshKey, String> {
+    let mut rng = rand::rng();
+    let mut key = match algorithm {
+        "ed25519" => PrivateKey::random(&mut rng, Algorithm::Ed25519),
+        "rsa-4096" => RsaKeypair::random(&mut rng, 4096).and_then(|kp| PrivateKey::new(KeypairData::Rsa(kp), "")),
+        "rsa-3072" => RsaKeypair::random(&mut rng, 3072).and_then(|kp| PrivateKey::new(KeypairData::Rsa(kp), "")),
+        other => return Err(format!("algoritmo non supportato: {other}")),
+    }
+    .map_err(|e| e.to_string())?;
+    key.set_comment(comment);
+    describe(&key, algorithm, passphrase, &mut rng)
+}
+
+/// Legge una chiave privata incollata dall'utente e ne ricava pubblica e impronta.
+pub fn inspect_key(private_key: &str, passphrase: &str) -> Result<SshKey, String> {
+    let pass = (!passphrase.is_empty()).then_some(passphrase);
+    let key = decode_secret_key(private_key, pass).map_err(|e| format!("chiave non valida o passphrase errata: {e}"))?;
+    Ok(SshKey {
+        algorithm: key.algorithm().to_string(),
+        public_key: key.public_key().to_openssh().map_err(|e| e.to_string())?,
+        private_key: private_key.trim().to_string() + "\n",
+        passphrase: passphrase.to_string(),
+        fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+    })
+}
+
+fn describe(key: &PrivateKey, algorithm: &str, passphrase: &str, rng: &mut rand::rngs::ThreadRng) -> Result<SshKey, String> {
+    let public_key = key.public_key().to_openssh().map_err(|e| e.to_string())?;
+    let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
+    let stored = if passphrase.is_empty() { key.clone() } else { key.encrypt(rng, passphrase).map_err(|e| e.to_string())? };
+    Ok(SshKey {
+        algorithm: algorithm.to_string(),
+        public_key,
+        private_key: stored.to_openssh(LineEnding::LF).map_err(|e| e.to_string())?.to_string(),
+        passphrase: passphrase.to_string(),
+        fingerprint,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_key_roundtrips_with_passphrase() {
+        let k = generate_key("ed25519", "me@pc", "pass phrase").unwrap();
+        assert!(k.public_key.starts_with("ssh-ed25519 "));
+        assert!(k.private_key.contains("OPENSSH PRIVATE KEY"));
+        assert!(inspect_key(&k.private_key, "wrong").is_err());
+        let back = inspect_key(&k.private_key, "pass phrase").unwrap();
+        assert_eq!(back.fingerprint, k.fingerprint);
+        assert_eq!(back.public_key, k.public_key);
+    }
+}

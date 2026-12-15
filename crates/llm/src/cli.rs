@@ -1,0 +1,176 @@
+//! Claude con l'abbonamento dell'utente tramite la CLI ufficiale `claude`
+//! (portato da aiProjectIdea `claude_cli.rs`, ADR 0064), senza streaming:
+//! - argomenti fissi ([`cli_args`]): nessuno strumento, nessun server MCP,
+//!   nessuna impostazione utente o di progetto, nessuna sessione salvata;
+//! - il prompt va su stdin, mai negli argomenti; stderr non si legge;
+//! - tolte le variabili che cambierebbero account o destinazione ([`REMOVED_ENV`]);
+//! - cartella di lavoro neutra, perché la CLI non carichi `CLAUDE.md` di progetti.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::error::LlmError;
+
+pub const CLI_MODELS: [&str; 3] = ["haiku", "sonnet", "opus"];
+pub const CLI_DEFAULT_MODEL: &str = "haiku";
+const MAX_CLI_MODEL_LEN: usize = 100;
+const MAX_STDOUT_BYTES: u64 = 4 * 1024 * 1024;
+
+#[cfg(windows)]
+pub const CLI_EXECUTABLE: &str = "claude.exe";
+#[cfg(not(windows))]
+pub const CLI_EXECUTABLE: &str = "claude";
+
+pub const REMOVED_ENV: [&str; 9] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDECODE",
+];
+
+/// Alias o id del modello accettabile come argomento.
+pub fn valid_cli_model(model: &str) -> bool {
+    let mut chars = model.chars();
+    model.len() <= MAX_CLI_MODEL_LEN
+        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-' | '[' | ']'))
+}
+
+/// Argomenti di `claude`. Il prompt non compare qui: va su stdin.
+pub fn cli_args(model: &str, system: &str) -> Vec<String> {
+    [
+        "-p",
+        "--input-format",
+        "text",
+        "--output-format",
+        "json",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--permission-mode",
+        "dontAsk",
+        "--model",
+        model,
+        "--system-prompt",
+        system,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// `claude.exe` nel `PATH` (solo cartelle assolute) e poi in `<home>/.local/bin`.
+/// Mai script `.cmd`/`.bat`, che passerebbero da `cmd.exe`.
+pub fn resolve_cli_program(path_var: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
+    let from_path = path_var
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(CLI_EXECUTABLE));
+    let from_home = home.map(|h| h.join(".local").join("bin").join(CLI_EXECUTABLE));
+    from_path.chain(from_home).find(|p| p.is_file())
+}
+
+/// Esegue la CLI e restituisce il testo della risposta. Il timeout lo applica
+/// il chiamante: droppare la future termina il processo (`kill_on_drop`).
+pub(crate) async fn run(program: &Path, workdir: &Path, model: &str, system: &str, prompt: &str) -> Result<String, LlmError> {
+    std::fs::create_dir_all(workdir).map_err(|_| LlmError::InvalidConfig { reason: "cartella di lavoro della CLI non creabile" })?;
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(cli_args(model, system))
+        .current_dir(workdir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        // lo stderr può contenere l'eco della richiesta: non si legge
+        .stderr(std::process::Stdio::null())
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .kill_on_drop(true);
+    for key in REMOVED_ENV {
+        cmd.env_remove(key);
+    }
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+    let mut child = cmd.spawn().map_err(|_| LlmError::CliNotFound)?;
+    let mut stdin = child.stdin.take().ok_or(LlmError::CliNotFound)?;
+    let stdout = child.stdout.take().ok_or(LlmError::CliNotFound)?;
+    let write = async move {
+        let _ = stdin.write_all(prompt.as_bytes()).await;
+        // `stdin` esce di scope qui: la CLI vede la fine dell'input
+    };
+    let read = async {
+        let mut buf = Vec::new();
+        stdout.take(MAX_STDOUT_BYTES + 1).read_to_end(&mut buf).await.map(|_| buf)
+    };
+    let ((), out) = tokio::join!(write, read);
+    let out = out.map_err(|_| LlmError::CliFailed)?;
+    if out.len() as u64 > MAX_STDOUT_BYTES {
+        return Err(LlmError::ResponseTooLarge { limit: MAX_STDOUT_BYTES as usize });
+    }
+    let status = child.wait().await.map_err(|_| LlmError::CliFailed)?;
+    parse_output(&out, status.success())
+}
+
+/// Interpreta l'uscita di `--output-format json`: `{"type":"result","is_error":..,"result":".."}`.
+pub(crate) fn parse_output(stdout: &[u8], exit_ok: bool) -> Result<String, LlmError> {
+    let v: Value = match serde_json::from_slice(stdout) {
+        Ok(v) => v,
+        Err(_) if exit_ok => return Err(LlmError::InvalidResponse { reason: "uscita della CLI non riconosciuta" }),
+        Err(_) => return Err(LlmError::CliFailed),
+    };
+    let result = v["result"].as_str().unwrap_or_default();
+    let is_error = v["is_error"].as_bool().unwrap_or(false) || v["subtype"].as_str().is_some_and(|s| s != "success");
+    let lower = result.to_ascii_lowercase();
+    if lower.contains("not logged in") || lower.contains("/login") || matches!(v["api_error_status"].as_u64(), Some(401 | 403)) {
+        return Err(LlmError::CliNotLoggedIn);
+    }
+    if is_error || !exit_ok || result.is_empty() {
+        return Err(LlmError::CliFailed);
+    }
+    Ok(result.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn args_keep_prompt_out_and_disable_tools() {
+        let a = cli_args("haiku", "SYS");
+        let i = a.iter().position(|x| x == "--tools").unwrap();
+        assert_eq!(a[i + 1], "");
+        assert!(a.contains(&"--no-session-persistence".to_string()));
+        assert_eq!(a.last().unwrap(), "SYS");
+    }
+
+    #[test]
+    fn model_validation() {
+        assert!(valid_cli_model("haiku"));
+        assert!(valid_cli_model("claude-haiku-5-5"));
+        assert!(!valid_cli_model("--dangerously-skip-permissions"));
+        assert!(!valid_cli_model("a b"));
+        assert!(!valid_cli_model(""));
+    }
+
+    #[test]
+    fn output_parsing() {
+        let ok = br#"{"type":"result","subtype":"success","is_error":false,"result":"{\"command\":\"ls\"}"}"#;
+        assert_eq!(parse_output(ok, true).unwrap(), r#"{"command":"ls"}"#);
+        let login = br#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in - Please run /login"}"#;
+        assert_eq!(parse_output(login, false), Err(LlmError::CliNotLoggedIn));
+        let failed = br#"{"type":"result","subtype":"error_during_execution","is_error":false,"result":""}"#;
+        assert_eq!(parse_output(failed, true), Err(LlmError::CliFailed));
+        assert_eq!(parse_output(b"garbage", false), Err(LlmError::CliFailed));
+    }
+}

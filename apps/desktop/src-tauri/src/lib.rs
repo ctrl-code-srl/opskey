@@ -1,0 +1,458 @@
+//! termAdv: vault cifrato locale, terminali (locali e SSH) e SFTP.
+//!
+//! Il vault sbloccato vive solo in memoria (`AppState::vault`); bloccarlo
+//! azzera la chiave e chiude tutte le sessioni.
+
+mod ai;
+mod ssh;
+mod term;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use russh::ChannelMsg;
+use russh_sftp::client::SftpSession;
+use serde::Serialize;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Manager, State};
+use termadv_vault::{Item, Node, Settings, SshKey, Vault};
+
+use term::{Session, SshInput};
+
+type Res<T> = Result<T, String>;
+
+#[derive(Default)]
+struct AppState {
+    vault: Mutex<Option<Vault>>,
+    terms: Mutex<HashMap<String, Session>>,
+    sftp: Mutex<HashMap<String, Arc<Sftp>>>,
+}
+
+struct Sftp {
+    session: SftpSession,
+    _handle: ssh::Handle,
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn vault_dir(app: &AppHandle) -> Res<PathBuf> {
+    Ok(app.path().app_data_dir().map_err(err)?.join("vault"))
+}
+
+fn with_vault<T>(state: &AppState, f: impl FnOnce(&mut Vault) -> Result<T, termadv_vault::Error>) -> Res<T> {
+    let mut g = state.vault.lock().unwrap();
+    let v = g.as_mut().ok_or("vault bloccato")?;
+    f(v).map_err(err)
+}
+
+// ---------- vault ----------
+
+#[derive(Serialize)]
+struct Status {
+    exists: bool,
+    unlocked: bool,
+}
+
+#[tauri::command]
+fn vault_status(app: AppHandle, state: State<AppState>) -> Res<Status> {
+    Ok(Status { exists: termadv_vault::exists(&vault_dir(&app)?), unlocked: state.vault.lock().unwrap().is_some() })
+}
+
+#[tauri::command]
+async fn vault_create(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<()> {
+    let dir = vault_dir(&app)?;
+    let v = tauri::async_runtime::spawn_blocking(move || Vault::create(&dir, &password)).await.map_err(err)?.map_err(err)?;
+    *state.vault.lock().unwrap() = Some(v);
+    Ok(())
+}
+
+#[tauri::command]
+async fn vault_unlock(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<()> {
+    let dir = vault_dir(&app)?;
+    let v = tauri::async_runtime::spawn_blocking(move || Vault::unlock(&dir, &password)).await.map_err(err)?.map_err(err)?;
+    *state.vault.lock().unwrap() = Some(v);
+    Ok(())
+}
+
+#[tauri::command]
+fn vault_lock(state: State<AppState>) {
+    state.vault.lock().unwrap().take();
+    for (_, s) in state.terms.lock().unwrap().drain() {
+        s.close();
+    }
+    state.sftp.lock().unwrap().clear();
+}
+
+#[tauri::command]
+async fn vault_change_password(state: State<'_, AppState>, old: String, new: String) -> Res<()> {
+    // la derivazione Argon2 è lenta ma rara: si tiene il lock per non salvare in parallelo
+    with_vault(&state, |v| v.change_password(&old, &new))
+}
+
+#[derive(Serialize)]
+struct Snapshot {
+    nodes: Vec<Node>,
+    items: Vec<Item>,
+    settings: Settings,
+}
+
+/// Albero e voci senza segreti: i valori si chiedono uno per uno con `item_get`.
+#[tauri::command]
+fn vault_snapshot(state: State<AppState>) -> Res<Snapshot> {
+    with_vault(&state, |v| {
+        Ok(Snapshot {
+            nodes: v.data.nodes.clone(),
+            items: v.data.items.iter().map(Item::redacted).collect(),
+            settings: v.data.settings.clone(),
+        })
+    })
+}
+
+#[tauri::command]
+fn item_get(state: State<AppState>, id: String) -> Res<Item> {
+    with_vault(&state, |v| v.item(&id).cloned())
+}
+
+#[tauri::command]
+fn item_save(state: State<AppState>, item: Item) -> Res<Item> {
+    with_vault(&state, |v| v.save_item(item))
+}
+
+#[tauri::command]
+fn item_delete(state: State<AppState>, id: String) -> Res<()> {
+    with_vault(&state, |v| v.delete_item(&id))
+}
+
+#[tauri::command]
+fn node_save(state: State<AppState>, node: Node) -> Res<Node> {
+    with_vault(&state, |v| v.save_node(node))
+}
+
+#[tauri::command]
+fn node_delete(state: State<AppState>, id: String) -> Res<()> {
+    with_vault(&state, |v| v.delete_node(&id))
+}
+
+#[tauri::command]
+fn settings_save(state: State<AppState>, settings: Settings) -> Res<()> {
+    with_vault(&state, |v| {
+        v.data.settings = settings;
+        v.save()
+    })
+}
+
+#[tauri::command]
+fn file_import(state: State<AppState>, path: String, node_id: Option<String>) -> Res<Item> {
+    let p = PathBuf::from(&path);
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).ok_or("percorso non valido")?;
+    let bytes = zeroize::Zeroizing::new(std::fs::read(&p).map_err(err)?);
+    with_vault(&state, |v| v.import_file(node_id, name, &bytes))
+}
+
+/// Scrive una copia in chiaro dove sceglie l'utente (dialogo di salvataggio).
+#[tauri::command]
+fn file_export(state: State<AppState>, id: String, path: String) -> Res<()> {
+    let bytes = with_vault(&state, |v| v.read_file(&id))?;
+    std::fs::write(path, bytes.as_slice()).map_err(err)
+}
+
+/// Testo di un file del vault, per l'anteprima (solo se UTF-8 e sotto 2 MB).
+#[tauri::command]
+fn file_text(state: State<AppState>, id: String) -> Res<Option<String>> {
+    let bytes = with_vault(&state, |v| v.read_file(&id))?;
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Ok(None);
+    }
+    Ok(std::str::from_utf8(&bytes).ok().map(str::to_string))
+}
+
+/// Markdown → HTML; l'HTML grezzo nel testo viene mostrato come testo (niente script).
+#[tauri::command]
+fn markdown_html(text: String) -> String {
+    use pulldown_cmark::{Event, Options, Parser, html};
+    let parser = Parser::new_ext(&text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS)
+        .map(|e| match e {
+            Event::Html(h) | Event::InlineHtml(h) => Event::Text(h),
+            e => e,
+        });
+    let mut out = String::new();
+    html::push_html(&mut out, parser);
+    out
+}
+
+// ---------- chiavi ----------
+
+#[tauri::command]
+async fn ssh_keygen(algorithm: String, comment: String, passphrase: String) -> Res<SshKey> {
+    tauri::async_runtime::spawn_blocking(move || ssh::generate_key(&algorithm, &comment, &passphrase)).await.map_err(err)?
+}
+
+#[tauri::command]
+fn ssh_key_inspect(private_key: String, passphrase: String) -> Res<SshKey> {
+    ssh::inspect_key(&private_key, &passphrase)
+}
+
+/// Legge una chiave privata dal disco (es. `~/.ssh/id_ed25519`) e la verifica con la passphrase.
+#[tauri::command]
+fn ssh_key_read(path: String, passphrase: String) -> Res<SshKey> {
+    let meta = std::fs::metadata(&path).map_err(err)?;
+    if meta.len() > 64 * 1024 {
+        return Err("il file è troppo grande per essere una chiave privata".into());
+    }
+    let text = zeroize::Zeroizing::new(std::fs::read_to_string(&path).map_err(|_| "il file non è una chiave di testo".to_string())?);
+    if text.trim_start().starts_with("ssh-") {
+        return Err("questa è una chiave pubblica (.pub): scegli il file senza estensione".into());
+    }
+    ssh::inspect_key(&text, &passphrase)
+}
+
+// ---------- terminali ----------
+
+#[tauri::command]
+fn shell_profiles() -> Vec<term::Profile> {
+    term::profiles()
+}
+
+fn remove_term(app: &AppHandle, id: &str) {
+    app.state::<AppState>().terms.lock().unwrap().remove(id);
+}
+
+#[tauri::command]
+fn term_open_local(app: AppHandle, state: State<AppState>, profile: String, cols: u16, rows: u16, on_data: Channel<InvokeResponseBody>) -> Res<String> {
+    if state.vault.lock().unwrap().is_none() {
+        return Err("vault bloccato".into());
+    }
+    let id = termadv_vault::new_id();
+    let (app2, id2) = (app.clone(), id.clone());
+    let s = term::spawn_local(&profile, cols, rows, on_data, move || remove_term(&app2, &id2))?;
+    state.terms.lock().unwrap().insert(id.clone(), s);
+    Ok(id)
+}
+
+/// Server e chiave collegata, con i segreti, letti dal vault.
+fn server_creds(state: &AppState, item_id: &str) -> Res<(termadv_vault::Server, Option<SshKey>)> {
+    with_vault(state, |v| {
+        let it = v.item(item_id)?;
+        let server = it.server.clone().ok_or(termadv_vault::Error::Invalid("la voce non è un server".into()))?;
+        let key = match &server.key_item_id {
+            Some(k) => v.item(k)?.key.clone(),
+            None => None,
+        };
+        Ok((server, key))
+    })
+}
+
+async fn connect_item(state: &AppState, item_id: &str) -> Res<ssh::Handle> {
+    let (server, key) = server_creds(state, item_id)?;
+    let c = ssh::connect(&server, key.as_ref()).await?;
+    if server.host_key.is_empty() && !c.host_key.is_empty() {
+        // primo collegamento: si registra l'impronta (TOFU)
+        with_vault(state, |v| {
+            if let Some(s) = v.data.items.iter_mut().find(|i| i.id == item_id).and_then(|i| i.server.as_mut()) {
+                s.host_key = c.host_key.clone();
+            }
+            v.save()
+        })?;
+    }
+    Ok(c.handle)
+}
+
+#[tauri::command]
+async fn term_open_ssh(app: AppHandle, state: State<'_, AppState>, item_id: String, cols: u16, rows: u16, on_data: Channel<InvokeResponseBody>) -> Res<String> {
+    let handle = connect_item(&state, &item_id).await?;
+    let ch = handle.channel_open_session().await.map_err(err)?;
+    ch.request_pty(false, "xterm-256color", cols.into(), rows.into(), 0, 0, &[]).await.map_err(err)?;
+    ch.request_shell(false).await.map_err(err)?;
+    let (mut rd, wr) = ch.split();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SshInput>();
+    let id = termadv_vault::new_id();
+    state.terms.lock().unwrap().insert(id.clone(), Session::Ssh(tx));
+    let id2 = id.clone();
+    tauri::async_runtime::spawn(async move {
+        let _handle = handle; // la connessione resta viva quanto il canale
+        loop {
+            tokio::select! {
+                input = rx.recv() => match input {
+                    Some(SshInput::Data(d)) => if wr.data(&d[..]).await.is_err() { break },
+                    Some(SshInput::Resize(c, r)) => { let _ = wr.window_change(c, r, 0, 0).await; }
+                    Some(SshInput::Close) | None => { let _ = wr.close().await; break }
+                },
+                msg = rd.wait() => match msg {
+                    Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                        if !term::send(&on_data, data.to_vec()) { break }
+                    }
+                    Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) | None => break,
+                    _ => {}
+                },
+            }
+        }
+        term::send(&on_data, b"\r\n\x1b[2m[connessione chiusa]\x1b[0m\r\n".to_vec());
+        remove_term(&app, &id2);
+    });
+    Ok(id)
+}
+
+#[tauri::command]
+fn term_write(state: State<AppState>, id: String, data: String) -> Res<()> {
+    state.terms.lock().unwrap().get_mut(&id).ok_or("sessione chiusa")?.write(data.as_bytes())
+}
+
+#[tauri::command]
+fn term_resize(state: State<AppState>, id: String, cols: u16, rows: u16) {
+    if let Some(s) = state.terms.lock().unwrap().get_mut(&id) {
+        s.resize(cols, rows);
+    }
+}
+
+#[tauri::command]
+fn term_close(state: State<AppState>, id: String) {
+    if let Some(s) = state.terms.lock().unwrap().remove(&id) {
+        s.close();
+    }
+}
+
+// ---------- sftp ----------
+
+fn sftp(state: &AppState, id: &str) -> Res<Arc<Sftp>> {
+    state.sftp.lock().unwrap().get(id).cloned().ok_or_else(|| "sessione SFTP chiusa".into())
+}
+
+#[tauri::command]
+async fn sftp_open(state: State<'_, AppState>, item_id: String) -> Res<String> {
+    let handle = connect_item(&state, &item_id).await?;
+    let ch = handle.channel_open_session().await.map_err(err)?;
+    ch.request_subsystem(true, "sftp").await.map_err(err)?;
+    let session = SftpSession::new(ch.into_stream()).await.map_err(err)?;
+    let id = termadv_vault::new_id();
+    state.sftp.lock().unwrap().insert(id.clone(), Arc::new(Sftp { session, _handle: handle }));
+    Ok(id)
+}
+
+#[derive(Serialize)]
+struct Entry {
+    name: String,
+    is_dir: bool,
+    size: u64,
+    mtime: u32,
+}
+
+#[derive(Serialize)]
+struct Listing {
+    path: String,
+    entries: Vec<Entry>,
+}
+
+#[tauri::command]
+async fn sftp_list(state: State<'_, AppState>, id: String, path: String) -> Res<Listing> {
+    let s = sftp(&state, &id)?;
+    let path = s.session.canonicalize(if path.is_empty() { "." } else { &path }).await.map_err(err)?;
+    let mut entries: Vec<Entry> = s
+        .session
+        .read_dir(path.clone())
+        .await
+        .map_err(err)?
+        .map(|e| {
+            let m = e.metadata();
+            Entry { name: e.file_name(), is_dir: m.is_dir(), size: m.size.unwrap_or(0), mtime: m.mtime.unwrap_or(0) }
+        })
+        .filter(|e| e.name != "." && e.name != "..")
+        .collect();
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok(Listing { path, entries })
+}
+
+#[tauri::command]
+async fn sftp_download(state: State<'_, AppState>, id: String, remote: String, local: String) -> Res<()> {
+    let data = sftp(&state, &id)?.session.read(remote).await.map_err(err)?;
+    std::fs::write(local, data).map_err(err)
+}
+
+/// Scarica un file remoto direttamente nel vault, cifrato.
+#[tauri::command]
+async fn sftp_to_vault(state: State<'_, AppState>, id: String, remote: String, node_id: Option<String>) -> Res<Item> {
+    let data = zeroize::Zeroizing::new(sftp(&state, &id)?.session.read(remote.clone()).await.map_err(err)?);
+    let name = remote.rsplit('/').next().unwrap_or("file").to_string();
+    with_vault(&state, |v| v.import_file(node_id, name, &data))
+}
+
+#[tauri::command]
+async fn sftp_upload(state: State<'_, AppState>, id: String, local: String, remote: String) -> Res<()> {
+    let data = std::fs::read(local).map_err(err)?;
+    sftp(&state, &id)?.session.write(remote, &data).await.map_err(err)
+}
+
+#[tauri::command]
+async fn sftp_mkdir(state: State<'_, AppState>, id: String, path: String) -> Res<()> {
+    sftp(&state, &id)?.session.create_dir(path).await.map_err(err)
+}
+
+#[tauri::command]
+async fn sftp_remove(state: State<'_, AppState>, id: String, path: String, is_dir: bool) -> Res<()> {
+    let s = sftp(&state, &id)?;
+    if is_dir { s.session.remove_dir(path).await } else { s.session.remove_file(path).await }.map_err(err)
+}
+
+#[tauri::command]
+async fn sftp_rename(state: State<'_, AppState>, id: String, from: String, to: String) -> Res<()> {
+    sftp(&state, &id)?.session.rename(from, to).await.map_err(err)
+}
+
+#[tauri::command]
+fn sftp_close(state: State<AppState>, id: String) {
+    state.sftp.lock().unwrap().remove(&id);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            vault_status,
+            vault_create,
+            vault_unlock,
+            vault_lock,
+            vault_change_password,
+            vault_snapshot,
+            item_get,
+            item_save,
+            item_delete,
+            node_save,
+            node_delete,
+            settings_save,
+            file_import,
+            file_export,
+            file_text,
+            markdown_html,
+            ssh_keygen,
+            ssh_key_inspect,
+            ssh_key_read,
+            shell_profiles,
+            term_open_local,
+            term_open_ssh,
+            term_write,
+            term_resize,
+            term_close,
+            sftp_open,
+            sftp_list,
+            sftp_download,
+            sftp_to_vault,
+            sftp_upload,
+            sftp_mkdir,
+            sftp_remove,
+            sftp_rename,
+            sftp_close,
+            ai::ai_suggest,
+            ai::ai_test,
+            ai::ai_keys_status,
+            ai::ai_key_set,
+            ai::ollama_models,
+            ai::ollama_pull,
+        ])
+        .run(tauri::generate_context!())
+        .expect("errore all'avvio di termAdv");
+}

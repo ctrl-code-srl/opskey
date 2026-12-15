@@ -1,0 +1,21 @@
+[package]
+name = "termadv-llm"
+description = "Provider LLM per l'assistente dei comandi: server locale, Anthropic, OpenAI (o compatibile), CLI `claude`"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Portato in forma ridotta da aiProjectIdea `crates/llm` (stesse versioni):
+# una richiesta, una risposta; niente streaming, strumenti né conversazioni.
+# TLS: rustls con provider `ring` e certificati del sistema operativo.
+[dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "time", "process", "io-util", "macros"] }
+url = "2"

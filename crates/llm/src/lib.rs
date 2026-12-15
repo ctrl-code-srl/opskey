@@ -1,0 +1,185 @@
+//! Provider LLM per l'assistente dei comandi di termAdv: una richiesta, una
+//! risposta. Portato in forma ridotta da aiProjectIdea `crates/llm`.
+//!
+//! - [`ProviderKind::Local`]: Ollama / LM Studio (API OpenAI-compatible), solo loopback;
+//! - [`ProviderKind::Anthropic`]: API Messages con chiave dell'utente;
+//! - [`ProviderKind::OpenAi`]: OpenAI o servizio compatibile, chiave e base URL;
+//! - [`ProviderKind::ClaudeCli`]: abbonamento Claude tramite la CLI `claude`.
+//!
+//! Regole di sicurezza: timeout su ogni chiamata, nessun log di prompt o
+//! risposte, errori senza segreti né body, provider cloud solo con consenso.
+
+pub mod assist;
+mod cli;
+mod error;
+mod http;
+pub mod ollama;
+
+use std::fmt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub use assist::{Context, Suggestion};
+pub use cli::{CLI_DEFAULT_MODEL, CLI_MODELS, resolve_cli_program};
+pub use error::LlmError;
+pub use http::is_loopback_base_url;
+
+pub const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
+pub const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
+pub const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-haiku-5-5";
+
+/// Timeout di una risposta via HTTP (i modelli locali su CPU possono essere lenti).
+pub const HTTP_TIMEOUT: Duration = Duration::from_secs(90);
+/// Timeout della CLI `claude`, che ha anche l'avvio del processo.
+pub const CLI_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderKind {
+    Local,
+    Anthropic,
+    OpenAi,
+    ClaudeCli,
+}
+
+impl ProviderKind {
+    /// Id salvati nelle impostazioni del vault.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "local" => Self::Local,
+            "anthropic" => Self::Anthropic,
+            "openai" => Self::OpenAi,
+            "claude_cli" => Self::ClaudeCli,
+            _ => return None,
+        })
+    }
+
+    /// I dati lasciano il dispositivo: serve il consenso esplicito.
+    pub fn is_cloud(self) -> bool {
+        !matches!(self, Self::Local)
+    }
+}
+
+/// Configurazione risolta di una chiamata. `Debug` non mostra la chiave.
+#[derive(Clone)]
+pub struct ProviderConfig {
+    pub kind: ProviderKind,
+    /// Vuoto: modello predefinito del provider (obbligatorio per OpenAI).
+    pub model: String,
+    /// Vuoto: base URL predefinita (Anthropic e CLI la ignorano).
+    pub base_url: String,
+    pub api_key: Option<String>,
+    /// Consenso esplicito all'invio della richiesta a un provider cloud.
+    pub cloud_consent: bool,
+    /// Cartella neutra in cui avviare la CLI `claude`.
+    pub cli_workdir: PathBuf,
+}
+
+impl fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderConfig")
+            .field("kind", &self.kind)
+            .field("model", &self.model)
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("cloud_consent", &self.cloud_consent)
+            .finish()
+    }
+}
+
+fn or_default<'a>(v: &'a str, d: &'a str) -> &'a str {
+    if v.trim().is_empty() { d } else { v.trim() }
+}
+
+/// Invia prompt di sistema e messaggio utente, restituisce il testo del modello.
+pub async fn complete(cfg: &ProviderConfig, system: &str, user: &str) -> Result<String, LlmError> {
+    if cfg.kind.is_cloud() && !cfg.cloud_consent {
+        return Err(LlmError::ConsentRequired);
+    }
+    let key = || cfg.api_key.as_deref().filter(|k| !k.trim().is_empty()).ok_or(LlmError::SecretUnavailable);
+    let timeout = if cfg.kind == ProviderKind::ClaudeCli { CLI_TIMEOUT } else { HTTP_TIMEOUT };
+    let call = async {
+        match cfg.kind {
+            ProviderKind::Local => {
+                let base = http::parse_local_base_url(or_default(&cfg.base_url, OLLAMA_BASE_URL))?;
+                let model = or_default(&cfg.model, ollama::OLLAMA_SUGGESTED_MODEL);
+                http::chat_completion(&http::build_client()?, &base, None, model, system, user).await
+            }
+            ProviderKind::OpenAi => {
+                let base = http::parse_cloud_base_url(or_default(&cfg.base_url, OPENAI_BASE_URL))?;
+                if cfg.model.trim().is_empty() {
+                    return Err(LlmError::InvalidConfig { reason: "indica il modello" });
+                }
+                http::chat_completion(&http::build_client()?, &base, Some(key()?), cfg.model.trim(), system, user).await
+            }
+            ProviderKind::Anthropic => {
+                let base = http::parse_cloud_base_url(ANTHROPIC_BASE_URL)?;
+                let model = or_default(&cfg.model, ANTHROPIC_DEFAULT_MODEL);
+                http::anthropic_message(&http::build_client()?, &base, key()?, model, system, user).await
+            }
+            ProviderKind::ClaudeCli => {
+                let model = or_default(&cfg.model, CLI_DEFAULT_MODEL);
+                if !cli::valid_cli_model(model) {
+                    return Err(LlmError::InvalidConfig { reason: "nome del modello non valido" });
+                }
+                let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+                let program = resolve_cli_program(std::env::var_os("PATH").as_deref(), home.as_deref()).ok_or(LlmError::CliNotFound)?;
+                cli::run(&program, &cfg.cli_workdir, model, system, user).await
+            }
+        }
+    };
+    tokio::time::timeout(timeout, call).await.map_err(|_| LlmError::Timeout { after: timeout })?
+}
+
+/// Suggerisce un comando per la richiesta nel contesto dato.
+pub async fn suggest(cfg: &ProviderConfig, ctx: &Context) -> Result<Suggestion, LlmError> {
+    let user = assist::user_message(ctx)?;
+    let text = complete(cfg, assist::SYSTEM_PROMPT, &user).await?;
+    assist::parse_suggestion(&text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(kind: ProviderKind) -> ProviderConfig {
+        ProviderConfig {
+            kind,
+            model: String::new(),
+            base_url: String::new(),
+            api_key: Some("sk-segreta".into()),
+            cloud_consent: false,
+            cli_workdir: std::env::temp_dir(),
+        }
+    }
+
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    #[test]
+    fn cloud_without_consent_is_refused_before_any_call() {
+        for k in [ProviderKind::Anthropic, ProviderKind::OpenAi, ProviderKind::ClaudeCli] {
+            assert_eq!(block_on(complete(&cfg(k), "s", "u")), Err(LlmError::ConsentRequired));
+        }
+    }
+
+    #[test]
+    fn local_rejects_non_loopback() {
+        let mut c = cfg(ProviderKind::Local);
+        c.base_url = "http://10.0.0.5:11434/v1".into();
+        assert!(matches!(block_on(complete(&c, "s", "u")), Err(LlmError::InvalidConfig { .. })));
+    }
+
+    #[test]
+    fn debug_hides_api_key() {
+        assert!(!format!("{:?}", cfg(ProviderKind::OpenAi)).contains("sk-segreta"));
+    }
+
+    #[test]
+    fn provider_ids() {
+        assert_eq!(ProviderKind::from_id("claude_cli"), Some(ProviderKind::ClaudeCli));
+        assert_eq!(ProviderKind::from_id(""), None);
+        assert!(!ProviderKind::Local.is_cloud());
+    }
+}

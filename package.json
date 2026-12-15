@@ -1,0 +1,11 @@
+{
+  "name": "termadv",
+  "private": true,
+  "packageManager": "pnpm@10.3.0",
+  "scripts": {
+    "dev": "pnpm --filter desktop tauri dev",
+    "build": "pnpm --filter desktop tauri build",
+    "typecheck": "pnpm --filter desktop typecheck",
+    "test": "pnpm --filter desktop test && cargo test --workspace"
+  }
+}

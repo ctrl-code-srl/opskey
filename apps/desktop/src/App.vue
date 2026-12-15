@@ -1,0 +1,91 @@
+<script setup lang="ts">
+import { FolderLock, Lock, Settings, SquareTerminal } from "lucide-vue-next";
+import { onBeforeUnmount, onMounted, watch } from "vue";
+import LockScreen from "@/components/LockScreen.vue";
+import SettingsView from "@/components/SettingsView.vue";
+import TitleBar from "@/components/TitleBar.vue";
+import TerminalsView from "@/components/term/TerminalsView.vue";
+import VaultView from "@/components/vault/VaultView.vue";
+import { useApp } from "@/stores/app";
+import { cn } from "@/lib/utils";
+
+const app = useApp();
+
+const nav = [
+  { id: "vault", label: "Vault", icon: FolderLock },
+  { id: "terminals", label: "Terminali", icon: SquareTerminal },
+  { id: "settings", label: "Impostazioni", icon: Settings },
+] as const;
+
+// blocco automatico dopo N minuti senza input (stile Cryptomator)
+let last = Date.now();
+const touch = () => (last = Date.now());
+const events = ["keydown", "pointerdown", "wheel"] as const;
+let timer: ReturnType<typeof setInterval>;
+onMounted(() => {
+  events.forEach((e) => window.addEventListener(e, touch, { passive: true }));
+  timer = setInterval(() => {
+    const m = app.settings.auto_lock_minutes;
+    if (app.unlocked && m > 0 && Date.now() - last > m * 60_000) app.lock();
+  }, 15_000);
+});
+onBeforeUnmount(() => {
+  events.forEach((e) => window.removeEventListener(e, touch));
+  clearInterval(timer);
+});
+watch(() => app.unlocked, touch);
+
+function onKey(e: KeyboardEvent) {
+  if (e.ctrlKey && e.key.toLowerCase() === "l" && app.unlocked) {
+    e.preventDefault();
+    app.lock();
+  }
+}
+onMounted(() => window.addEventListener("keydown", onKey));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+</script>
+
+<template>
+  <div class="flex h-screen flex-col bg-background text-foreground">
+  <TitleBar />
+  <LockScreen v-if="!app.unlocked" class="min-h-0 flex-1" />
+  <div v-else class="flex min-h-0 flex-1">
+    <nav class="flex w-14 shrink-0 flex-col items-center gap-2 border-r border-border py-3" aria-label="Sezioni">
+      <button
+        v-for="n in nav"
+        :key="n.id"
+        :title="n.label"
+        :aria-label="n.label"
+        :aria-current="app.section === n.id ? 'page' : undefined"
+        :class="cn('grid size-10 place-items-center rounded-xl text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground', app.section === n.id && 'bg-surface-3 text-foreground')"
+        @click="app.section = n.id"
+      >
+        <component :is="n.icon" class="size-5" />
+      </button>
+      <span v-if="app.tabs.length" class="font-mono text-[10px] text-muted-foreground" :title="`${app.tabs.length} sessioni aperte`">{{ app.tabs.length }}</span>
+      <button
+        class="mt-auto grid size-10 place-items-center rounded-xl text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+        title="Blocca (Ctrl+L)"
+        aria-label="Blocca"
+        @click="app.lock()"
+      >
+        <Lock class="size-5" />
+      </button>
+    </nav>
+    <main class="relative min-w-0 flex-1">
+      <VaultView v-show="app.section === 'vault'" />
+      <!-- v-show: le sessioni restano vive cambiando sezione -->
+      <TerminalsView v-show="app.section === 'terminals'" />
+      <SettingsView v-if="app.section === 'settings'" />
+      <div
+        v-if="app.error"
+        role="alert"
+        class="absolute right-4 bottom-4 z-40 flex max-w-md items-start gap-3 rounded-xl border border-danger/40 bg-surface-2 px-4 py-3 text-[13px] shadow-xl"
+      >
+        <span class="selectable min-w-0 flex-1 text-danger">{{ app.error }}</span>
+        <button class="text-muted-foreground hover:text-foreground" aria-label="Chiudi" @click="app.error = ''">✕</button>
+      </div>
+    </main>
+  </div>
+  </div>
+</template>

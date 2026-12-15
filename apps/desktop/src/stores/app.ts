@@ -1,0 +1,152 @@
+import { defineStore } from "pinia";
+import { computed, ref } from "vue";
+import { api, type Item, type Settings, type Snapshot, type VNode } from "@/lib/api";
+import * as L from "@/lib/layout";
+import { searchItems } from "@/lib/search";
+
+export interface Tab {
+  id: string; // id locale della scheda
+  kind: "local" | "ssh" | "sftp";
+  title: string;
+  target: string; // profilo shell o id della voce server
+}
+
+export const useApp = defineStore("app", () => {
+  const unlocked = ref(false);
+  const snap = ref<Snapshot>({ nodes: [], items: [], settings: { auto_lock_minutes: 10, clipboard_clear_seconds: 30 } });
+  const scope = ref<string | null>(null); // nodo selezionato nell'albero
+  const query = ref("");
+  const selected = ref<string | null>(null);
+  const section = ref<"vault" | "terminals" | "settings">("vault");
+  const tabs = ref<Tab[]>([]);
+  // id scheda → id sessione backend (per scrivere nel terminale dall'assistente)
+  const sessions = ref<Record<string, string>>({});
+  const assistantOpen = ref(false);
+  // incrementato per riportare il focus al terminale attivo (es. dopo "Inserisci")
+  const focusTick = ref(0);
+  // zoom dei terminali (Ctrl + / Ctrl - / Ctrl 0), condiviso da tutte le schede come in VS Code
+  const TERM_FONT_DEFAULT = 13;
+  const termFontSize = ref(Number(localStorage.getItem("termFontSize")) || TERM_FONT_DEFAULT);
+  function zoomTerminal(delta: number | null) {
+    termFontSize.value = delta === null ? TERM_FONT_DEFAULT : Math.min(32, Math.max(8, termFontSize.value + delta));
+    localStorage.setItem("termFontSize", String(termFontSize.value));
+  }
+  const layout = ref<L.Layout | null>(null); // disposizione delle schede in gruppi
+  const focusedGroup = ref<string | null>(null);
+  const activeTab = computed(() => L.groups(layout.value).find((g) => g.id === focusedGroup.value)?.active ?? null);
+  const error = ref("");
+
+  const nodes = computed(() => snap.value.nodes);
+  const items = computed(() => snap.value.items);
+  const settings = computed(() => snap.value.settings);
+  const results = computed(() => searchItems(items.value, nodes.value, query.value, scope.value));
+
+  async function refresh() {
+    snap.value = await api.snapshot();
+  }
+
+  async function run<T>(p: Promise<T>): Promise<T | undefined> {
+    try {
+      error.value = "";
+      return await p;
+    } catch (e) {
+      error.value = String(e);
+      return undefined;
+    }
+  }
+
+  async function afterUnlock() {
+    unlocked.value = true;
+    await refresh();
+  }
+
+  async function lock() {
+    await api.lock();
+    unlocked.value = false;
+    tabs.value = [];
+    layout.value = null;
+    focusedGroup.value = null;
+    selected.value = null;
+    snap.value = { nodes: [], items: [], settings: snap.value.settings };
+  }
+
+  async function saveItem(item: Item) {
+    const saved = await run(api.itemSave(item));
+    if (saved) {
+      await refresh();
+      selected.value = saved.id;
+    }
+    return saved;
+  }
+
+  async function deleteItem(id: string) {
+    if ((await run(api.itemDelete(id))) !== undefined) {
+      selected.value = null;
+      await refresh();
+    }
+  }
+
+  async function saveNode(node: VNode) {
+    const saved = await run(api.nodeSave(node));
+    if (saved) await refresh();
+    return saved;
+  }
+
+  async function deleteNode(id: string) {
+    if ((await run(api.nodeDelete(id))) !== undefined) {
+      if (scope.value === id) scope.value = null;
+      await refresh();
+    }
+  }
+
+  async function saveSettings(s: Settings) {
+    if ((await run(api.settingsSave(s))) !== undefined) await refresh();
+  }
+
+  let seq = 0;
+  function openTab(kind: Tab["kind"], target: string, title: string) {
+    const tab = { id: `t${++seq}`, kind, target, title };
+    tabs.value.push(tab);
+    layout.value = L.addTab(layout.value, tab.id, focusedGroup.value ?? undefined);
+    focusedGroup.value = L.groupOf(layout.value, tab.id)!.id;
+    section.value = "terminals";
+  }
+
+  /** Nuova sessione con lo stesso profilo o server, accanto all'originale. */
+  function duplicateTab(id: string) {
+    const t = tabs.value.find((x) => x.id === id);
+    if (!t) return;
+    focusedGroup.value = L.groupOf(layout.value, id)?.id ?? focusedGroup.value;
+    openTab(t.kind, t.target, t.title);
+  }
+
+  function closeTab(id: string) {
+    const i = tabs.value.findIndex((t) => t.id === id);
+    if (i < 0) return;
+    tabs.value.splice(i, 1);
+    layout.value = L.removeTab(layout.value, id);
+    const gs = L.groups(layout.value);
+    if (!gs.some((g) => g.id === focusedGroup.value)) focusedGroup.value = gs[0]?.id ?? null;
+  }
+
+  /** Rende attiva la scheda nel suo gruppo e dà il focus al gruppo. */
+  function selectTab(id: string) {
+    const g = L.groupOf(layout.value, id);
+    if (!g) return;
+    g.active = id;
+    focusedGroup.value = g.id;
+  }
+
+  function moveTab(id: string, groupId: string, zone: L.Zone) {
+    if (!layout.value) return;
+    layout.value = L.moveTab(layout.value, id, groupId, zone);
+    focusedGroup.value = L.groupOf(layout.value, id)?.id ?? focusedGroup.value;
+  }
+
+  return {
+    sessions, assistantOpen, focusTick, termFontSize, zoomTerminal, duplicateTab,
+    unlocked, snap, scope, query, selected, section, tabs, layout, focusedGroup, activeTab, error,
+    nodes, items, settings, results,
+    refresh, run, afterUnlock, lock, saveItem, deleteItem, saveNode, deleteNode, saveSettings, openTab, closeTab, selectTab, moveTab,
+  };
+});
