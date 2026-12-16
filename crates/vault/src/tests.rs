@@ -399,3 +399,17 @@ fn host_key_is_kept_by_save_item_and_cleared_only_explicitly() {
     v.forget_host_key(&s.id).unwrap();
     assert_eq!(v.item(&s.id).unwrap().server.as_ref().unwrap().host_key, "");
 }
+
+#[test]
+fn create_interrupted_before_header_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    // crash simulato: dati scritti, header mai arrivato su disco
+    fs::create_dir_all(dir.path().join("blobs")).unwrap();
+    fs::write(dir.path().join("data.enc"), b"resto di un create interrotto").unwrap();
+    assert!(!exists(dir.path()));
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    v.save_item(item(ItemKind::Document, "doc")).unwrap();
+    assert_eq!(Vault::unlock(dir.path(), PW).unwrap().data.items.len(), 1);
+    // la scrittura atomica non lascia temporanei
+    assert!(fs::read_dir(dir.path()).unwrap().all(|e| e.unwrap().path().extension().is_none_or(|x| x != "tmp")));
+}

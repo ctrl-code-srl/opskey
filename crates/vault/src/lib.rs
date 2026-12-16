@@ -124,9 +124,10 @@ impl Vault {
         }
         fs::create_dir_all(dir.join("blobs"))?;
         let dek = crypto::random_key();
-        write_header(dir, password, &dek)?;
         let v = Vault { dir: dir.to_path_buf(), dek, data: VaultData::default() };
         v.save()?;
+        // header per ultimo: è lui che fa "esistere" il vault (vedi `exists`)
+        write_header(dir, password, &v.dek)?;
         Ok(v)
     }
 
