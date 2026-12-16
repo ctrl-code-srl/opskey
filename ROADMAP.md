@@ -12,7 +12,7 @@ termAdv diventa un prodotto da vendere, con un criterio: deve costare meno usarl
 | Agent sui server | Solo chiamate HTTP in uscita, quando uno stato cambia, più un heartbeat ogni N ore. Niente MQTT, niente tempo reale: il tempo reale si fa dal client via SSH. |
 | Audit esterno | Nessun budget per ora. Si esce col piano Team anche senza, compensando con codice aperto, strumenti automatici e comunicazione onesta. L'audit si fa quando i ricavi lo permettono. |
 | Repository pubblico | GitHub (CI con GitHub Actions, CodeQL, Dependabot). Lo sviluppo privato resta su GitLab finché non si pubblica. |
-| Licenza | **Da confermare.** Proposta: client desktop/mobile, crate `vault` e agent in GPL-3.0; backend cloud chiuso, con il protocollo documentato. |
+| Licenza | **GPL-3.0-only** per client desktop/mobile, crate `vault` e agent; backend cloud chiuso, con il protocollo documentato. |
 
 ## Prezzi (ipotesi)
 
@@ -34,7 +34,8 @@ Con prezzi così bassi la commissione del rivenditore (Paddle, Lemon Squeezy) pe
 - [ ] **CI su Windows, macOS e Linux**: build, test, `cargo-audit`, `cargo-deny`, CodeQL. Firma del codice e aggiornamento automatico firmato (i certificati li procura l'utente).
 - [ ] **Hardening**: nessun segreto nel contesto mandato agli LLM (`crates/llm/src/security.rs`), CSP e permessi Tauri, segreti nella webview, fuzzing del parser del vault.
 - [ ] **Documenti pubblici**: whitepaper e threat model, `SECURITY.md`, `security.txt`. La comunicazione dice "open source, non ancora sottoposto ad audit esterno".
-- [ ] **Licenza** scelta e applicata (`LICENSE`, campo `license` in `Cargo.toml`), marchio verificato.
+- [x] **Licenza** GPL-3.0-only applicata (`LICENSE`, campo `license` in `Cargo.toml`).
+- [ ] Nome del prodotto e marchio verificato.
 
 ## Fase 1: account, sync e backup (piano Pro)
 

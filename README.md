@@ -36,3 +36,7 @@ pnpm build      # installer NSIS
 - Passkey/Windows Hello per lo sblocco: oggi si sblocca solo con la password principale.
 - OpenBao come backend: il formato è proprio. Il crate `vault` è il punto in cui sostituirlo.
 - Inoltro dell'agent SSH e tunnel remoti (`-R`) o dinamici (`-D`).
+
+## Licenza
+
+GPL-3.0-only: vedi [`LICENSE`](LICENSE). Il backend cloud (sync, team, monitoring) non è incluso in questo repository.

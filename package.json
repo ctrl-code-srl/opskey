@@ -1,6 +1,7 @@
 {
   "name": "termadv",
   "private": true,
+  "license": "GPL-3.0-only",
   "packageManager": "pnpm@10.3.0",
   "scripts": {
     "dev": "pnpm --filter desktop tauri dev",
