@@ -299,7 +299,7 @@ fn jump_of(items: &[Item], id: &str) -> Res<Option<String>> {
 }
 
 /// Collega il server passando per i suoi jump host; ogni salto verifica la propria impronta (TOFU).
-async fn connect_item(state: &AppState, item_id: &str) -> Res<ssh::Conn> {
+async fn connect_item(app: &AppHandle, state: &AppState, item_id: &str) -> Res<ssh::Conn> {
     let chain = {
         let g = state.vault.lock().unwrap();
         let v = g.as_ref().ok_or("vault bloccato")?;
@@ -312,13 +312,23 @@ async fn connect_item(state: &AppState, item_id: &str) -> Res<ssh::Conn> {
             .await
             .map_err(|e| if chain.len() > 1 { format!("{title}: {e}") } else { e })?;
         if server.host_key.is_empty() && !c.host_key.is_empty() {
-            // primo collegamento: si registra l'impronta (TOFU)
-            with_vault(state, |v| {
-                if let Some(s) = v.data.items.iter_mut().find(|i| i.id == *id).and_then(|i| i.server.as_mut()) {
-                    s.host_key = c.host_key.clone();
+            // primo collegamento: si registra l'impronta (TOFU), ma solo se nel frattempo
+            // nessun altro collegamento ne ha salvata una diversa
+            let saved = with_vault(state, |v| {
+                let Some(s) = v.data.items.iter_mut().find(|i| i.id == *id).and_then(|i| i.server.as_mut()) else {
+                    return Err(termadv_vault::Error::Invalid(format!("«{title}» è stato eliminato durante il collegamento")));
+                };
+                if !s.host_key.is_empty() {
+                    return Ok(s.host_key == c.host_key);
                 }
-                v.save()
+                s.host_key = c.host_key.clone();
+                v.save()?;
+                Ok(true)
             })?;
+            if !saved {
+                return Err(format!("{title}: l'impronta host registrata nel frattempo è diversa da quella ricevuta ({}). Collegamento rifiutato.", c.host_key));
+            }
+            let _ = app.emit("vault-changed", ());
         }
         hops.push(c.handle);
     }
@@ -328,7 +338,7 @@ async fn connect_item(state: &AppState, item_id: &str) -> Res<ssh::Conn> {
 
 #[tauri::command]
 async fn term_open_ssh(app: AppHandle, state: State<'_, AppState>, item_id: String, cols: u16, rows: u16, on_data: Channel<InvokeResponseBody>) -> Res<String> {
-    let handle = connect_item(&state, &item_id).await?;
+    let handle = connect_item(&app, &state, &item_id).await?;
     let ch = handle.channel_open_session().await.map_err(err)?;
     ch.request_pty(false, "xterm-256color", cols.into(), rows.into(), 0, 0, &[]).await.map_err(err)?;
     ch.request_shell(false).await.map_err(err)?;
@@ -380,7 +390,7 @@ fn scan_script() -> &'static str {
 /// Scansione in sola lettura del server (vedi `scan.rs`); la salva sulla voce.
 #[tauri::command]
 async fn server_scan(app: AppHandle, state: State<'_, AppState>, item_id: String) -> Res<termadv_vault::ServerScan> {
-    let handle = connect_item(&state, &item_id).await?;
+    let handle = connect_item(&app, &state, &item_id).await?;
     let mut ch = handle.channel_open_session().await.map_err(err)?;
     // `sh -s` legge lo script da stdin: niente quoting e funziona anche con login shell non POSIX
     let out = ssh::exec_capture(&mut ch, "sh -s", scan::SCRIPT.as_bytes(), scan::MAX_OUTPUT, std::time::Duration::from_secs(40)).await?;
@@ -436,8 +446,8 @@ fn sftp(state: &AppState, id: &str) -> Res<Arc<Sftp>> {
 }
 
 #[tauri::command]
-async fn sftp_open(state: State<'_, AppState>, item_id: String) -> Res<String> {
-    let handle = connect_item(&state, &item_id).await?;
+async fn sftp_open(app: AppHandle, state: State<'_, AppState>, item_id: String) -> Res<String> {
+    let handle = connect_item(&app, &state, &item_id).await?;
     let ch = handle.channel_open_session().await.map_err(err)?;
     ch.request_subsystem(true, "sftp").await.map_err(err)?;
     let session = SftpSession::new(ch.into_stream()).await.map_err(err)?;
@@ -530,7 +540,7 @@ async fn tunnel_start(app: AppHandle, state: State<'_, AppState>, item_id: Strin
     // si occupa la porta prima di collegarsi: se è già in uso si evita la connessione SSH
     let listener = tunnel::bind(def.local_port).await?;
     let title = with_vault(&state, |v| v.item(&item_id).map(|i| i.title.clone()))?;
-    let conn = connect_item(&state, &item_id).await?;
+    let conn = connect_item(&app, &state, &item_id).await?;
     let info = tunnel::TunnelInfo {
         id: termadv_vault::new_id(),
         item_id,
