@@ -29,6 +29,8 @@ const tabGroup = computed(() => new Map(layoutRects.value.groups.flatMap((g) => 
 const tabsById = computed(() => new Map(app.tabs.map((t) => [t.id, t])));
 
 const pct = (n: number) => `${n * 100}%`;
+// il pulsante dell'assistente va nella barra del gruppo in alto a destra
+const isTopRight = (r: Rect) => r.y === 0 && Math.abs(r.x + r.w - 1) < 1e-6;
 const barStyle = (r: Rect) => ({ left: pct(r.x), top: pct(r.y), width: pct(r.w), height: `${BAR}px` });
 const contentStyle = (r: Rect) => ({ left: pct(r.x), top: `calc(${pct(r.y)} + ${BAR}px)`, width: pct(r.w), height: `calc(${pct(r.h)} - ${BAR}px)` });
 const sepStyle = (s: SepRect) =>
@@ -111,21 +113,6 @@ function insertCommand(cmd: string) {
 <template>
   <div class="flex h-full">
   <div class="flex min-w-0 flex-1 flex-col">
-  <header class="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4">
-    <div class="min-w-0 flex-1">
-      <h1 class="text-[15px] font-semibold">Terminali</h1>
-      <p class="text-[11px] text-muted-foreground">Shell locali, SSH e SFTP. Trascina le schede per affiancarle.</p>
-    </div>
-    <button
-      v-if="!app.assistantOpen"
-      class="grid size-9 place-items-center rounded-full bg-lime text-lime-foreground transition-opacity hover:opacity-90"
-      title="Assistente AI per i comandi"
-      aria-label="Apri l'assistente AI"
-      @click="app.assistantOpen = true"
-    >
-      <Bot class="size-5" />
-    </button>
-  </header>
   <div ref="box" class="relative min-h-0 flex-1 overflow-hidden">
     <!-- barre schede, una per gruppo -->
     <div
@@ -198,6 +185,15 @@ function insertCommand(cmd: string) {
           </DropdownMenuContent>
         </DropdownMenuPortal>
       </DropdownMenuRoot>
+      <button
+        v-if="!app.assistantOpen && isTopRight(r)"
+        class="ml-auto grid size-7 shrink-0 place-items-center rounded-full bg-lime text-lime-foreground transition-opacity hover:opacity-90"
+        title="Assistente AI per i comandi"
+        aria-label="Apri l'assistente AI"
+        @click="app.assistantOpen = true"
+      >
+        <Bot class="size-4" />
+      </button>
     </div>
 
     <!-- pannelli: lista piatta keyed per scheda, così un cambio di layout non li rimonta mai (chiuderebbe la sessione) -->

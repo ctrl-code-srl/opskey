@@ -3,15 +3,18 @@ import { Channel } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { Terminal } from "@xterm/xterm";
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api } from "@/lib/api";
 import { copy } from "@/lib/clipboard";
 import { type Tab, useApp } from "@/stores/app";
+import ServerNav from "./ServerNav.vue";
 
 /** Un terminale xterm collegato a una shell locale o a una sessione SSH. */
 const props = defineProps<{ tab: Tab; visible: boolean; focused: boolean }>();
 const app = useApp();
 const el = ref<HTMLDivElement>();
+// barra del server solo per le sessioni SSH
+const server = computed(() => (props.tab.kind === "ssh" ? app.items.find((i) => i.id === props.tab.target) : undefined));
 let term: Terminal | undefined;
 let fit: FitAddon | undefined;
 let sid: string | undefined;
@@ -35,6 +38,8 @@ onMounted(async () => {
   term.loadAddon(fit);
   term.open(el.value!);
   fit.fit();
+  // il font mono si carica dopo il primo fit: senza rifarlo le righe calcolate sforano in basso
+  document.fonts.ready.then(() => props.visible && fit?.fit());
   // Ctrl+Shift+C / Ctrl+Shift+V come in VS Code; Ctrl+C resta al processo
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== "keydown" || !e.ctrlKey || e.altKey) return true;
@@ -122,5 +127,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="el" class="h-full w-full bg-surface-1 p-2" />
+  <div class="flex h-full min-w-0 flex-col">
+    <header v-if="server" class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
+      <h2 class="min-w-0 flex-1 truncate text-[13px] font-semibold">{{ server.title }}</h2>
+      <ServerNav :id="server.id" :title="server.title" current="ssh" />
+    </header>
+    <!-- padding sul contenitore esterno: FitAddon misura il genitore di xterm compreso il suo padding e taglierebbe l'ultima riga -->
+    <div class="min-h-0 flex-1 bg-surface-1 p-2">
+      <div ref="el" class="h-full w-full" />
+    </div>
+  </div>
 </template>

@@ -2,7 +2,7 @@
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Background, Controls, Handle, MiniMap, Position, VueFlow, setupVueFlow } from "@xyflow/vue";
 import "@xyflow/vue/style.css";
-import { Copy, Download, FolderOpen, Loader2, Pencil, Radar, ShieldAlert, Sparkles, SquareTerminal } from "lucide-vue-next";
+import { Copy, Download, Loader2, Radar, ShieldAlert, Sparkles } from "lucide-vue-next";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import { confirmAiSend } from "@/lib/aiSend";
@@ -10,6 +10,7 @@ import { api, type Alert, type SecurityReport, type ServerScan, type Severity } 
 import { KIND_INFO, type MapEdge, type MapNode, buildMap } from "@/lib/archmap";
 import { SEVERITIES, SEVERITY_INFO, alertCounts, securityStale } from "@/lib/servers";
 import { useApp } from "@/stores/app";
+import ServerNav from "./ServerNav.vue";
 
 /**
  * Mappa dell'architettura di un server (scheda `map`): scansione in sola
@@ -159,9 +160,7 @@ const sides = [["top", Position.Top], ["right", Position.Right], ["bottom", Posi
         </p>
       </div>
       <template v-if="item">
-        <Button size="sm" variant="ghost" title="Modifica nel vault" @click="app.editItem(item.id)"><Pencil /> Modifica</Button>
-        <Button size="sm" variant="ghost" title="Terminale SSH" @click="app.openTab('ssh', item.id, item.title)"><SquareTerminal /> Terminale</Button>
-        <Button size="sm" variant="ghost" title="SFTP" @click="app.openTab('sftp', item.id, `SFTP ${item.title}`)"><FolderOpen /> SFTP</Button>
+        <ServerNav :id="item.id" :title="item.title" current="map" />
       </template>
       <label class="flex items-center gap-1.5 text-[12px] text-muted-foreground" title="Se attivo, hostname e indirizzi IP vengono inviati all'AI">
         <input v-model="includeHosts" type="checkbox" /> host e IP all'AI
