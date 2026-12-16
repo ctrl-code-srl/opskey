@@ -12,6 +12,7 @@ mod term;
 mod tunnel;
 
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -32,6 +33,51 @@ struct AppState {
     terms: Mutex<HashMap<String, Session>>,
     sftp: Mutex<HashMap<String, Arc<Sftp>>>,
     tunnels: Mutex<HashMap<String, tunnel::Tunnel>>,
+    clip: Mutex<Clip>,
+}
+
+/// Ultimo segreto copiato da OpsKey: solo un hash con chiave casuale del processo, mai il valore.
+#[derive(Default)]
+struct Clip {
+    hasher: std::hash::RandomState,
+    /// (generazione, hash): la generazione invalida i timer delle copie precedenti.
+    last: Option<(u64, u64)>,
+    seq: u64,
+}
+
+/// Svuota gli appunti solo se contengono ancora l'ultimo valore copiato da OpsKey.
+fn clear_clipboard(app: &AppHandle, only_gen: Option<u64>) {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    let state = app.state::<AppState>();
+    let mut clip = state.clip.lock().unwrap();
+    let Some((seq, hash)) = clip.last else { return };
+    if only_gen.is_some_and(|g| g != seq) {
+        return;
+    }
+    clip.last = None;
+    if app.clipboard().read_text().is_ok_and(|t| clip.hasher.hash_one(&t) == hash) {
+        let _ = app.clipboard().write_text("");
+    }
+}
+
+/// Copia negli appunti; con `clear_after` > 0 li svuota dopo N secondi (e comunque a blocco e uscita).
+#[tauri::command]
+fn clipboard_copy(app: AppHandle, state: State<AppState>, text: String, clear_after: u64) -> Res<()> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard().write_text(text.as_str()).map_err(err)?;
+    let mut clip = state.clip.lock().unwrap();
+    clip.seq += 1;
+    let seq = clip.seq;
+    let hash = clip.hasher.hash_one(&text);
+    clip.last = (clear_after > 0).then_some((seq, hash));
+    drop(clip);
+    if clear_after > 0 {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(clear_after)).await;
+            clear_clipboard(&app, Some(seq));
+        });
+    }
+    Ok(())
 }
 
 struct Sftp {
@@ -85,7 +131,8 @@ async fn vault_unlock(app: AppHandle, state: State<'_, AppState>, password: Stri
 }
 
 #[tauri::command]
-fn vault_lock(state: State<AppState>) {
+fn vault_lock(app: AppHandle, state: State<AppState>) {
+    clear_clipboard(&app, None);
     state.vault.lock().unwrap().take();
     for (_, s) in state.terms.lock().unwrap().drain() {
         s.close();
@@ -674,6 +721,7 @@ pub fn run() {
             vault_create,
             vault_unlock,
             vault_lock,
+            clipboard_copy,
             vault_change_password,
             vault_snapshot,
             item_get,
@@ -733,6 +781,7 @@ pub fn run() {
         .expect("errore all'avvio di OpsKey")
         .run(|app, ev| {
             if let RunEvent::Exit = ev {
+                clear_clipboard(app, None);
                 // chiude ascolti e sessioni dei tunnel prima di uscire
                 app.state::<AppState>().tunnels.lock().unwrap().clear();
                 // chiude le shell e cancella i loro kubeconfig, poi gli eventuali rimasti

@@ -1,14 +1,6 @@
-import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { invoke } from "@tauri-apps/api/core";
 
-let timer: ReturnType<typeof setTimeout> | undefined;
-
-/** Copia; se `clearAfter` > 0 svuota gli appunti dopo N secondi, solo se contengono ancora il valore. */
-export async function copy(text: string, clearAfter = 0): Promise<void> {
-  await writeText(text);
-  clearTimeout(timer);
-  if (clearAfter > 0) {
-    timer = setTimeout(async () => {
-      if ((await readText().catch(() => "")) === text) await writeText("");
-    }, clearAfter * 1000);
-  }
+/** Copia; se `clearAfter` > 0 il backend svuota gli appunti dopo N secondi, a blocco o a chiusura, solo se contengono ancora il valore. */
+export function copy(text: string, clearAfter = 0): Promise<void> {
+  return invoke("clipboard_copy", { text, clearAfter });
 }
