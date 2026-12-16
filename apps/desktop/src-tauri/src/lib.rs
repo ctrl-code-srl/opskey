@@ -121,6 +121,12 @@ fn item_get(state: State<AppState>, id: String) -> Res<Item> {
     with_vault(&state, |v| v.item(&id).cloned())
 }
 
+/// Id dei documenti il cui testo corrisponde alla query (il testo non esce dal backend).
+#[tauri::command]
+fn vault_search_content(state: State<AppState>, query: String) -> Res<Vec<String>> {
+    with_vault(&state, |v| Ok(v.search_content(&query)))
+}
+
 #[tauri::command]
 fn item_save(state: State<AppState>, item: Item) -> Res<Item> {
     if let Some(s) = &item.server {
@@ -616,6 +622,7 @@ pub fn run() {
             vault_change_password,
             vault_snapshot,
             item_get,
+            vault_search_content,
             item_save,
             item_delete,
             item_forget_host_key,

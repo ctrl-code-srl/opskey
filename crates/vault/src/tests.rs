@@ -835,3 +835,34 @@ fn migration_lock_blocks_a_second_instance_until_stale() {
     migrate::FAIL_AT.with(|f| f.set(0));
     assert!(!dir.path().join("migrate.lock").exists());
 }
+
+#[test]
+fn redacted_drops_document_content_and_search_finds_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let mut d = item(ItemKind::Document, "runbook");
+    d.content = "Riavvio del Servizio NGINX".into();
+    let d = v.save_item(d).unwrap();
+    assert_eq!(v.item(&d.id).unwrap().redacted().content, "");
+    assert_eq!(v.search_content("nginx servizio"), vec![d.id.clone()]);
+    assert!(v.search_content("nginx apache").is_empty());
+    assert!(v.search_content("  ").is_empty());
+    assert!(v.search_content("#nginx").is_empty());
+    assert_eq!(v.duplicate_item(&d.id).unwrap().content, "Riavvio del Servizio NGINX");
+}
+
+#[test]
+fn saving_with_empty_content_from_snapshot_keeps_stored_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let mut d = item(ItemKind::Document, "runbook");
+    d.content = "testo prezioso".into();
+    let d = v.save_item(d).unwrap();
+    // il form parte dallo snapshot (content vuoto) e salva: il testo non si perde
+    let mut from_snapshot = v.item(&d.id).unwrap().redacted();
+    from_snapshot.title = "runbook 2".into();
+    let saved = v.save_item(from_snapshot).unwrap();
+    assert_eq!(saved.content, "testo prezioso");
+    assert_eq!(v.item(&d.id).unwrap().content, "testo prezioso");
+    assert_eq!(v.item(&d.id).unwrap().title, "runbook 2");
+}

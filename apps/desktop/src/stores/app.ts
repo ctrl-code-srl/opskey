@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { api, type ChatMessage, type Item, type Settings, type Snapshot, type TunnelInfo, type VNode } from "@/lib/api";
 import * as L from "@/lib/layout";
 import { searchItems } from "@/lib/search";
@@ -44,7 +44,21 @@ export const useApp = defineStore("app", () => {
   const nodes = computed(() => snap.value.nodes);
   const items = computed(() => snap.value.items);
   const settings = computed(() => snap.value.settings);
-  const results = computed(() => searchItems(items.value, nodes.value, query.value, scope.value));
+  // id dei documenti trovati nel testo: lo cerca il backend, con debounce per non chiamarlo a ogni tasto
+  const contentIds = ref<Set<string>>(new Set());
+  let contentTimer: ReturnType<typeof setTimeout> | undefined;
+  watch(query, (q) => {
+    clearTimeout(contentTimer);
+    if (!q.trim()) {
+      contentIds.value = new Set();
+      return;
+    }
+    contentTimer = setTimeout(async () => {
+      const ids = await api.searchContent(q).catch(() => [] as string[]);
+      if (q === query.value) contentIds.value = new Set(ids);
+    }, 250);
+  });
+  const results = computed(() => searchItems(items.value, nodes.value, query.value, scope.value, contentIds.value));
 
   async function refresh() {
     snap.value = await api.snapshot();

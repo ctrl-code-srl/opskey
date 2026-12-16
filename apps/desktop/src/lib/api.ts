@@ -212,6 +212,7 @@ export const api = {
   lock: () => invoke<void>("vault_lock"),
   changePassword: (old: string, next: string) => invoke<void>("vault_change_password", { old, new: next }),
   snapshot: () => invoke<Snapshot>("vault_snapshot"),
+  searchContent: (query: string) => invoke<string[]>("vault_search_content", { query }),
   itemGet: (id: string) => invoke<Item>("item_get", { id }),
   itemSave: (item: Item) => invoke<Item>("item_save", { item }),
   itemDelete: (id: string) => invoke<void>("item_delete", { id }),

@@ -318,8 +318,10 @@ pub struct Item {
 
 impl Item {
     /// Copia senza i valori segreti: è quella che va all'interfaccia per elenchi e ricerca.
+    /// Anche il testo (`content`) resta nel backend: si legge con `item_get`.
     pub fn redacted(&self) -> Item {
         let mut it = self.clone();
+        it.content.clear();
         for f in it.fields.iter_mut().filter(|f| f.secret) {
             f.value.clear();
         }

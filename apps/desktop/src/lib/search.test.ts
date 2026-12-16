@@ -21,6 +21,11 @@ test("albero: discendenti e percorso", () => {
   assert.deepEqual(nodePath(nodes, "p"), ["dylog", "sender", "scontrini ssw"]);
 });
 
+test("ricerca: gli id dal backend (testo dei documenti) si uniscono ai risultati, ambito incluso", () => {
+  assert.deepEqual(searchItems(items, nodes, "nginx", null, new Set(["3"])).map((i) => i.id), ["3"]);
+  assert.deepEqual(searchItems(items, nodes, "nginx", "g", new Set(["3"])).map((i) => i.id), []);
+});
+
 test("ricerca per percorso, tag esatto, host e ambito", () => {
   assert.deepEqual(searchItems(items, nodes, "sender netbird", null).map((i) => i.id), ["1"]);
   assert.deepEqual(searchItems(items, nodes, "#vpn", null).map((i) => i.id), ["1"]);

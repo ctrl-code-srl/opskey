@@ -26,7 +26,7 @@ pnpm build      # installer NSIS
 - Cambiare password risigilla solo le chiavi private in `vault.json`.
 - Un vault del formato precedente (v1) si migra al primo sblocco; i file v1 restano in `v1-backup/`, apribili con la password di allora. Il cambio password li cancella (sovrascritti con zeri e rimossi; su SSD non è una garanzia), oppure li toglie `Vault::delete_v1_backup`.
 - All'avvio l'app è bloccata. Si blocca anche con Ctrl+L e dopo N minuti di inattività (Impostazioni).
-- I segreti restano nel backend: elenco e ricerca non li contengono. Le credenziali arrivano al frontend solo quando apri la voce.
+- I segreti restano nel backend: elenco e ricerca non li contengono, né il testo dei documenti (la ricerca nel testo la fa il backend e restituisce solo gli id). Le credenziali arrivano al frontend solo quando apri la voce.
 - Gli appunti si svuotano dopo N secondi se contengono ancora il segreto copiato.
 - SSH: alla prima connessione viene salvata l'impronta dell'host (TOFU). Se poi cambia, la connessione viene rifiutata. Con i jump host la verifica vale per ogni salto.
 - I tunnel locali ascoltano solo su 127.0.0.1 e si chiudono al blocco del vault e all'uscita; il frontend li avvia con l'id della voce, senza ricevere credenziali.

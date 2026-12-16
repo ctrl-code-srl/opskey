@@ -663,10 +663,30 @@ impl Vault {
                 s.scan = slot.server.as_ref().and_then(|s| s.scan.clone());
                 s.security = slot.server.as_ref().and_then(|s| s.security.clone());
             }
+            // shortcut: un testo vuoto non sovrascrive mai quello salvato (lo snapshot non lo porta),
+            // quindi un documento non si svuota del tutto dal form; da rivedere con un flag esplicito.
+            if item.content.is_empty() {
+                item.content = slot.content.clone();
+            }
             *slot = item.clone();
         }
         self.save()?;
         Ok(item)
+    }
+
+    /// Id delle voci il cui testo contiene tutte le parole della query (senza maiuscole);
+    /// le parole `#tag` non valgono sul testo. Il contenuto non lascia il backend.
+    pub fn search_content(&self, query: &str) -> Vec<String> {
+        let q = query.to_lowercase();
+        let terms: Vec<&str> = q.split_whitespace().collect();
+        if terms.is_empty() || terms.iter().any(|t| t.starts_with('#') && t.len() > 1) {
+            return vec![];
+        }
+        let hit = |i: &&Item| {
+            let c = i.content.to_lowercase();
+            terms.iter().all(|t| c.contains(t))
+        };
+        self.data.items.iter().filter(hit).map(|i| i.id.clone()).collect()
     }
 
     /// Registra una nuova scansione (sostituisce la precedente e la sua mappa AI).

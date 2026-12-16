@@ -57,8 +57,8 @@ function haystack(item: Item, path: string[]): string {
     .toLowerCase();
 }
 
-/** Ogni parola della query deve comparire; `#tag` cerca il tag esatto. */
-export function searchItems(items: readonly Item[], nodes: readonly VNode[], query: string, scope: string | null): Item[] {
+/** Ogni parola della query deve comparire; `#tag` cerca il tag esatto. `contentIds`: voci trovate dal backend nel testo. */
+export function searchItems(items: readonly Item[], nodes: readonly VNode[], query: string, scope: string | null, contentIds: ReadonlySet<string> = new Set()): Item[] {
   const inScope = scope ? subtree(nodes, scope) : null;
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   return items
@@ -66,7 +66,8 @@ export function searchItems(items: readonly Item[], nodes: readonly VNode[], que
     .filter((it) => {
       if (!terms.length) return true;
       const h = haystack(it, nodePath(nodes, it.node_id));
-      return terms.every((t) => (t.startsWith("#") && t.length > 1 ? it.tags.includes(t.slice(1)) : h.includes(t)));
+      // il testo dei documenti non è nel frontend: il backend dà gli id che corrispondono
+      return contentIds.has(it.id) || terms.every((t) => (t.startsWith("#") && t.length > 1 ? it.tags.includes(t.slice(1)) : h.includes(t)));
     })
     .sort((a, b) => a.title.localeCompare(b.title, "it"));
 }
