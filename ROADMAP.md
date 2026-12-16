@@ -11,6 +11,7 @@ termAdv diventa un prodotto da vendere, con un criterio: deve costare meno usarl
 | Interfaccia | Tauri 2 + Vue anche su mobile. Niente Dioxus, Slint o Makepad. |
 | Agent sui server | Solo chiamate HTTP in uscita, quando uno stato cambia, più un heartbeat ogni N ore. Niente MQTT, niente tempo reale: il tempo reale si fa dal client via SSH. |
 | Audit esterno | Nessun budget per ora. Si esce col piano Team anche senza, compensando con codice aperto, strumenti automatici e comunicazione onesta. L'audit si fa quando i ricavi lo permettono. |
+| Repository pubblico | GitHub (CI con GitHub Actions, CodeQL, Dependabot). Lo sviluppo privato resta su GitLab finché non si pubblica. |
 | Licenza | **Da confermare.** Proposta: client desktop/mobile, crate `vault` e agent in GPL-3.0; backend cloud chiuso, con il protocollo documentato. |
 
 ## Prezzi (ipotesi)
