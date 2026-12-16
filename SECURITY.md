@@ -8,7 +8,7 @@ audit esterno. Non presentarlo come verificato da terzi.
 
 ## Come segnalare una vulnerabilità
 
-Scrivi a **security@<dominio>** (indirizzo da compilare prima della
+Scrivi a **security@ctrlcode.net** (indirizzo da compilare prima della
 pubblicazione) oppure usa la funzione "Report a vulnerability" dei GitHub
 Security Advisories del repository. Non aprire issue pubbliche per problemi di
 sicurezza.
