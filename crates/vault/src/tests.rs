@@ -774,3 +774,21 @@ fn migration_with_missing_or_broken_v1_blob() {
         assert!(Vault::unlock(dir.path(), PW).unwrap().migration_skipped_files().is_empty());
     }
 }
+
+#[test]
+fn failed_v1_archiving_does_not_block_unlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = v1_fixture(dir.path());
+    // interruzione subito dopo il punto di non ritorno: header v2, data.enc ancora lì
+    migrate::FAIL_AT.with(|f| f.set(6));
+    assert!(Vault::unlock(dir.path(), PW).is_err());
+    migrate::FAIL_AT.with(|f| f.set(0));
+    // una cartella al posto della destinazione: l'archiviazione fallisce
+    fs::create_dir_all(dir.path().join("v1-backup/data.enc/x")).unwrap();
+    same_data(&Vault::unlock(dir.path(), PW).unwrap().data, &data);
+    assert!(dir.path().join("data.enc").exists(), "resta da archiviare");
+    fs::remove_dir_all(dir.path().join("v1-backup/data.enc")).unwrap();
+    Vault::unlock(dir.path(), PW).unwrap();
+    assert!(!dir.path().join("data.enc").exists());
+    assert!(dir.path().join("v1-backup/data.enc").exists());
+}

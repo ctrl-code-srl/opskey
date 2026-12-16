@@ -101,7 +101,7 @@ pub(crate) fn from_v1(dir: &Path, password: &str) -> Result<Vault> {
 
     let mut v = Vault::open(dir, password)?;
     v.skipped_files = skipped;
-    archive_v1_leftovers(dir)?;
+    let _ = archive_v1_leftovers(dir); // al meglio: vedi `Vault::unlock`
     Ok(v)
 }
 

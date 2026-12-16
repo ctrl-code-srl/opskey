@@ -304,7 +304,8 @@ impl Vault {
             1 => migrate::from_v1(dir, password)?,
             HEADER_VERSION => {
                 let v = Vault::open(dir, password)?;
-                migrate::archive_v1_leftovers(dir)?;
+                // riordino: se fallisce il vault v2 è comunque integro, si riprova al prossimo sblocco
+                let _ = migrate::archive_v1_leftovers(dir);
                 v
             }
             n => return Err(Error::Invalid(format!("versione del vault non supportata: {n}"))),

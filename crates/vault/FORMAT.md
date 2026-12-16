@@ -204,7 +204,8 @@ Al primo sblocco di un vault v1, con la password giusta:
 
 Prima del passo 6 l'header è v1 e i dati v1 sono intatti: il prossimo sblocco
 rifà la migrazione da capo. Dopo il passo 6 il vault è v2 e verificato; ogni
-sblocco v2 completa il passo 7 se era rimasto a metà. I test interrompono la
+sblocco v2 completa il passo 7 se era rimasto a metà. Il passo 7 è un
+riordino fatto al meglio: se fallisce il vault v2 si apre lo stesso. I test interrompono la
 migrazione dopo ciascun passo e controllano che il vault si apra con tutti i
 dati.
 
