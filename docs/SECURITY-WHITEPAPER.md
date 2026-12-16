@@ -1,5 +1,7 @@
 # OpsKey: whitepaper di sicurezza
 
+Versione 0.1, dicembre 2026.
+
 Stato: descrive il codice del repository così com'è. Ogni affermazione è stata
 verificata sul codice, non sui documenti; dove i due divergono vale il codice.
 OpsKey **non ha ancora un audit esterno**: questo documento non lo sostituisce,
@@ -185,8 +187,9 @@ che mostra come testo l'HTML grezzo; il frontend lo inserisce con `v-html`.
 Non c'è un sanificatore dedicato: a contenere il rischio sono la CSP (niente
 script inline o esterni, immagini solo locali o `data:`, quindi nessuna
 immagine remota che faccia da canale di esfiltrazione) e il blocco del click
-sui collegamenti, per cui la finestra non naviga (una navigazione potrebbe
-mostrare una falsa schermata di sblocco).
+sui collegamenti. In più il backend rifiuta qualsiasi navigazione della finestra
+fuori dall'origine dell'app (plugin `nav-guard`, funzione `nav_allowed`): una
+navigazione potrebbe mostrare una falsa schermata di sblocco.
 
 **Blocco automatico.** L'app parte bloccata. Si blocca con Ctrl+L e dopo N
 minuti senza input (predefinito 10, configurabile; l'interfaccia lo controlla).
@@ -194,10 +197,12 @@ Il blocco elimina il vault dalla memoria del backend e chiude terminali, session
 SFTP e tunnel; i kubeconfig temporanei vengono cancellati con le sessioni.
 
 **Appunti.** Copiare un segreto lo scrive negli appunti di sistema e li svuota
-dopo N secondi (predefinito 30), solo se contengono ancora quel valore. Il
-timer vive nella webview: se l'app si chiude prima, gli appunti non si
-svuotano. Un gestore di cronologia degli appunti del sistema può aver già
-copiato il valore.
+dopo N secondi (predefinito 30), solo se contengono ancora quel valore. Copia,
+timer e svuotamento stanno nel backend, che tiene solo un hash con chiave
+casuale del valore copiato: gli appunti si svuotano anche al blocco del vault e
+alla chiusura dell'app. Limite: un gestore di cronologia degli appunti (su
+Windows Win+V, o la sincronizzazione cloud degli appunti) può aver già salvato
+il valore; OpsKey non lo esclude da quella cronologia.
 
 ## 5. SSH, tunnel, kubeconfig
 
