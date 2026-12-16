@@ -6,7 +6,7 @@ termAdv diventa un prodotto da vendere, con un criterio: deve costare meno usarl
 
 | Tema | Decisione |
 |---|---|
-| Cloud | AWS serverless, regione eu-south-1 (Milano): Cognito, API Gateway HTTP API, Lambda in Rust (`cargo-lambda`), DynamoDB, S3, EventBridge Scheduler, SES/SNS. Cloudflare solo per DNS, CDN, download degli installer su R2, Turnstile. |
+| Cloud | AWS serverless, regione eu-west-1 (Irlanda): Cognito, API Gateway HTTP API, Lambda in Rust (`cargo-lambda`), DynamoDB, S3, EventBridge Scheduler, SES/SNS. Cloudflare solo per DNS, CDN, download degli installer su R2, Turnstile. |
 | Crittografia | Zero-knowledge: chiavi generate e tenute sul client. Cognito identifica l'utente, non cifra nulla. Solo primitive RustCrypto, niente crittografia fatta in casa. |
 | Interfaccia | Tauri 2 + Vue anche su mobile. Niente Dioxus, Slint o Makepad. |
 | Agent sui server | Solo chiamate HTTP in uscita, quando uno stato cambia, più un heartbeat ogni N ore. Niente MQTT, niente tempo reale: il tempo reale si fa dal client via SSH. |
