@@ -696,6 +696,8 @@ fn tunnel_list(state: State<AppState>) -> Vec<tunnel::TunnelInfo> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // vale per tutte le finestre, anche quelle create dal config
+        .plugin(tauri::plugin::Builder::<tauri::Wry>::new("nav-guard").on_navigation(|_, url| nav_allowed(url)).build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::default())
@@ -793,9 +795,28 @@ pub fn run() {
         });
 }
 
+/// Origini dell'app: dev, produzione (macOS/Linux) e produzione su Windows. Tutto il resto è rifiutato.
+fn nav_allowed(url: &tauri::Url) -> bool {
+    matches!(
+        (url.scheme(), url.host_str(), url.port()),
+        ("http", Some("localhost"), Some(1430)) | ("tauri", Some("localhost"), None) | ("http", Some("tauri.localhost"), None)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_only_to_app_origins() {
+        let ok = |u: &str| nav_allowed(&tauri::Url::parse(u).unwrap());
+        for u in ["http://localhost:1430/", "http://localhost:1430/x?y=1#z", "tauri://localhost/", "tauri://localhost/index.html", "http://tauri.localhost/"] {
+            assert!(ok(u), "{u}");
+        }
+        for u in ["https://evil.com/", "http://localhost:1431/", "http://localhost/", "https://localhost:1430/", "http://localhost.evil.com:1430/", "http://tauri.localhost.evil.com/", "http://user@evil.com:1430@localhost/", "javascript:alert(1)", "file:///c:/x", "data:text/html,x", "about:blank"] {
+            assert!(!ok(u), "{u}");
+        }
+    }
 
     fn server(id: &str, title: &str, jump: Option<&str>) -> Item {
         serde_json::from_value(serde_json::json!({
