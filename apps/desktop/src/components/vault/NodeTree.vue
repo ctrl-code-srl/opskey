@@ -46,7 +46,7 @@ function toggle(id: string) {
 const editing = ref<VNode | null>(null);
 const open = computed({ get: () => !!editing.value, set: (v) => !v && (editing.value = null) });
 function add(parent: VNode | null) {
-  editing.value = { id: "", parent_id: parent?.id ?? null, kind: suggestedChild(parent?.kind ?? null), name: "", description: "" };
+  editing.value = { id: "", parent_id: parent?.id ?? null, kind: suggestedChild(parent?.kind ?? null), name: "", description: "", folders: [] };
 }
 const parents = computed(() => (editing.value ? parentOptions(app.nodes, editing.value.id || null) : []));
 // un nodo con figli non può diventare progetto

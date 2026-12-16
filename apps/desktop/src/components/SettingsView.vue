@@ -142,12 +142,34 @@ async function changePassword() {
     msg.value = "Password cambiata.";
   }
 }
+
+const SECTIONS = [
+  { id: "set-security", label: "Sicurezza" },
+  { id: "ai-title", label: "Assistente AI" },
+  { id: "set-password", label: "Password principale" },
+  { id: "set-shortcuts", label: "Scorciatoie" },
+];
+function goTo(id: string) {
+  document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
 </script>
 
 <template>
-  <div class="mx-auto max-w-xl space-y-8 overflow-y-auto p-8">
+  <div class="flex h-full">
+    <nav class="w-48 shrink-0 space-y-0.5 border-r border-border p-3 text-[13px]" aria-label="Sezioni impostazioni">
+      <a
+        v-for="sec in SECTIONS"
+        :key="sec.id"
+        :href="`#${sec.id}`"
+        class="block rounded-lg px-2.5 py-1.5 text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+        @click.prevent="goTo(sec.id)"
+        >{{ sec.label }}</a
+      >
+    </nav>
+    <div class="min-w-0 flex-1 overflow-y-auto">
+  <div class="mx-auto max-w-xl space-y-8 p-8">
     <section class="space-y-4">
-      <h2 class="text-lg font-semibold">Sicurezza</h2>
+      <h2 id="set-security" class="scroll-mt-4 text-lg font-semibold">Sicurezza</h2>
       <div class="grid grid-cols-2 gap-4">
         <div>
           <label class="label" for="s-lock">Blocco automatico (minuti, 0 = mai)</label>
@@ -157,12 +179,16 @@ async function changePassword() {
           <label class="label" for="s-clip">Svuota appunti dopo (secondi, 0 = mai)</label>
           <input id="s-clip" v-model.number="s.clipboard_clear_seconds" class="input" type="number" min="0" max="3600" />
         </div>
+        <div>
+          <label class="label" for="s-age">Avviso rotazione segreti dopo (giorni, 0 = disattivato)</label>
+          <input id="s-age" v-model.number="s.secret_max_age_days" class="input" type="number" min="0" max="3650" />
+        </div>
       </div>
       <Button @click="app.saveSettings(s)">Salva impostazioni</Button>
     </section>
 
     <section class="space-y-4" aria-labelledby="ai-title">
-      <h2 id="ai-title" class="text-lg font-semibold">Assistente AI</h2>
+      <h2 id="ai-title" class="scroll-mt-4 text-lg font-semibold">Assistente AI</h2>
       <p class="text-[12px] text-muted-foreground">
         Suggerisce comandi per il terminale in uso. Il comando viene solo scritto nel terminale: l'esecuzione resta a te.
       </p>
@@ -259,7 +285,7 @@ async function changePassword() {
     </section>
 
     <form class="space-y-3" @submit.prevent="changePassword">
-      <h2 class="text-lg font-semibold">Password principale</h2>
+      <h2 id="set-password" class="scroll-mt-4 text-lg font-semibold">Password principale</h2>
       <p class="text-[12px] text-muted-foreground">Cambia solo la chiave che protegge il vault: i dati non vengono ricifrati.</p>
       <div>
         <label class="label" for="pw-old">Password attuale</label>
@@ -280,10 +306,12 @@ async function changePassword() {
     </form>
 
     <section class="space-y-1 text-[12px] text-muted-foreground">
-      <h2 class="text-lg font-semibold text-foreground">Scorciatoie</h2>
+      <h2 id="set-shortcuts" class="scroll-mt-4 text-lg font-semibold text-foreground">Scorciatoie</h2>
       <p><kbd class="font-mono">Ctrl+L</kbd> blocca · <kbd class="font-mono">Ctrl+F</kbd> cerca nel vault</p>
       <p><kbd class="font-mono">Ctrl+Shift+C / V</kbd> copia / incolla nel terminale · clic centrale chiude una scheda</p>
       <p><kbd class="font-mono">Ctrl + / Ctrl − / Ctrl 0</kbd> zoom dei terminali · <kbd class="font-mono">Ctrl+Shift+D</kbd> o clic destro sulla scheda per duplicarla</p>
     </section>
+  </div>
+    </div>
   </div>
 </template>

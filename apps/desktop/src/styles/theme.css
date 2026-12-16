@@ -269,3 +269,10 @@ textarea.input {
 .prose-md table { border-collapse: collapse; }
 .prose-md th, .prose-md td { border: 1px solid var(--border-strong); padding: 0.3em 0.6em; }
 }
+
+/* chip di gravità degli alert: --sc è il colore (SEVERITY_INFO in lib/servers.ts) */
+.sev-chip {
+  color: var(--sc);
+  background: color-mix(in srgb, var(--sc) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--sc) 40%, transparent);
+}

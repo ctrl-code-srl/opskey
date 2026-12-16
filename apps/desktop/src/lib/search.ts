@@ -45,6 +45,7 @@ function haystack(item: Item, path: string[]): string {
     item.title,
     item.description,
     item.url,
+    item.folder,
     item.kind,
     ...item.tags.map((t) => `#${t}`),
     ...item.fields.map((f) => f.name + (f.secret ? "" : ` ${f.value}`)),
@@ -77,4 +78,41 @@ export function parentOptions(nodes: readonly VNode[], selfId: string | null): {
     .filter((n) => isContainer(n.kind) && !banned.has(n.id))
     .map((n) => ({ id: n.id, label: nodePath(nodes, n.id).join(" › ") }))
     .sort((a, b) => a.label.localeCompare(b.label, "it"));
+}
+
+const DAY = 86_400;
+/** Giorni interi trascorsi da un timestamp unix in secondi. */
+export const daysSince = (ts: number, now = Date.now() / 1000) => Math.floor((now - ts) / DAY);
+/** Segreti più vecchi della soglia (giorni, 0 = avviso disattivato); senza segreti `secret_changed_at` è 0. */
+export const secretExpired = (it: Item, maxDays: number, now?: number) =>
+  maxDays > 0 && it.secret_changed_at > 0 && daysSince(it.secret_changed_at, now) >= maxDays;
+/** OS del server mai rilevato o rilevato da più di 30 giorni: da ricontrollare collegandosi. */
+export const OS_STALE_DAYS = 30;
+export const osStale = (it: Item, now?: number) => !!it.server && (!it.server.os || daysSince(it.server.os.checked_at, now) >= OS_STALE_DAYS);
+
+export type ListMode = "tree" | "folder" | "kind" | "name";
+
+/**
+ * Raggruppa le voci per l'elenco: per cartella ("" = senza cartella, in fondo),
+ * per tipologia (nell'ordine di `kindOrder`) o un solo gruppo ordinato per nome.
+ * "tree" raggruppa come "folder" ma dentro la cartella ordina per tipologia e poi per nome.
+ * In modalità cartella compaiono anche le cartelle note vuote (`folders`) e, se
+ * c'è almeno una cartella, sempre "senza cartella" (vi si trascina per toglierla).
+ */
+export function groupItems(items: readonly Item[], mode: ListMode, kindOrder: readonly string[], folders: readonly string[] = []): { key: string; items: Item[] }[] {
+  // per tipologia i server stanno in ordine di OS (gli altri hanno "" e restano per titolo)
+  const os = (it: Item) => (mode === "kind" && it.server?.os?.pretty_name) || "";
+  const kindRank = (it: Item) => (mode === "tree" ? kindOrder.indexOf(it.kind) : 0);
+  const sorted = [...items].sort((a, b) => kindRank(a) - kindRank(b) || os(a).localeCompare(os(b), "it") || a.title.localeCompare(b.title, "it"));
+  if (mode === "name") return [{ key: "", items: sorted }];
+  const byFolder = mode === "folder" || mode === "tree";
+  const keyOf = (it: Item) => (mode === "kind" ? it.kind : it.folder ?? "");
+  const map = new Map<string, Item[]>();
+  if (byFolder) for (const f of folders) if (f) map.set(f, []);
+  for (const it of sorted) map.set(keyOf(it), [...(map.get(keyOf(it)) ?? []), it]);
+  if (byFolder && map.size && !map.has("")) map.set("", []);
+  const rank = (k: string) => (mode === "kind" ? kindOrder.indexOf(k) : k ? 0 : 1);
+  return [...map]
+    .map(([key, items]) => ({ key, items }))
+    .sort((a, b) => rank(a.key) - rank(b.key) || a.key.localeCompare(b.key, "it"));
 }

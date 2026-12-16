@@ -1,12 +1,13 @@
 //! Connessione SSH (russh) con credenziali prese dal vault e generazione chiavi.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use russh::client;
 use russh::keys::ssh_key::{LineEnding, private::{KeypairData, RsaKeypair}};
 use russh::keys::{Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key};
-use termadv_vault::{Server, SshKey};
+use termadv_vault::{Server, ServerOs, SshKey};
 
 pub struct Handler {
     /// Impronta attesa (vuota = primo collegamento, si accetta e si registra).
@@ -126,9 +127,85 @@ fn describe(key: &PrivateKey, algorithm: &str, passphrase: &str, rng: &mut rand:
     })
 }
 
+/// Esegue `cmd` su un canale exec già aperto, passa `stdin` e raccoglie
+/// stdout fino a EOF, `cap` byte o la scadenza `limit` (uscita parziale, non errore).
+pub async fn exec_capture(ch: &mut russh::Channel<russh::client::Msg>, cmd: &str, stdin: &[u8], cap: usize, limit: std::time::Duration) -> Result<Vec<u8>, String> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let start = async {
+        ch.exec(true, cmd).await?;
+        if !stdin.is_empty() {
+            ch.data(stdin).await?;
+            ch.eof().await?;
+        }
+        Ok::<_, russh::Error>(())
+    };
+    tokio::time::timeout_at(deadline, start).await.map_err(|_| "timeout".to_string())?.map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    while let Ok(Some(msg)) = tokio::time::timeout_at(deadline, ch.wait()).await {
+        match msg {
+            russh::ChannelMsg::Data { data } => {
+                out.extend_from_slice(&data[..data.len().min(cap - out.len())]);
+                if out.len() >= cap {
+                    break;
+                }
+            }
+            russh::ChannelMsg::Eof | russh::ChannelMsg::Close => break,
+            _ => {}
+        }
+    }
+    let _ = ch.close().await;
+    Ok(out)
+}
+
+/// Comando del rilevamento OS: prima riga `uname`, poi `/etc/os-release` se c'è.
+pub const OS_PROBE: &str = "uname -srm; cat /etc/os-release 2>/dev/null";
+
+/// Interpreta l'uscita di [`OS_PROBE`]. L'uscita viene dal server: non fidata,
+/// quindi senza caratteri di controllo e accorciata. `None` se non c'è niente di utile.
+pub fn parse_os(out: &str) -> Option<ServerOs> {
+    let clean = |v: &str| v.trim().trim_matches(['"', '\'']).chars().filter(|c| !c.is_control()).take(200).collect::<String>().trim().to_string();
+    let mut lines = out.lines().map(str::trim).filter(|l| !l.is_empty()).peekable();
+    let kernel = lines.next_if(|l| !l.contains('=')).map(clean).unwrap_or_default();
+    let mut vars = HashMap::new();
+    for l in lines.filter(|l| !l.starts_with('#')) {
+        if let Some((k, v)) = l.split_once('=') {
+            vars.entry(k.trim()).or_insert_with(|| clean(v));
+        }
+    }
+    let get = |k: &str| vars.get(k).cloned().unwrap_or_default();
+    let pretty_name = match get("PRETTY_NAME") {
+        p if !p.is_empty() => p,
+        _ => clean(&format!("{} {}", get("NAME"), get("VERSION_ID"))),
+    };
+    (!pretty_name.is_empty() || !kernel.is_empty()).then_some(ServerOs { pretty_name, kernel, checked_at: 0 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn os_probe_output_is_parsed_and_sanitized() {
+        let out = "Linux 6.1.0-18-amd64 x86_64\nPRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\n";
+        let os = parse_os(out).unwrap();
+        assert_eq!(os.pretty_name, "Debian GNU/Linux 12 (bookworm)");
+        assert_eq!(os.kernel, "Linux 6.1.0-18-amd64 x86_64");
+        // senza PRETTY_NAME, con commenti e apici singoli
+        let os = parse_os("Linux 5.4 x86_64\n# c\nNAME='Alpine Linux'\nVERSION_ID=3.19.1\n").unwrap();
+        assert_eq!(os.pretty_name, "Alpine Linux 3.19.1");
+        // senza os-release (BSD/macOS)
+        let os = parse_os("Darwin 23.1.0 arm64\n").unwrap();
+        assert_eq!((os.pretty_name.as_str(), os.kernel.as_str()), ("", "Darwin 23.1.0 arm64"));
+        // senza uname: la prima riga è già os-release
+        assert_eq!(parse_os("PRETTY_NAME=\"Ubuntu 24.04 LTS\"").unwrap().kernel, "");
+        // niente di utile (Windows, shell ristrette)
+        assert!(parse_os("").is_none());
+        assert!(parse_os("\n  \n").is_none());
+        // controllo e lunghezza
+        let os = parse_os(&format!("PRETTY_NAME=\"\x1b[31mevil\x07{}\"", "x".repeat(500))).unwrap();
+        assert!(!os.pretty_name.chars().any(char::is_control));
+        assert_eq!(os.pretty_name.chars().count(), 200);
+    }
 
     #[test]
     fn generated_key_roundtrips_with_passphrase() {

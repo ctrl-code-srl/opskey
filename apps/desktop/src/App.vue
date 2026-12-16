@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { FolderLock, Lock, Settings, SquareTerminal } from "lucide-vue-next";
+import { FolderLock, Lock, Server, Settings, SquareTerminal } from "lucide-vue-next";
 import { onBeforeUnmount, onMounted, watch } from "vue";
 import LockScreen from "@/components/LockScreen.vue";
 import SettingsView from "@/components/SettingsView.vue";
 import TitleBar from "@/components/TitleBar.vue";
+import ServersView from "@/components/servers/ServersView.vue";
 import TerminalsView from "@/components/term/TerminalsView.vue";
 import VaultView from "@/components/vault/VaultView.vue";
 import { useApp } from "@/stores/app";
@@ -13,6 +14,7 @@ const app = useApp();
 
 const nav = [
   { id: "vault", label: "Vault", icon: FolderLock },
+  { id: "servers", label: "Server", icon: Server },
   { id: "terminals", label: "Terminali", icon: SquareTerminal },
   { id: "settings", label: "Impostazioni", icon: Settings },
 ] as const;
@@ -75,6 +77,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
     <main class="relative min-w-0 flex-1">
       <VaultView v-show="app.section === 'vault'" />
       <!-- v-show: le sessioni restano vive cambiando sezione -->
+      <ServersView v-if="app.section === 'servers'" />
       <TerminalsView v-show="app.section === 'terminals'" />
       <SettingsView v-if="app.section === 'settings'" />
       <div

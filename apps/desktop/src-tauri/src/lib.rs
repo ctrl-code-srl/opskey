@@ -4,6 +4,7 @@
 //! azzera la chiave e chiude tutte le sessioni.
 
 mod ai;
+mod scan;
 mod ssh;
 mod term;
 
@@ -15,7 +16,7 @@ use russh::ChannelMsg;
 use russh_sftp::client::SftpSession;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use termadv_vault::{Item, Node, Settings, SshKey, Vault};
 
 use term::{Session, SshInput};
@@ -122,6 +123,11 @@ fn item_save(state: State<AppState>, item: Item) -> Res<Item> {
 }
 
 #[tauri::command]
+fn item_duplicate(state: State<AppState>, id: String) -> Res<Item> {
+    with_vault(&state, |v| v.duplicate_item(&id).map(|i| i.redacted()))
+}
+
+#[tauri::command]
 fn item_delete(state: State<AppState>, id: String) -> Res<()> {
     with_vault(&state, |v| v.delete_item(&id))
 }
@@ -134,6 +140,21 @@ fn node_save(state: State<AppState>, node: Node) -> Res<Node> {
 #[tauri::command]
 fn node_delete(state: State<AppState>, id: String) -> Res<()> {
     with_vault(&state, |v| v.delete_node(&id))
+}
+
+#[tauri::command]
+fn folder_create(state: State<AppState>, node_id: String, name: String) -> Res<()> {
+    with_vault(&state, |v| v.folder_create(&node_id, &name))
+}
+
+#[tauri::command]
+fn folder_rename(state: State<AppState>, node_id: String, old: String, new: String) -> Res<()> {
+    with_vault(&state, |v| v.folder_rename(&node_id, &old, &new))
+}
+
+#[tauri::command]
+fn folder_delete(state: State<AppState>, node_id: String, name: String) -> Res<()> {
+    with_vault(&state, |v| v.folder_delete(&node_id, &name))
 }
 
 #[tauri::command]
@@ -157,6 +178,13 @@ fn file_import(state: State<AppState>, path: String, node_id: Option<String>) ->
 fn file_export(state: State<AppState>, id: String, path: String) -> Res<()> {
     let bytes = with_vault(&state, |v| v.read_file(&id))?;
     std::fs::write(path, bytes.as_slice()).map_err(err)
+}
+
+/// Esporta l'ultima scansione del server in JSON (dialogo di salvataggio).
+#[tauri::command]
+fn scan_export(state: State<AppState>, item_id: String, path: String) -> Res<()> {
+    let scan = with_vault(&state, |v| v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.clone()).ok_or(termadv_vault::Error::NotFound))?;
+    std::fs::write(path, serde_json::to_vec_pretty(&scan).map_err(err)?).map_err(err)
 }
 
 /// Testo di un file del vault, per l'anteprima (solo se UTF-8 e sotto 2 MB).
@@ -271,7 +299,13 @@ async fn term_open_ssh(app: AppHandle, state: State<'_, AppState>, item_id: Stri
     let id = termadv_vault::new_id();
     state.terms.lock().unwrap().insert(id.clone(), Session::Ssh(tx));
     let id2 = id.clone();
+    let item_id2 = item_id.clone();
     tauri::async_runtime::spawn(async move {
+        // canale separato dopo la shell: se il server ne concede uno solo, perde il rilevamento
+        // timeout: un server che non risponde all'apertura non deve bloccare la shell
+        if let Ok(Ok(probe)) = tokio::time::timeout(std::time::Duration::from_secs(5), handle.channel_open_session()).await {
+            tauri::async_runtime::spawn(detect_os(app.clone(), item_id2, probe));
+        }
         let _handle = handle; // la connessione resta viva quanto il canale
         loop {
             tokio::select! {
@@ -293,6 +327,45 @@ async fn term_open_ssh(app: AppHandle, state: State<'_, AppState>, item_id: Stri
         remove_term(&app, &id2);
     });
     Ok(id)
+}
+
+/// Script della scansione, da mostrare all'utente prima di eseguirlo.
+#[tauri::command]
+fn scan_script() -> &'static str {
+    scan::SCRIPT
+}
+
+/// Scansione in sola lettura del server (vedi `scan.rs`); la salva sulla voce.
+#[tauri::command]
+async fn server_scan(app: AppHandle, state: State<'_, AppState>, item_id: String) -> Res<termadv_vault::ServerScan> {
+    let handle = connect_item(&state, &item_id).await?;
+    let mut ch = handle.channel_open_session().await.map_err(err)?;
+    // `sh -s` legge lo script da stdin: niente quoting e funziona anche con login shell non POSIX
+    let out = ssh::exec_capture(&mut ch, "sh -s", scan::SCRIPT.as_bytes(), scan::MAX_OUTPUT, std::time::Duration::from_secs(40)).await?;
+    drop(handle);
+    let inv = scan::parse(&String::from_utf8_lossy(&out));
+    if inv.hostname.is_empty() && inv.kernel.is_empty() && inv.components.is_empty() {
+        return Err("il server non ha risposto allo script (serve una shell POSIX: Linux/BSD)".into());
+    }
+    let os = (!inv.os.is_empty() || !inv.kernel.is_empty()).then(|| termadv_vault::ServerOs { pretty_name: inv.os.clone(), kernel: inv.kernel.clone(), checked_at: 0 });
+    let scan = with_vault(&state, |v| {
+        if let Some(os) = os {
+            v.set_server_os(&item_id, os)?;
+        }
+        v.set_server_scan(&item_id, inv)?;
+        Ok(v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.clone()).unwrap_or_default())
+    })?;
+    let _ = app.emit("vault-changed", ());
+    Ok(scan)
+}
+
+/// Rileva l'OS sul canale `ch` e lo registra nella voce; ogni errore è ignorato.
+async fn detect_os(app: AppHandle, item_id: String, mut ch: russh::Channel<russh::client::Msg>) {
+    let out = ssh::exec_capture(&mut ch, ssh::OS_PROBE, &[], 64 * 1024, std::time::Duration::from_secs(5)).await;
+    let Some(os) = out.ok().and_then(|o| ssh::parse_os(&String::from_utf8_lossy(&o))) else { return };
+    if with_vault(&app.state::<AppState>(), |v| v.set_server_os(&item_id, os)).is_ok() {
+        let _ = app.emit("vault-changed", ());
+    }
 }
 
 #[tauri::command]
@@ -421,11 +494,16 @@ pub fn run() {
             item_get,
             item_save,
             item_delete,
+            item_duplicate,
             node_save,
             node_delete,
+            folder_create,
+            folder_rename,
+            folder_delete,
             settings_save,
             file_import,
             file_export,
+            scan_export,
             file_text,
             markdown_html,
             ssh_keygen,
@@ -434,6 +512,10 @@ pub fn run() {
             shell_profiles,
             term_open_local,
             term_open_ssh,
+            scan_script,
+            server_scan,
+            ai::ai_map,
+            ai::ai_security,
             term_write,
             term_resize,
             term_close,
@@ -447,6 +529,8 @@ pub fn run() {
             sftp_rename,
             sftp_close,
             ai::ai_suggest,
+            ai::ai_chat,
+            ai::ai_command_dangerous,
             ai::ai_test,
             ai::ai_keys_status,
             ai::ai_key_set,

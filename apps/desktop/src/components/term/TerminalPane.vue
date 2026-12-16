@@ -16,6 +16,7 @@ let term: Terminal | undefined;
 let fit: FitAddon | undefined;
 let sid: string | undefined;
 let ro: ResizeObserver | undefined;
+const SNAPSHOT_LINES = 400; // la chat ne tiene poi al massimo 200 (tailText)
 
 function css(name: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -73,6 +74,12 @@ onMounted(async () => {
     return;
   }
   app.sessions[props.tab.id] = sid;
+  app.termSnapshot[props.tab.id] = () => {
+    const b = term!.buffer.active; // testo già reso: niente sequenze ANSI
+    const lines: string[] = [];
+    for (let i = Math.max(0, b.length - SNAPSHOT_LINES); i < b.length; i++) lines.push(b.getLine(i)?.translateToString(true) ?? "");
+    return lines.join("\n");
+  };
   term.onData((d) => sid && api.termWrite(sid, d).catch(() => {}));
   term.onResize(({ cols, rows }) => sid && api.termResize(sid, cols, rows).catch(() => {}));
   ro = new ResizeObserver(() => props.visible && fit?.fit());
@@ -108,6 +115,7 @@ watch(
 onBeforeUnmount(() => {
   ro?.disconnect();
   delete app.sessions[props.tab.id];
+  delete app.termSnapshot[props.tab.id];
   if (sid) api.termClose(sid).catch(() => {});
   term?.dispose();
 });

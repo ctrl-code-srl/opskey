@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { Bot, Copy, FolderOpen, Plus, Server, SquareTerminal, X } from "lucide-vue-next";
+import { Bot, Copy, FolderOpen, Network, Plus, Server, SquareTerminal, X } from "lucide-vue-next";
 import { ContextMenuContent, ContextMenuItem, ContextMenuPortal, ContextMenuRoot, ContextMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from "reka-ui";
-import { computed, onMounted, ref } from "vue";
+import { computed, defineAsyncComponent, onMounted, ref } from "vue";
 import { Button } from "@/components/ui/button";
 import { api, type Profile } from "@/lib/api";
 import { rects, resize, type Rect, type SepRect, type Zone } from "@/lib/layout";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
+import AssistantChat from "@/components/AssistantChat.vue";
 import AssistantPanel from "@/components/AssistantPanel.vue";
 import SftpPane from "./SftpPane.vue";
 import TerminalPane from "./TerminalPane.vue";
 
+// Vue Flow solo quando si apre una mappa
+const MapPane = defineAsyncComponent(() => import("./MapPane.vue"));
 const app = useApp();
 const profiles = ref<Profile[]>([]);
 const servers = computed(() => app.items.filter((i) => i.kind === "server"));
@@ -98,6 +101,7 @@ const previewCls: Record<Zone, string> = {
 // assistente: shell della scheda attiva (id profilo locale o "ssh"); SFTP non ha shell
 const activeMeta = computed(() => app.tabs.find((t) => t.id === app.activeTab));
 const assistantShell = computed(() => (activeMeta.value?.kind === "local" ? activeMeta.value.target : activeMeta.value?.kind === "ssh" ? "ssh" : ""));
+const assistantMode = ref<"quick" | "chat">("quick");
 function insertCommand(cmd: string) {
   const sid = app.activeTab ? app.sessions[app.activeTab] : undefined;
   if (sid) app.run(api.termWrite(sid, cmd)).then(() => app.focusTick++);
@@ -154,6 +158,7 @@ function insertCommand(cmd: string) {
         >
           <Server v-if="t.kind === 'ssh'" class="size-3.5 shrink-0 text-lime" />
           <FolderOpen v-else-if="t.kind === 'sftp'" class="size-3.5 shrink-0 text-blue" />
+          <Network v-else-if="t.kind === 'map'" class="size-3.5 shrink-0 text-cat-4" />
           <SquareTerminal v-else class="size-3.5 shrink-0" />
           <span class="truncate">{{ t.title }}</span>
           <button class="grid size-5 place-items-center rounded opacity-60 hover:bg-surface-2 hover:opacity-100" :aria-label="`Chiudi ${t.title}`" @click.stop="app.closeTab(t.id)">
@@ -206,6 +211,7 @@ function insertCommand(cmd: string) {
         @pointerdown.capture="app.focusedGroup = tabGroup.get(t.id)!.group.id"
       >
         <SftpPane v-if="t.kind === 'sftp'" :tab="t" />
+        <MapPane v-else-if="t.kind === 'map'" :tab="t" :visible="tabGroup.get(t.id)!.group.active === t.id && app.section === 'terminals'" />
         <TerminalPane
           v-else
           :tab="t"
@@ -264,16 +270,32 @@ function insertCommand(cmd: string) {
     </div>
   </div>
   </div>
-  <aside v-if="app.assistantOpen" class="flex w-80 shrink-0 flex-col border-l border-border bg-surface-1" aria-label="Assistente AI">
+  <aside v-if="app.assistantOpen" :class="cn('flex shrink-0 flex-col border-l border-border bg-surface-1', assistantMode === 'chat' ? 'w-96' : 'w-80')" aria-label="Assistente AI">
     <header class="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
       <Bot class="size-4 text-blue" />
       <div class="min-w-0 flex-1">
         <h2 class="text-[13px] font-semibold">Assistente</h2>
-        <p class="truncate text-[11px] text-muted-foreground">Comandi per {{ activeMeta?.title ?? "il terminale attivo" }}</p>
+        <p class="truncate text-[11px] text-muted-foreground">{{ assistantMode === "chat" ? "Chat su" : "Comandi per" }} {{ activeMeta?.title ?? "la scheda attiva" }}</p>
+      </div>
+      <div class="flex rounded-full bg-surface-2 p-0.5" role="radiogroup" aria-label="Modalità dell'assistente">
+        <button
+          v-for="m in [{ id: 'quick', label: 'Rapido' }, { id: 'chat', label: 'Chat' }] as const"
+          :key="m.id"
+          role="radio"
+          :aria-checked="assistantMode === m.id"
+          :class="cn('h-6 rounded-full px-2.5 text-[12px] text-muted-foreground', assistantMode === m.id && 'bg-surface-3 text-foreground')"
+          @click="assistantMode = m.id"
+        >
+          {{ m.label }}
+        </button>
       </div>
       <Button variant="ghost" size="icon-sm" title="Chiudi" aria-label="Chiudi l'assistente" @click="app.assistantOpen = false"><X /></Button>
     </header>
-    <AssistantPanel v-if="assistantShell" :shell="assistantShell" os="" @insert="insertCommand" />
+    <template v-if="assistantMode === 'chat'">
+      <AssistantChat v-if="activeMeta && activeMeta.kind !== 'sftp'" :tab="activeMeta" />
+      <p v-else class="p-4 text-[12px] text-muted-foreground">Apri o seleziona un terminale o una mappa per conversare.</p>
+    </template>
+    <AssistantPanel v-else-if="assistantShell" :shell="assistantShell" os="" @insert="insertCommand" />
     <p v-else class="p-4 text-[12px] text-muted-foreground">Apri o seleziona un terminale per chiedere un comando.</p>
   </aside>
   </div>

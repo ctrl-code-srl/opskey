@@ -12,6 +12,7 @@
 
 mod crypto;
 pub mod model;
+pub mod security;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ use serde::{Deserialize, Serialize};
 pub use crypto::Key;
 use crypto::KdfParams;
 pub use model::*;
+pub use security::security_rules;
 
 const AAD_DEK: &[u8] = b"termadv/dek/v1";
 const AAD_DATA: &[u8] = b"termadv/data/v1";
@@ -128,7 +130,12 @@ impl Vault {
         let dek: [u8; 32] = raw.as_slice().try_into().map_err(|_| Error::Corrupt)?;
         let dek = Key::new(dek);
         let plain = crypto::open(&dek, AAD_DATA, &fs::read(dir.join("data.enc"))?)?;
-        let data = serde_json::from_slice(&plain)?;
+        let mut data: VaultData = serde_json::from_slice(&plain)?;
+        // voci precedenti a `secret_changed_at`: la data migliore che si ha è l'ultima modifica
+        // (sottostima l'età); resta in memoria e si scrive al primo salvataggio
+        for it in data.items.iter_mut().filter(|i| i.secret_changed_at == 0 && !i.secret_material().is_empty()) {
+            it.secret_changed_at = it.updated_at;
+        }
         Ok(Vault { dir: dir.to_path_buf(), dek, data })
     }
 
@@ -170,9 +177,12 @@ impl Vault {
         }
         if node.id.is_empty() {
             node.id = new_id();
+            node.folders.clear(); // le cartelle si gestiscono solo con folder_*
             self.data.nodes.push(node.clone());
         } else {
-            *self.data.nodes.iter_mut().find(|n| n.id == node.id).ok_or(Error::NotFound)? = node.clone();
+            let slot = self.data.nodes.iter_mut().find(|n| n.id == node.id).ok_or(Error::NotFound)?;
+            node.folders = slot.folders.clone(); // idem: una copia vecchia dell'interfaccia non le perde
+            *slot = node.clone();
         }
         self.save()?;
         Ok(node)
@@ -192,6 +202,48 @@ impl Vault {
         self.data.nodes.iter().find(|n| n.id == id).ok_or(Error::Invalid("nodo inesistente".into()))
     }
 
+    fn node_mut(&mut self, id: &str) -> Result<&mut Node> {
+        self.data.nodes.iter_mut().find(|n| n.id == id).ok_or(Error::Invalid("nodo inesistente".into()))
+    }
+
+    // --- cartelle (per nodo) ---
+
+    pub fn folder_create(&mut self, node_id: &str, name: &str) -> Result<()> {
+        let name = folder_name(name)?;
+        let node = self.node_mut(node_id)?;
+        if node.folders.contains(&name) {
+            return Err(Error::Invalid("la cartella esiste già".into()));
+        }
+        node.folders.push(name);
+        self.save()
+    }
+
+    /// Rinomina la cartella e sposta le sue voci. Se `new` esiste già le due
+    /// cartelle si fondono: nessuna voce va persa.
+    pub fn folder_rename(&mut self, node_id: &str, old: &str, new: &str) -> Result<()> {
+        let new = folder_name(new)?;
+        let node = self.node_mut(node_id)?;
+        node.folders.retain(|f| f != old);
+        if !node.folders.contains(&new) {
+            node.folders.push(new.clone());
+        }
+        self.move_folder_items(node_id, old, &new);
+        self.save()
+    }
+
+    /// Toglie la cartella; le sue voci restano nel nodo, senza cartella.
+    pub fn folder_delete(&mut self, node_id: &str, name: &str) -> Result<()> {
+        self.node_mut(node_id)?.folders.retain(|f| f != name);
+        self.move_folder_items(node_id, name, "");
+        self.save()
+    }
+
+    fn move_folder_items(&mut self, node_id: &str, from: &str, to: &str) {
+        for it in self.data.items.iter_mut().filter(|i| i.node_id.as_deref() == Some(node_id) && i.folder == from) {
+            it.folder = to.to_string();
+        }
+    }
+
     // --- voci ---
 
     pub fn item(&self, id: &str) -> Result<&Item> {
@@ -206,18 +258,94 @@ impl Vault {
             self.node(n)?;
         }
         item.tags = normalize_tags(&item.tags);
+        item.folder = item.folder.trim().to_string();
+        if let (Some(n), false) = (&item.node_id, item.folder.is_empty()) {
+            let node = self.node_mut(n)?;
+            if !node.folders.contains(&item.folder) {
+                node.folders.push(item.folder.clone()); // la cartella scritta a mano diventa esplicita
+            }
+        }
         item.updated_at = now();
+        let has_secret = !item.secret_material().is_empty();
         if item.id.is_empty() {
             item.id = new_id();
             item.file = None; // i file entrano solo da import_file
+            item.secret_changed_at = if has_secret { item.updated_at } else { 0 };
+            if let Some(s) = item.server.as_mut() {
+                s.os = None;
+                s.scan = None;
+                s.security = None;
+            }
             self.data.items.push(item.clone());
         } else {
             let slot = self.data.items.iter_mut().find(|i| i.id == item.id).ok_or(Error::NotFound)?;
             item.file = slot.file.clone(); // metadati del blob non modificabili dall'interfaccia
+            // età dei segreti e OS rilevato li decide il vault, non il form
+            item.secret_changed_at = match (has_secret, item.secret_material() == slot.secret_material()) {
+                (false, _) => 0,
+                (true, true) if slot.secret_changed_at != 0 => slot.secret_changed_at,
+                _ => item.updated_at,
+            };
+            if let Some(s) = item.server.as_mut() {
+                s.os = slot.server.as_ref().and_then(|s| s.os.clone());
+                s.scan = slot.server.as_ref().and_then(|s| s.scan.clone());
+                s.security = slot.server.as_ref().and_then(|s| s.security.clone());
+            }
             *slot = item.clone();
         }
         self.save()?;
         Ok(item)
+    }
+
+    /// Registra una nuova scansione (sostituisce la precedente e la sua mappa AI).
+    pub fn set_server_scan(&mut self, item_id: &str, inventory: ServerInventory) -> Result<()> {
+        let server = self.server_mut(item_id)?;
+        server.scan = Some(ServerScan { scanned_at: now(), inventory, graph: None, notes: String::new() });
+        self.save()
+    }
+
+    /// Salva la mappa AI sulla scansione esistente.
+    pub fn set_server_scan_graph(&mut self, item_id: &str, graph: serde_json::Value, notes: String) -> Result<()> {
+        let scan = self.server_mut(item_id)?.scan.as_mut().ok_or(Error::NotFound)?;
+        scan.graph = Some(graph);
+        scan.notes = notes;
+        self.save()
+    }
+
+    /// Salva l'analisi di sicurezza (sostituisce la precedente); `analyzed_at` lo decide il vault.
+    pub fn set_server_security(&mut self, item_id: &str, mut report: SecurityReport) -> Result<()> {
+        let server = self.server_mut(item_id)?;
+        report.analyzed_at = now();
+        server.security = Some(report);
+        self.save()
+    }
+
+    fn server_mut(&mut self, item_id: &str) -> Result<&mut Server> {
+        self.data.items.iter_mut().find(|i| i.id == item_id).and_then(|i| i.server.as_mut()).ok_or(Error::NotFound)
+    }
+
+    /// Registra l'OS rilevato al collegamento (come l'impronta host: fuori da `save_item`).
+    pub fn set_server_os(&mut self, item_id: &str, mut os: ServerOs) -> Result<()> {
+        let server = self.data.items.iter_mut().find(|i| i.id == item_id).and_then(|i| i.server.as_mut()).ok_or(Error::NotFound)?;
+        os.checked_at = now();
+        server.os = Some(os);
+        self.save()
+    }
+
+    /// Copia completa (segreti e file inclusi) con nuovo id e titolo "(copia)".
+    pub fn duplicate_item(&mut self, id: &str) -> Result<Item> {
+        let mut copy = self.item(id)?.clone();
+        copy.id = new_id();
+        copy.title = format!("{} (copia)", copy.title);
+        copy.updated_at = now();
+        if copy.file.is_some() {
+            // il blob è legato all'id tramite AAD: va ricifrato col nuovo id
+            let bytes = self.read_file(id)?;
+            write_atomic(&self.blob_path(&copy.id), &crypto::seal(&self.dek, copy.id.as_bytes(), &bytes)?)?;
+        }
+        self.data.items.push(copy.clone());
+        self.save()?;
+        Ok(copy)
     }
 
     pub fn delete_item(&mut self, id: &str) -> Result<()> {
@@ -253,6 +381,7 @@ impl Vault {
             title: name.clone(),
             description: String::new(),
             tags: vec![],
+            folder: String::new(),
             url: String::new(),
             fields: vec![],
             key: None,
@@ -260,6 +389,7 @@ impl Vault {
             content: String::new(),
             file: Some(FileMeta { name, size: bytes.len() as u64 }),
             updated_at: now(),
+            secret_changed_at: 0,
         };
         if let Some(n) = &item.node_id {
             self.node(n)?;
@@ -282,6 +412,14 @@ fn write_header(dir: &Path, password: &str, dek: &Key) -> Result<()> {
     let kek = crypto::derive_key(password, &kdf)?;
     let header = Header { version: HEADER_VERSION, wrapped_dek: b64(&crypto::seal(&kek, AAD_DEK, dek.as_ref())?), kdf };
     write_atomic(&dir.join("vault.json"), &serde_json::to_vec_pretty(&header)?)
+}
+
+fn folder_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(Error::Invalid("il nome della cartella è obbligatorio".into()));
+    }
+    Ok(name.to_string())
 }
 
 pub fn normalize_tags(tags: &[String]) -> Vec<String> {

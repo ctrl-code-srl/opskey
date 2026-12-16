@@ -26,6 +26,9 @@ pub struct Node {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// Cartelle esplicite del nodo: restano anche vuote. Le voci le usano per nome (`Item::folder`).
+    #[serde(default)]
+    pub folders: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +41,106 @@ pub enum ItemKind {
     /// Documento markdown.
     Document,
     File,
+}
+
+/// Scansione in sola lettura di un server: inventario e mappa AI facoltativa.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServerScan {
+    pub scanned_at: u64,
+    pub inventory: ServerInventory,
+    /// Mappa proposta dall'AI, già validata contro gli id dell'inventario.
+    pub graph: Option<serde_json::Value>,
+    pub notes: String,
+}
+
+/// Inventario letto dal server (non fidato: ripulito da chi lo produce).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServerInventory {
+    pub hostname: String,
+    pub os: String,
+    pub kernel: String,
+    pub uptime: String,
+    pub cpus: u32,
+    pub mem_total_mb: u64,
+    pub mem_used_mb: u64,
+    pub swap_total_mb: u64,
+    pub swap_used_mb: u64,
+    /// Modello della CPU (`lscpu` o `/proc/cpuinfo`).
+    pub cpu_model: String,
+    /// Core fisici (core per socket × socket); 0 = sconosciuto. `cpus` sono i thread.
+    pub cpu_cores: u32,
+    /// Architettura, es. `x86_64`.
+    pub arch: String,
+    /// Carico medio 1/5/15 minuti, es. `0.12 0.30 0.25`.
+    pub load: String,
+    /// `systemd-detect-virt`: `kvm`, `lxc`, `none` (macchina fisica)…
+    pub virt: String,
+    /// Ultimo avvio (`uptime -s`, ora locale del server).
+    pub boot: String,
+    pub disks: Vec<Disk>,
+    pub addresses: Vec<NetAddr>,
+    pub ports: Vec<ListenPort>,
+    pub services: Vec<String>,
+    pub components: Vec<Component>,
+    pub containers: Vec<Container>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Disk {
+    pub mount: String,
+    pub fs_type: String,
+    pub size: String,
+    pub used: String,
+    pub use_pct: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NetAddr {
+    pub iface: String,
+    pub state: String,
+    pub addrs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ListenPort {
+    pub port: u16,
+    pub addr: String,
+    /// Solo il nome del processo, mai la riga di comando.
+    pub process: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Component {
+    /// Id stabile nella scansione (es. `nginx`, `port:8080`): lo usa la mappa.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// `web`, `app`, `runtime`, `data`, `container`, `network`, `security`, `system`.
+    pub kind: String,
+    pub ports: Vec<u16>,
+    /// `binary`, `package` o `port`.
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Container {
+    /// `ct:<nome>`.
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub ports: String,
+    pub status: String,
+    /// Progetto compose (`com.docker.compose.project`), "" se assente.
+    pub project: String,
+    /// `docker` o `podman`.
+    pub engine: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -70,12 +173,81 @@ pub struct Server {
     pub key_item_id: Option<String>,
     /// Impronta SHA256 della chiave host accettata al primo collegamento (TOFU).
     pub host_key: String,
+    /// Sistema operativo rilevato all'ultimo collegamento SSH; lo scrive solo
+    /// [`crate::Vault::set_server_os`], `save_item` conserva quello salvato.
+    pub os: Option<ServerOs>,
+    /// Ultima scansione dell'architettura; la scrive solo
+    /// [`crate::Vault::set_server_scan`], `save_item` conserva quella salvata.
+    pub scan: Option<ServerScan>,
+    /// Ultima analisi di sicurezza; la scrive solo [`crate::Vault::set_server_security`].
+    /// Una nuova scansione non la cancella: è "vecchia" se `analyzed_at < scan.scanned_at`.
+    pub security: Option<SecurityReport>,
 }
 
 impl Default for Server {
     fn default() -> Self {
-        Self { host: String::new(), port: 22, username: String::new(), password: String::new(), key_item_id: None, host_key: String::new() }
+        Self { host: String::new(), port: 22, username: String::new(), password: String::new(), key_item_id: None, host_key: String::new(), os: None, scan: None, security: None }
     }
+}
+
+/// Alert di sicurezza: regole locali (`source = "rule"`) e AI (`"ai"`, CVE da verificare).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SecurityReport {
+    pub analyzed_at: u64,
+    /// Es. "anthropic claude-haiku-4-5"; vuoto = solo regole locali.
+    pub provider_model: String,
+    pub alerts: Vec<Alert>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Critical,
+    High,
+    Warning,
+    #[default]
+    Info,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertCategory {
+    Exposure,
+    Version,
+    Cve,
+    #[default]
+    Config,
+    Hardening,
+    Resources,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Alert {
+    pub id: String,
+    pub severity: Severity,
+    pub category: AlertCategory,
+    pub title: String,
+    pub detail: String,
+    /// Id di un componente o container dell'inventario.
+    pub component: Option<String>,
+    pub port: Option<u16>,
+    pub cve: Vec<String>,
+    pub remediation: String,
+    /// `rule` o `ai`.
+    pub source: String,
+}
+
+/// Dati letti dal server (non fidati: già ripuliti e accorciati da chi li produce).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServerOs {
+    /// Es. "Debian GNU/Linux 12 (bookworm)".
+    pub pretty_name: String,
+    /// Es. "Linux 6.1.0-18-amd64 x86_64".
+    pub kernel: String,
+    pub checked_at: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -94,6 +266,9 @@ pub struct Item {
     pub description: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Cartella libera dentro il nodo ("" = nessuna).
+    #[serde(default)]
+    pub folder: String,
     #[serde(default)]
     pub url: String,
     #[serde(default)]
@@ -110,6 +285,10 @@ pub struct Item {
     pub file: Option<FileMeta>,
     #[serde(default)]
     pub updated_at: u64,
+    /// Ultima modifica del materiale segreto (0 = la voce non ha segreti);
+    /// la imposta solo il vault in `save_item`.
+    #[serde(default)]
+    pub secret_changed_at: u64,
 }
 
 impl Item {
@@ -128,6 +307,14 @@ impl Item {
         }
         it
     }
+
+    /// Materiale segreto non vuoto, per capire se un salvataggio lo cambia.
+    pub(crate) fn secret_material(&self) -> Vec<&str> {
+        let fields = self.fields.iter().filter(|f| f.secret).map(|f| f.value.as_str());
+        let key = self.key.iter().flat_map(|k| [k.private_key.as_str(), k.passphrase.as_str()]);
+        let server = self.server.iter().map(|s| s.password.as_str());
+        fields.chain(key).chain(server).filter(|v| !v.is_empty()).collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,11 +325,13 @@ pub struct Settings {
     /// Assistente AI. Le chiavi API non stanno qui ma in [`AiKeys`]: le
     /// `Settings` vanno all'interfaccia così come sono.
     pub ai: AiSettings,
+    /// Avviso di rotazione per i segreti più vecchi di così (0 = disattivato).
+    pub secret_max_age_days: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { auto_lock_minutes: 10, clipboard_clear_seconds: 30, ai: AiSettings::default() }
+        Self { auto_lock_minutes: 10, clipboard_clear_seconds: 30, ai: AiSettings::default(), secret_max_age_days: 180 }
     }
 }
 

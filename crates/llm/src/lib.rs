@@ -9,17 +9,21 @@
 //! Regole di sicurezza: timeout su ogni chiamata, nessun log di prompt o
 //! risposte, errori senza segreti né body, provider cloud solo con consenso.
 
+pub mod archmap;
 pub mod assist;
+pub mod chat;
 mod cli;
 mod error;
 mod http;
 pub mod ollama;
+pub mod security;
 
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub use assist::{Context, Suggestion};
+pub use assist::{Context, Suggestion, looks_dangerous};
+pub use chat::{ChatMessage, Role};
 pub use cli::{CLI_DEFAULT_MODEL, CLI_MODELS, resolve_cli_program};
 pub use error::LlmError;
 pub use http::is_loopback_base_url;
@@ -93,6 +97,11 @@ fn or_default<'a>(v: &'a str, d: &'a str) -> &'a str {
 
 /// Invia prompt di sistema e messaggio utente, restituisce il testo del modello.
 pub async fn complete(cfg: &ProviderConfig, system: &str, user: &str) -> Result<String, LlmError> {
+    complete_messages(cfg, system, &[ChatMessage::user(user)]).await
+}
+
+/// Come [`complete`] ma con una conversazione (già limitata da [`chat::cap_history`]).
+async fn complete_messages(cfg: &ProviderConfig, system: &str, messages: &[ChatMessage]) -> Result<String, LlmError> {
     if cfg.kind.is_cloud() && !cfg.cloud_consent {
         return Err(LlmError::ConsentRequired);
     }
@@ -103,19 +112,19 @@ pub async fn complete(cfg: &ProviderConfig, system: &str, user: &str) -> Result<
             ProviderKind::Local => {
                 let base = http::parse_local_base_url(or_default(&cfg.base_url, OLLAMA_BASE_URL))?;
                 let model = or_default(&cfg.model, ollama::OLLAMA_SUGGESTED_MODEL);
-                http::chat_completion(&http::build_client()?, &base, None, model, system, user).await
+                http::chat_completion(&http::build_client()?, &base, None, model, system, messages).await
             }
             ProviderKind::OpenAi => {
                 let base = http::parse_cloud_base_url(or_default(&cfg.base_url, OPENAI_BASE_URL))?;
                 if cfg.model.trim().is_empty() {
                     return Err(LlmError::InvalidConfig { reason: "indica il modello" });
                 }
-                http::chat_completion(&http::build_client()?, &base, Some(key()?), cfg.model.trim(), system, user).await
+                http::chat_completion(&http::build_client()?, &base, Some(key()?), cfg.model.trim(), system, messages).await
             }
             ProviderKind::Anthropic => {
                 let base = http::parse_cloud_base_url(ANTHROPIC_BASE_URL)?;
                 let model = or_default(&cfg.model, ANTHROPIC_DEFAULT_MODEL);
-                http::anthropic_message(&http::build_client()?, &base, key()?, model, system, user).await
+                http::anthropic_message(&http::build_client()?, &base, key()?, model, system, messages).await
             }
             ProviderKind::ClaudeCli => {
                 let model = or_default(&cfg.model, CLI_DEFAULT_MODEL);
@@ -124,11 +133,30 @@ pub async fn complete(cfg: &ProviderConfig, system: &str, user: &str) -> Result<
                 }
                 let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
                 let program = resolve_cli_program(std::env::var_os("PATH").as_deref(), home.as_deref()).ok_or(LlmError::CliNotFound)?;
-                cli::run(&program, &cfg.cli_workdir, model, system, user).await
+                cli::run(&program, &cfg.cli_workdir, model, system, &chat::flatten(messages)).await
             }
         }
     };
     tokio::time::timeout(timeout, call).await.map_err(|_| LlmError::Timeout { after: timeout })?
+}
+
+/// Mappa dell'architettura dall'inventario ripulito; tiene solo gli id in `known_ids`.
+/// Restituisce `({groups, nodes, edges}, note)`.
+pub async fn map_architecture(cfg: &ProviderConfig, inventory: &serde_json::Value, known_ids: &[String]) -> Result<(serde_json::Value, String), LlmError> {
+    let text = complete(cfg, archmap::SYSTEM_PROMPT, &archmap::user_message(inventory)).await?;
+    archmap::parse_map(&text, known_ids)
+}
+
+/// Alert di sicurezza dall'inventario ripulito, già validati (vedi [`security::parse_alerts`]).
+pub async fn security_review(cfg: &ProviderConfig, inventory: &serde_json::Value, known_ids: &[String]) -> Result<Vec<serde_json::Value>, LlmError> {
+    let text = complete(cfg, security::SYSTEM_PROMPT, &security::user_message(inventory)).await?;
+    security::parse_alerts(&text, known_ids)
+}
+
+/// Risposta Markdown alla conversazione; `context` viene da [`chat::context_block`].
+pub async fn chat(cfg: &ProviderConfig, context: &str, messages: &[ChatMessage]) -> Result<String, LlmError> {
+    let history = chat::cap_history(messages)?;
+    complete_messages(cfg, &chat::system_prompt(context), &history).await
 }
 
 /// Suggerisce un comando per la richiesta nel contesto dato.

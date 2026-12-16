@@ -3,11 +3,17 @@
 //! Al provider va solo la richiesta, il tipo di shell, l'OS e la cartella
 //! corrente: mai output del terminale né valori del vault. Le chiavi API stanno
 //! cifrate in `VaultData::ai_keys` e non tornano mai all'interfaccia.
+//!
+//! Eccezione esplicita: [`ai_map`] e [`ai_security`] inviano l'inventario ripulito di una scansione
+//! (nomi, versioni, porte, immagini; host e indirizzi solo se richiesto),
+//! dopo conferma dell'utente nell'interfaccia per i provider cloud. Lo stesso vale per
+//! [`ai_chat`] con l'output del terminale o l'inventario: solo su opt-in per messaggio.
 
 use serde::Serialize;
+use serde_json::{Value, json};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
-use termadv_llm::{Context, ProviderConfig, ProviderKind, Suggestion, ollama};
+use tauri::{AppHandle, Emitter, Manager, State};
+use termadv_llm::{ChatMessage, Context, ProviderConfig, ProviderKind, Suggestion, ollama};
 
 use crate::{AppState, Res, err, with_vault};
 
@@ -41,6 +47,187 @@ pub async fn ai_suggest(app: AppHandle, state: State<'_, AppState>, shell: Strin
     // shell locale: l'OS è quello della macchina; per SSH lo dice il chiamante (o resta ignoto)
     let os = if os.trim().is_empty() && !shell.starts_with("ssh") { std::env::consts::OS.to_owned() } else { os };
     termadv_llm::suggest(&cfg, &Context { shell, os, cwd, request }).await.map_err(err)
+}
+
+/// Contesto opzionale di un messaggio della chat, scelto dall'utente.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct ChatContext {
+    /// Id profilo, `ssh` o vuoto (scheda non terminale).
+    shell: String,
+    os: String,
+    cwd: Option<String>,
+    /// Opt-in: ultime righe del terminale attivo.
+    terminal_output: Option<String>,
+    /// Opt-in: server della mappa attiva di cui includere inventario, alert e note.
+    server_id: Option<String>,
+    include_hosts: bool,
+}
+
+/// Inventario ripulito, alert (senza dettagli) e note della mappa di un server.
+fn infra_context(v: &termadv_vault::Vault, item_id: &str, include_hosts: bool) -> Result<Value, termadv_vault::Error> {
+    let server = v.item(item_id)?.server.as_ref().ok_or(termadv_vault::Error::NotFound)?;
+    let scan = server.scan.as_ref().ok_or(termadv_vault::Error::Invalid("esegui prima una scansione".into()))?;
+    let alerts: Vec<Value> = server.security.iter().flat_map(|r| r.alerts.iter()).take(60)
+        .map(|a| json!({ "severity": a.severity, "category": a.category, "title": a.title, "component": a.component, "port": a.port, "cve": a.cve, "source": a.source }))
+        .collect();
+    Ok(json!({ "inventory": sanitized_inventory(&scan.inventory, include_hosts), "security_alerts": alerts, "map_notes": scan.notes }))
+}
+
+/// Risposta Markdown della chat. La storia vive solo nell'interfaccia (in memoria).
+#[tauri::command]
+pub async fn ai_chat(app: AppHandle, state: State<'_, AppState>, messages: Vec<ChatMessage>, context: ChatContext) -> Res<String> {
+    let cfg = config(&app, &state)?;
+    let infra = match &context.server_id {
+        Some(id) => Some(with_vault(&state, |v| infra_context(v, id, context.include_hosts))?),
+        None => None,
+    };
+    let os = if context.os.trim().is_empty() && !context.shell.is_empty() && !context.shell.starts_with("ssh") { std::env::consts::OS.to_owned() } else { context.os };
+    let block = termadv_llm::chat::context_block(&context.shell, &os, context.cwd.as_deref(), context.terminal_output.as_deref(), infra.as_ref());
+    termadv_llm::chat(&cfg, &block, &messages).await.map_err(err)
+}
+
+/// Euristica locale dei comandi pericolosi (la stessa dell'assistente rapido).
+#[tauri::command]
+pub fn ai_command_dangerous(command: String) -> bool {
+    termadv_llm::looks_dangerous(&command)
+}
+
+/// Inventario da inviare al modello: niente segreti (non ce ne sono
+/// nell'inventario), hostname e indirizzi solo con `include_hosts`.
+pub fn sanitized_inventory(inv: &termadv_vault::ServerInventory, include_hosts: bool) -> Value {
+    let mut v = json!({
+        "os": inv.os,
+        "components": inv.components.iter().take(100).map(|c| json!({ "id": c.id, "name": c.name, "version": c.version, "kind": c.kind, "ports": c.ports })).collect::<Vec<_>>(),
+        "containers": inv.containers.iter().take(100).map(|c| json!({ "id": c.id, "image": c.image, "ports": if include_hosts { c.ports.clone() } else { mask_ports(&c.ports) }, "compose_project": c.project })).collect::<Vec<_>>(),
+        "listening_ports": inv.ports.iter().map(|p| json!({ "port": p.port, "process": p.process })).collect::<Vec<_>>(),
+        "services": inv.services.iter().take(150).collect::<Vec<_>>(),
+    });
+    if include_hosts {
+        v["hostname"] = json!(inv.hostname);
+        v["addresses"] = json!(inv.addresses.iter().flat_map(|a| a.addrs.iter()).collect::<Vec<_>>());
+    }
+    v
+}
+
+/// Bind di una porta senza rivelare l'indirizzo: tutte le interfacce, loopback o specifico.
+fn bind_class(addr: &str) -> &'static str {
+    match addr {
+        "0.0.0.0" | "::" | "*" | "" => "tutte le interfacce",
+        a if a.starts_with("127.") || a == "::1" || a == "localhost" => "loopback",
+        _ => "indirizzo specifico",
+    }
+}
+
+/// `10.0.0.5:3306->3306/tcp` → `IP:3306->3306/tcp`; 0.0.0.0, :: e loopback restano.
+fn mask_ports(ports: &str) -> String {
+    ports
+        .split(", ")
+        .map(|p| match p.split_once("->").and_then(|(host, rest)| Some((host.rsplit_once(':')?, rest))) {
+            Some(((addr, port), rest)) if bind_class(addr.trim_matches(['[', ']'])) == "indirizzo specifico" => format!("IP:{port}->{rest}"),
+            _ => p.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Inventario per la revisione di sicurezza: quello della mappa più kernel,
+/// bind delle porte (classificato, l'indirizzo solo con `include_hosts`) e risorse.
+pub fn security_inventory(inv: &termadv_vault::ServerInventory, include_hosts: bool) -> Value {
+    let mut v = sanitized_inventory(inv, include_hosts);
+    v["kernel"] = json!(inv.kernel);
+    v["listening_ports"] = json!(
+        inv.ports
+            .iter()
+            .map(|p| json!({ "port": p.port, "process": p.process, "bind": if include_hosts { p.addr.as_str() } else { bind_class(&p.addr) } }))
+            .collect::<Vec<_>>()
+    );
+    v["disks"] = json!(inv.disks.iter().map(|d| json!({ "mount": d.mount, "use_pct": d.use_pct })).collect::<Vec<_>>());
+    v["memory"] = json!({ "total_mb": inv.mem_total_mb, "used_mb": inv.mem_used_mb });
+    v
+}
+
+#[derive(Serialize)]
+pub struct SecurityOutcome {
+    report: termadv_vault::SecurityReport,
+    /// Errore dell'AI: il report contiene comunque gli alert delle regole locali.
+    ai_error: Option<String>,
+}
+
+/// Regole locali + revisione AI dell'ultima scansione; salva il report sulla voce.
+/// Se l'AI non è configurata o fallisce salva solo le regole e riporta l'errore.
+#[tauri::command]
+pub async fn ai_security(app: AppHandle, state: State<'_, AppState>, item_id: String, include_hosts: bool) -> Res<SecurityOutcome> {
+    let inv = with_vault(&state, |v| {
+        v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.as_ref()).map(|s| s.inventory.clone()).ok_or(termadv_vault::Error::Invalid("esegui prima una scansione".into()))
+    })?;
+    let mut alerts = termadv_vault::security_rules(&inv);
+    let known: Vec<String> = inv.components.iter().map(|c| c.id.clone()).chain(inv.containers.iter().map(|c| c.id.clone())).collect();
+    let ai = async {
+        let cfg = config(&app, &state)?;
+        let found = termadv_llm::security_review(&cfg, &security_inventory(&inv, include_hosts), &known).await.map_err(err)?;
+        let found: Vec<termadv_vault::Alert> = found.into_iter().filter_map(|a| serde_json::from_value(a).ok()).collect();
+        Ok::<_, String>((format!("{} {}", provider_label(&cfg), cfg.model).trim().to_string(), found))
+    };
+    let (provider_model, ai_error) = match ai.await {
+        Ok((pm, found)) => {
+            alerts.extend(found);
+            (pm, None)
+        }
+        Err(e) => (String::new(), Some(e)),
+    };
+    let report = with_vault(&state, |v| {
+        v.set_server_security(&item_id, termadv_vault::SecurityReport { analyzed_at: 0, provider_model, alerts })?;
+        Ok(v.item(&item_id)?.server.as_ref().and_then(|s| s.security.clone()).unwrap_or_default())
+    })?;
+    let _ = app.emit("vault-changed", ());
+    Ok(SecurityOutcome { report, ai_error })
+}
+
+fn provider_label(cfg: &ProviderConfig) -> &'static str {
+    match cfg.kind {
+        ProviderKind::Local => "locale",
+        ProviderKind::Anthropic => "anthropic",
+        ProviderKind::OpenAi => "openai",
+        ProviderKind::ClaudeCli => "claude cli",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts_stay_out_unless_asked() {
+        assert_eq!(mask_ports("10.0.0.5:3306->3306/tcp, 0.0.0.0:80->80/tcp, [::]:80->80/tcp, 127.0.0.1:6379->6379/tcp, 9000/tcp"), "IP:3306->3306/tcp, 0.0.0.0:80->80/tcp, [::]:80->80/tcp, 127.0.0.1:6379->6379/tcp, 9000/tcp");
+        let inv = termadv_vault::ServerInventory {
+            hostname: "web1".into(),
+            ports: vec![termadv_vault::ListenPort { port: 5432, addr: "10.0.0.5".into(), process: "postgres".into() }],
+            containers: vec![termadv_vault::Container { id: "ct:db".into(), ports: "10.0.0.5:3306->3306/tcp".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let s = security_inventory(&inv, false).to_string();
+        assert!(!s.contains("10.0.0.5") && !s.contains("web1"), "{s}");
+        assert!(s.contains("indirizzo specifico"));
+        assert!(security_inventory(&inv, true).to_string().contains("10.0.0.5"));
+    }
+}
+
+/// Chiede al provider la mappa dell'ultima scansione e la salva sulla voce.
+#[tauri::command]
+pub async fn ai_map(app: AppHandle, state: State<'_, AppState>, item_id: String, include_hosts: bool) -> Res<termadv_vault::ServerScan> {
+    let cfg = config(&app, &state)?;
+    let inv = with_vault(&state, |v| {
+        v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.as_ref()).map(|s| s.inventory.clone()).ok_or(termadv_vault::Error::Invalid("esegui prima una scansione".into()))
+    })?;
+    let known: Vec<String> = inv.components.iter().map(|c| c.id.clone()).chain(inv.containers.iter().map(|c| c.id.clone())).collect();
+    let (graph, notes) = termadv_llm::map_architecture(&cfg, &sanitized_inventory(&inv, include_hosts), &known).await.map_err(err)?;
+    let scan = with_vault(&state, |v| {
+        v.set_server_scan_graph(&item_id, graph, notes)?;
+        Ok(v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.clone()).unwrap_or_default())
+    })?;
+    let _ = app.emit("vault-changed", ());
+    Ok(scan)
 }
 
 /// Prova la configurazione salvata con una richiesta fissa e innocua.

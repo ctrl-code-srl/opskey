@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { save as saveDialog, ask } from "@tauri-apps/plugin-dialog";
-import { Download, Eye, FolderOpen, KeyRound, Loader2, Pencil, Plus, SquareTerminal, Trash2, X } from "lucide-vue-next";
-import { computed, ref, watch } from "vue";
+import { Copy, Download, GripVertical, Eye, FolderOpen, KeyRound, Loader2, Network, Pencil, Plus, SquareTerminal, Trash2, X } from "lucide-vue-next";
+import { computed, defineAsyncComponent, nextTick, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import { api, blankItem, type Item, type ItemKind, type SshKey } from "@/lib/api";
 import { copy } from "@/lib/clipboard";
-import { nodePath } from "@/lib/search";
+import { daysSince, nodePath, osStale, secretExpired } from "@/lib/search";
 import { useApp } from "@/stores/app";
 import { kindInfo } from "./icons";
 import KeyImport from "./KeyImport.vue";
 import SecretInput from "./SecretInput.vue";
+const DocEditor = defineAsyncComponent(() => import("./DocEditor.vue"));
 
 /**
  * Dettaglio e modifica di una voce. Riceve l'id (voce esistente, letta con i
@@ -20,9 +21,16 @@ const emit = defineEmits<{ close: [] }>();
 const app = useApp();
 
 const item = ref<Item | null>(null);
+// copia dell'elenco: età dei segreti e OS li scrive il backend, qui restano aggiornati senza toccare il form
+const stored = computed(() => app.items.find((i) => i.id === props.id));
+const fmtDate = (ts: number) => new Date(ts * 1000).toLocaleDateString("it-IT");
+const ago = (ts: number) => ((d) => (d <= 0 ? "oggi" : d === 1 ? "ieri" : `${d} giorni fa`))(daysSince(ts));
 const original = ref("");
 const busy = ref(false);
 const tagText = ref("");
+const editingDoc = ref(false);
+const preview = ref("");
+const fileText = ref<string | null>(null);
 
 watch(
   () => [props.id, props.newKind] as const,
@@ -45,6 +53,15 @@ const dirty = computed(() => {
   if (!item.value) return false;
   return JSON.stringify({ ...item.value, tags: splitTags(tagText.value) }) !== original.value;
 });
+// cartella cambiata da fuori (rinomina/elimina cartella): si allinea solo se non ci sono modifiche non salvate
+watch(
+  () => app.items.find((i) => i.id === props.id)?.folder,
+  (f) => {
+    if (!item.value || f === undefined || f === item.value.folder || dirty.value) return;
+    item.value.folder = f;
+    original.value = JSON.stringify({ ...item.value, tags: splitTags(tagText.value) });
+  },
+);
 const splitTags = (s: string) =>
   s
     .split(/[,\s]+/)
@@ -64,6 +81,25 @@ async function save() {
   }
 }
 
+// --- riordino campi: trascinamento dalla maniglia o Alt+frecce
+const dragFrom = ref<number | null>(null);
+const dragOver = ref<number | null>(null);
+function onFieldDragStart(e: DragEvent, i: number) {
+  dragFrom.value = i;
+  e.dataTransfer!.effectAllowed = "move";
+  e.dataTransfer!.setData("text/x-termadv-field", String(i));
+  const row = (e.currentTarget as HTMLElement).parentElement;
+  if (row) e.dataTransfer!.setDragImage(row, 12, 12);
+}
+function moveField(from: number | null, to: number, refocus = false) {
+  const fields = item.value?.fields;
+  dragFrom.value = dragOver.value = null;
+  if (!fields || from === null || from === to || to < 0 || to >= fields.length) return;
+  fields.splice(to, 0, ...fields.splice(from, 1));
+  // tiene il focus sulla maniglia del campo spostato
+  if (refocus) nextTick(() => document.querySelectorAll<HTMLElement>("[aria-label^='Sposta campo']")[to]?.focus());
+}
+
 async function remove() {
   if (!item.value?.id) return emit("close");
   if (await ask(`Eliminare "${item.value.title}"? L'operazione non si può annullare.`, { title: "Elimina", kind: "warning" })) {
@@ -79,6 +115,12 @@ const nodeOptions = computed(() =>
 
 // --- chiavi SSH
 const keyItems = computed(() => app.items.filter((i) => i.kind === "ssh_key"));
+// cartelle già usate nello stesso nodo, proposte nel campo "Cartella"
+const folderOptions = computed(() => {
+  const nodeId = item.value?.node_id;
+  const used = app.items.filter((i) => i.node_id === nodeId && i.folder).map((i) => i.folder);
+  return [...new Set([...(app.nodes.find((n) => n.id === nodeId)?.folders ?? []), ...used])].sort((a, b) => a.localeCompare(b, "it"));
+});
 const genAlgo = ref("ed25519");
 async function generateKey() {
   const it = item.value;
@@ -112,8 +154,6 @@ async function importKeyForServer(k: SshKey, fileName: string) {
   it.server.key_item_id = saved.id;
 }
 // --- documento markdown
-const editingDoc = ref(false);
-const preview = ref("");
 async function renderPreview() {
   preview.value = (await app.run(api.markdown(item.value?.content ?? ""))) ?? "";
 }
@@ -123,7 +163,6 @@ async function togglePreview() {
 }
 
 // --- file
-const fileText = ref<string | null>(null);
 async function exportFile() {
   const it = item.value;
   if (!it?.file) return;
@@ -144,6 +183,10 @@ function connect(kind: "ssh" | "sftp") {
   if (!it?.id || !it.server) return;
   app.openTab(kind, it.id, `${kind === "sftp" ? "SFTP " : ""}${it.title}`);
 }
+function openMap() {
+  const it = item.value;
+  if (it?.id) app.openMap(it.id, it.title);
+}
 
 const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 </script>
@@ -158,7 +201,9 @@ const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024
         <template v-if="item.kind === 'server' && item.id">
           <Button size="sm" title="Apri terminale SSH" @click="connect('ssh')"><SquareTerminal /> Terminale</Button>
           <Button size="sm" variant="secondary" title="Apri SFTP" @click="connect('sftp')"><FolderOpen /> SFTP</Button>
+          <Button size="sm" variant="secondary" :title="stored?.server?.scan ? `Ultima scansione: ${fmtDate(stored.server.scan.scanned_at)}` : 'Nessuna scansione'" @click="openMap"><Network /> Mappa architettura</Button>
         </template>
+        <Button v-if="item.id" variant="ghost" size="icon-sm" :disabled="dirty" :title="dirty ? 'Salva prima di duplicare' : 'Duplica'" @click="app.duplicateItem(item.id)"><Copy /></Button>
         <Button variant="ghost" size="icon-sm" title="Elimina" @click="remove"><Trash2 /></Button>
         <Button variant="ghost" size="icon-sm" title="Chiudi" @click="emit('close')"><X /></Button>
       </div>
@@ -181,11 +226,26 @@ const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024
           <label class="label" for="it-tags">Tag</label>
           <input id="it-tags" v-model="tagText" class="input" placeholder="vpn, prod" />
         </div>
+        <div class="col-span-2">
+          <label class="label" for="it-folder">Cartella</label>
+          <input id="it-folder" v-model="item.folder" class="input" list="it-folder-list" placeholder="— nessuna —" />
+          <datalist id="it-folder-list"><option v-for="f in folderOptions" :key="f" :value="f" /></datalist>
+        </div>
       </div>
       <div>
         <label class="label" for="it-desc">Descrizione</label>
         <textarea id="it-desc" v-model="item.description" class="input" rows="2" />
       </div>
+
+      <p
+        v-if="stored?.secret_changed_at"
+        :class="['text-[12px]', secretExpired(stored, app.settings.secret_max_age_days) ? 'text-warning' : 'text-muted-foreground']"
+      >
+        Segreto aggiornato il {{ fmtDate(stored.secret_changed_at) }} ({{ ago(stored.secret_changed_at) }})
+        <template v-if="secretExpired(stored, app.settings.secret_max_age_days)">
+          · più vecchio di {{ app.settings.secret_max_age_days }} giorni: ruotalo (genera un nuovo valore dal campo segreto e salva)
+        </template>
+      </p>
 
       <!-- credenziale -->
       <template v-if="item.kind === 'credential'">
@@ -204,7 +264,27 @@ const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024
           Campi
           <Button type="button" variant="ghost" size="icon-xs" class="ml-1" title="Aggiungi campo" @click="addField"><Plus /></Button>
         </legend>
-        <div v-for="(f, i) in item.fields" :key="i" class="flex items-center gap-2">
+        <div
+          v-for="(f, i) in item.fields"
+          :key="i"
+          :class="['flex items-center gap-2 rounded-md', dragOver === i && dragFrom !== i && 'outline-2 outline-lime']"
+          @dragover.prevent="dragFrom !== null && (dragOver = i)"
+          @dragleave="dragOver === i && (dragOver = null)"
+          @drop.prevent="moveField(dragFrom, i)"
+        >
+          <button
+            type="button"
+            draggable="true"
+            class="shrink-0 cursor-grab rounded p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-lime"
+            :title="`Trascina per riordinare (Alt+↑/↓)`"
+            :aria-label="`Sposta campo ${f.name || i + 1}`"
+            @dragstart="onFieldDragStart($event, i)"
+            @dragend="dragFrom = dragOver = null"
+            @keydown.alt.up.prevent="moveField(i, i - 1, true)"
+            @keydown.alt.down.prevent="moveField(i, i + 1, true)"
+          >
+            <GripVertical class="size-4" />
+          </button>
           <input v-model="f.name" class="input w-36 shrink-0" placeholder="nome" :aria-label="`Nome campo ${i + 1}`" />
           <SecretInput v-model="f.value" class="flex-1" :secret="f.secret" generate mono />
           <label class="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground" title="Valore segreto">
@@ -246,6 +326,18 @@ const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024
         <div v-if="item.server.host_key" class="text-[12px] text-muted-foreground">
           Impronta host registrata: <code class="selectable font-mono">{{ item.server.host_key }}</code>
           <button type="button" class="ml-2 text-blue hover:underline" @click="item.server.host_key = ''">dimentica</button>
+        </div>
+        <div v-if="stored?.server" class="text-[12px] text-muted-foreground">
+          <template v-if="stored.server.os">
+            Sistema: <span class="selectable text-foreground">{{ stored.server.os.pretty_name || "sconosciuto" }}</span>
+            <template v-if="stored.server.os.kernel">
+              · kernel <code class="selectable font-mono">{{ stored.server.os.kernel }}</code>
+            </template>
+            · rilevato il {{ fmtDate(stored.server.os.checked_at) }}
+            <span v-if="osStale(stored)" class="text-subtle-foreground">(da verificare: apri un terminale per aggiornarlo)</span>
+          </template>
+          <span v-else class="text-subtle-foreground">OS non rilevato: si legge al prossimo collegamento SSH.</span>
+          <template v-if="stored.server.scan"> · mappa architettura del {{ fmtDate(stored.server.scan.scanned_at) }}</template>
         </div>
       </template>
 
@@ -298,7 +390,7 @@ const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024
             <template v-if="editingDoc"><Eye /> Anteprima</template><template v-else><Pencil /> Modifica</template>
           </Button>
         </div>
-        <textarea v-if="editingDoc" v-model="item.content" class="input min-h-[360px] font-mono text-[13px]" rows="18" spellcheck="false" />
+        <DocEditor v-if="editingDoc" v-model="item.content" />
         <!-- HTML generato dal backend: l'HTML grezzo del testo è già reso come testo -->
         <div v-else class="prose-md min-h-[200px] rounded-[var(--radius-control)] border border-border bg-surface-1 p-4" v-html="preview" @dblclick="editingDoc = true" />
       </div>

@@ -10,6 +10,8 @@ export interface VNode {
   kind: NodeKind;
   name: string;
   description: string;
+  /** Cartelle esplicite (anche vuote); gestite solo con `folder*`, `nodeSave` non le cambia. */
+  folders: string[];
 }
 export interface Field {
   name: string;
@@ -30,6 +32,99 @@ export interface Server {
   password: string;
   key_item_id: string | null;
   host_key: string;
+  /** Rilevato dal backend al collegamento SSH; `item_save` lo ignora. */
+  os?: ServerOs | null;
+  /** Ultima scansione dell'architettura (`server_scan`); `item_save` la ignora. */
+  scan?: ServerScan | null;
+  /** Ultima analisi di sicurezza (`ai_security`); `item_save` la ignora. */
+  security?: SecurityReport | null;
+}
+export type Severity = "critical" | "high" | "warning" | "info";
+export type AlertCategory = "exposure" | "version" | "cve" | "config" | "hardening" | "resources";
+/** Specchio di `SecurityReport`/`Alert` in `crates/vault/src/model.rs`. */
+export interface SecurityReport {
+  analyzed_at: number;
+  /** Vuoto: solo regole locali. */
+  provider_model: string;
+  alerts: Alert[];
+}
+export interface Alert {
+  id: string;
+  severity: Severity;
+  category: AlertCategory;
+  title: string;
+  detail: string;
+  /** Id di un componente o container dell'inventario. */
+  component: string | null;
+  port: number | null;
+  /** Con `source = "ai"` sono possibili CVE da verificare. */
+  cve: string[];
+  remediation: string;
+  source: "rule" | "ai";
+}
+/** Specchio di `ServerScan`/`ServerInventory` in `crates/vault/src/model.rs`. */
+export interface ServerScan {
+  scanned_at: number;
+  inventory: ServerInventory;
+  /** Mappa AI già validata dal backend (`crates/llm/src/archmap.rs`). */
+  graph: AiGraph | null;
+  notes: string;
+}
+export type ComponentKind = "web" | "app" | "runtime" | "data" | "container" | "network" | "security" | "system";
+export interface InvComponent {
+  id: string;
+  name: string;
+  version: string;
+  kind: ComponentKind;
+  ports: number[];
+  source: string;
+}
+export interface InvContainer {
+  id: string;
+  name: string;
+  image: string;
+  ports: string;
+  status: string;
+  project: string;
+  engine: string;
+}
+export interface ServerInventory {
+  hostname: string;
+  os: string;
+  kernel: string;
+  uptime: string;
+  cpus: number;
+  mem_total_mb: number;
+  mem_used_mb: number;
+  // campi aggiunti dopo: assenti nelle scansioni salvate prima (il backend mette i default)
+  swap_total_mb: number;
+  swap_used_mb: number;
+  cpu_model: string;
+  /** Core fisici (0 = sconosciuto); `cpus` sono i thread. */
+  cpu_cores: number;
+  arch: string;
+  /** Carico medio 1/5/15 min. */
+  load: string;
+  /** `systemd-detect-virt`: kvm, lxc, none… */
+  virt: string;
+  /** Ultimo avvio, ora locale del server. */
+  boot: string;
+  disks: { mount: string; fs_type: string; size: string; used: string; use_pct: string }[];
+  addresses: { iface: string; state: string; addrs: string[] }[];
+  ports: { port: number; addr: string; process: string }[];
+  services: string[];
+  components: InvComponent[];
+  containers: InvContainer[];
+}
+export interface AiGraph {
+  groups: { id: string; label: string; kind: ComponentKind }[];
+  nodes: { id: string; group: string | null; role: string }[];
+  edges: { source: string; target: string; label: string }[];
+}
+export interface ServerOs {
+  pretty_name: string;
+  kernel: string;
+  checked_at: number;
 }
 export interface Item {
   id: string;
@@ -38,6 +133,8 @@ export interface Item {
   title: string;
   description: string;
   tags: string[];
+  /** Cartella libera dentro il nodo ("" = nessuna). */
+  folder: string;
   url: string;
   fields: Field[];
   key: SshKey | null;
@@ -45,10 +142,14 @@ export interface Item {
   content: string;
   file: { name: string; size: number } | null;
   updated_at: number;
+  /** Ultimo cambio dei segreti, impostato dal backend (0 = nessun segreto). */
+  secret_changed_at: number;
 }
 export interface Settings {
   auto_lock_minutes: number;
   clipboard_clear_seconds: number;
+  /** Avviso di rotazione dopo tanti giorni (0 = disattivato). */
+  secret_max_age_days: number;
   /** Facoltativo per compatibilità; il backend lo riempie sempre nello snapshot. */
   ai?: AiSettings;
 }
@@ -76,6 +177,7 @@ export function blankItem(kind: ItemKind, nodeId: string | null): Item {
     title: "",
     description: "",
     tags: [],
+    folder: "",
     url: "",
     fields: kind === "credential" ? [{ name: "utente", value: "", secret: false }, { name: "password", value: "", secret: true }] : [],
     key: kind === "ssh_key" ? { algorithm: "", public_key: "", private_key: "", passphrase: "", fingerprint: "" } : null,
@@ -83,6 +185,7 @@ export function blankItem(kind: ItemKind, nodeId: string | null): Item {
     content: "",
     file: null,
     updated_at: 0,
+    secret_changed_at: 0,
   };
 }
 
@@ -96,8 +199,12 @@ export const api = {
   itemGet: (id: string) => invoke<Item>("item_get", { id }),
   itemSave: (item: Item) => invoke<Item>("item_save", { item }),
   itemDelete: (id: string) => invoke<void>("item_delete", { id }),
+  itemDuplicate: (id: string) => invoke<Item>("item_duplicate", { id }),
   nodeSave: (node: VNode) => invoke<VNode>("node_save", { node }),
   nodeDelete: (id: string) => invoke<void>("node_delete", { id }),
+  folderCreate: (nodeId: string, name: string) => invoke<void>("folder_create", { nodeId, name }),
+  folderRename: (nodeId: string, old: string, next: string) => invoke<void>("folder_rename", { nodeId, old, new: next }),
+  folderDelete: (nodeId: string, name: string) => invoke<void>("folder_delete", { nodeId, name }),
   settingsSave: (settings: Settings) => invoke<void>("settings_save", { settings }),
   fileImport: (path: string, nodeId: string | null) => invoke<Item>("file_import", { path, nodeId }),
   fileExport: (id: string, path: string) => invoke<void>("file_export", { id, path }),
@@ -126,9 +233,18 @@ export const api = {
   // assistente AI (src-tauri/src/ai.rs)
   aiSuggest: (shell: string, os: string, cwd: string | null, request: string) =>
     invoke<AiSuggestion>("ai_suggest", { shell, os, cwd, request }),
+  /** Risposta Markdown; output del terminale e server della mappa solo su opt-in dell'utente. */
+  aiChat: (messages: ChatMessage[], context: ChatContext) => invoke<string>("ai_chat", { messages, context }),
+  aiCommandDangerous: (command: string) => invoke<boolean>("ai_command_dangerous", { command }),
   aiTest: () => invoke<AiSuggestion>("ai_test"),
   aiKeysStatus: () => invoke<{ anthropic: boolean; openai: boolean }>("ai_keys_status"),
   aiKeySet: (provider: "anthropic" | "openai", key: string) => invoke<void>("ai_key_set", { provider, key }),
+  scanScript: () => invoke<string>("scan_script"),
+  serverScan: (itemId: string) => invoke<ServerScan>("server_scan", { itemId }),
+  scanExport: (itemId: string, path: string) => invoke<void>("scan_export", { itemId, path }),
+  aiMap: (itemId: string, includeHosts: boolean) => invoke<ServerScan>("ai_map", { itemId, includeHosts }),
+  /** Regole locali + AI; con l'AI non disponibile salva le sole regole e riporta `ai_error`. */
+  aiSecurity: (itemId: string, includeHosts: boolean) => invoke<{ report: SecurityReport; ai_error: string | null }>("ai_security", { itemId, includeHosts }),
   ollamaModels: () => invoke<string[]>("ollama_models"),
   ollamaPull: (model: string, onProgress: Channel<OllamaProgress>) => invoke<void>("ollama_pull", { model, onProgress }),
 };
@@ -144,6 +260,19 @@ export interface AiSettings {
   cloud_consent: string;
 }
 export const blankAi = (): AiSettings => ({ provider: "", model: "", base_url: "", cloud_consent: "" });
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+/** Specchio di `ChatContext` in `src-tauri/src/ai.rs`. */
+export interface ChatContext {
+  shell: string;
+  os: string;
+  cwd?: string | null;
+  terminal_output?: string | null;
+  server_id?: string | null;
+  include_hosts?: boolean;
+}
 export interface AiSuggestion {
   command: string;
   explanation: string;

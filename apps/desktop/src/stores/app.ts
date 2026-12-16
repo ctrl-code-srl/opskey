@@ -1,27 +1,32 @@
+import { listen } from "@tauri-apps/api/event";
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
-import { api, type Item, type Settings, type Snapshot, type VNode } from "@/lib/api";
+import { api, type ChatMessage, type Item, type Settings, type Snapshot, type VNode } from "@/lib/api";
 import * as L from "@/lib/layout";
 import { searchItems } from "@/lib/search";
 
 export interface Tab {
   id: string; // id locale della scheda
-  kind: "local" | "ssh" | "sftp";
+  kind: "local" | "ssh" | "sftp" | "map";
   title: string;
   target: string; // profilo shell o id della voce server
 }
 
 export const useApp = defineStore("app", () => {
   const unlocked = ref(false);
-  const snap = ref<Snapshot>({ nodes: [], items: [], settings: { auto_lock_minutes: 10, clipboard_clear_seconds: 30 } });
+  const snap = ref<Snapshot>({ nodes: [], items: [], settings: { auto_lock_minutes: 10, clipboard_clear_seconds: 30, secret_max_age_days: 180 } });
   const scope = ref<string | null>(null); // nodo selezionato nell'albero
   const query = ref("");
   const selected = ref<string | null>(null);
-  const section = ref<"vault" | "terminals" | "settings">("vault");
+  const section = ref<"vault" | "servers" | "terminals" | "settings">("vault");
   const tabs = ref<Tab[]>([]);
   // id scheda → id sessione backend (per scrivere nel terminale dall'assistente)
   const sessions = ref<Record<string, string>>({});
   const assistantOpen = ref(false);
+  // chat dell'assistente per scheda: solo in memoria, mai su disco
+  const chats = ref<Record<string, ChatMessage[]>>({});
+  // id scheda → testo visibile del terminale (registrato da TerminalPane)
+  const termSnapshot: Record<string, () => string> = {};
   // incrementato per riportare il focus al terminale attivo (es. dopo "Inserisci")
   const focusTick = ref(0);
   // zoom dei terminali (Ctrl + / Ctrl - / Ctrl 0), condiviso da tutte le schede come in VS Code
@@ -44,6 +49,8 @@ export const useApp = defineStore("app", () => {
   async function refresh() {
     snap.value = await api.snapshot();
   }
+  // il backend ha aggiornato una voce da solo (es. OS rilevato al collegamento SSH)
+  void listen("vault-changed", () => unlocked.value && refresh().catch(() => {}));
 
   async function run<T>(p: Promise<T>): Promise<T | undefined> {
     try {
@@ -64,6 +71,7 @@ export const useApp = defineStore("app", () => {
     await api.lock();
     unlocked.value = false;
     tabs.value = [];
+    chats.value = {};
     layout.value = null;
     focusedGroup.value = null;
     selected.value = null;
@@ -77,6 +85,14 @@ export const useApp = defineStore("app", () => {
       selected.value = saved.id;
     }
     return saved;
+  }
+
+  async function duplicateItem(id: string) {
+    const copy = await run(api.itemDuplicate(id));
+    if (copy) {
+      await refresh();
+      selected.value = copy.id;
+    }
   }
 
   async function deleteItem(id: string) {
@@ -110,6 +126,26 @@ export const useApp = defineStore("app", () => {
     layout.value = L.addTab(layout.value, tab.id, focusedGroup.value ?? undefined);
     focusedGroup.value = L.groupOf(layout.value, tab.id)!.id;
     section.value = "terminals";
+    return tab.id;
+  }
+
+  /** Server la cui mappa deve aprirsi sul pannello Sicurezza (lo consuma MapPane). */
+  const securityFocus = ref("");
+
+  /** Mappa del server: riusa la scheda già aperta. */
+  /** Apre la voce nel dettaglio del vault, fuori da qualsiasi filtro di nodo. */
+  function editItem(itemId: string) {
+    scope.value = null;
+    selected.value = itemId;
+    section.value = "vault";
+  }
+
+  function openMap(itemId: string, title: string, panel?: "security") {
+    if (panel) securityFocus.value = itemId;
+    const open = tabs.value.find((t) => t.kind === "map" && t.target === itemId);
+    if (!open) return openTab("map", itemId, `Mappa ${title}`);
+    selectTab(open.id);
+    section.value = "terminals";
   }
 
   /** Nuova sessione con lo stesso profilo o server, accanto all'originale. */
@@ -124,6 +160,7 @@ export const useApp = defineStore("app", () => {
     const i = tabs.value.findIndex((t) => t.id === id);
     if (i < 0) return;
     tabs.value.splice(i, 1);
+    delete chats.value[id];
     layout.value = L.removeTab(layout.value, id);
     const gs = L.groups(layout.value);
     if (!gs.some((g) => g.id === focusedGroup.value)) focusedGroup.value = gs[0]?.id ?? null;
@@ -144,9 +181,9 @@ export const useApp = defineStore("app", () => {
   }
 
   return {
-    sessions, assistantOpen, focusTick, termFontSize, zoomTerminal, duplicateTab,
+    sessions, assistantOpen, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, duplicateTab,
     unlocked, snap, scope, query, selected, section, tabs, layout, focusedGroup, activeTab, error,
-    nodes, items, settings, results,
-    refresh, run, afterUnlock, lock, saveItem, deleteItem, saveNode, deleteNode, saveSettings, openTab, closeTab, selectTab, moveTab,
+    nodes, items, settings, results, securityFocus,
+    refresh, run, afterUnlock, lock, saveItem, duplicateItem, deleteItem, saveNode, deleteNode, saveSettings, openTab, openMap, editItem, closeTab, selectTab, moveTab,
   };
 });

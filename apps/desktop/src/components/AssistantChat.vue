@@ -1,0 +1,225 @@
+<script setup lang="ts">
+// Chat dell'assistente per la scheda attiva: conversazione in memoria (store),
+// contesto aggiuntivo solo su opt-in per messaggio, comandi eseguiti solo dopo conferma.
+import { ask } from "@tauri-apps/plugin-dialog";
+import { Check, Copy, Loader2, RotateCcw, SquarePen } from "lucide-vue-next";
+import { computed, nextTick, reactive, ref, watch } from "vue";
+import { Button } from "@/components/ui/button";
+import { confirmAiSend, confirmContextSend } from "@/lib/aiSend";
+import { api, type ChatContext, type ChatMessage } from "@/lib/api";
+import { runnableCommand, splitBlocks, tailText, type Part } from "@/lib/chat";
+import { copy } from "@/lib/clipboard";
+import type { Tab } from "@/stores/app";
+import { useApp } from "@/stores/app";
+
+const props = defineProps<{ tab: Tab }>();
+const app = useApp();
+
+const isTerm = computed(() => props.tab.kind === "local" || props.tab.kind === "ssh");
+const isMap = computed(() => props.tab.kind === "map");
+const shell = computed(() => (props.tab.kind === "local" ? props.tab.target : props.tab.kind === "ssh" ? "ssh" : ""));
+const thread = computed<ChatMessage[]>(() => app.chats[props.tab.id] ?? []);
+
+const input = ref("");
+const withOutput = ref(false);
+const withInfra = ref(false);
+const withHosts = ref(false);
+const busy = ref(false);
+const error = ref("");
+const copied = ref("");
+let token = 0; // ogni richiesta ha il suo; Esc lo incrementa e la risposta tardiva viene ignorata
+let lastCtx: ChatContext | null = null;
+const list = ref<HTMLElement>();
+const rendered = reactive(new Map<string, string>());
+const pending = new Set<string>();
+
+watch(() => props.tab.id, () => {
+  stop();
+  error.value = "";
+  withOutput.value = withInfra.value = withHosts.value = false;
+});
+watch(() => [thread.value.length, busy.value, error.value], () => nextTick(() => list.value?.scrollTo({ top: list.value.scrollHeight })), { immediate: true });
+
+/** HTML della parte Markdown da `markdown_html` (HTML grezzo già reso come testo). */
+function html(text: string): string {
+  if (!rendered.has(text) && !pending.has(text)) {
+    pending.add(text);
+    api.markdown(text).then((h) => rendered.set(text, h)).finally(() => pending.delete(text));
+  }
+  return rendered.get(text) ?? "";
+}
+const parts = (m: ChatMessage): Part[] => splitBlocks(m.content);
+
+async function send() {
+  const text = input.value.trim();
+  if (!text || busy.value) return;
+  const provider = app.settings.ai?.provider ?? "";
+  const ctx: ChatContext = { shell: shell.value, os: "", cwd: null };
+  if (isTerm.value && withOutput.value) {
+    const out = tailText(app.termSnapshot[props.tab.id]?.() ?? "");
+    if (out) ctx.terminal_output = out;
+  }
+  if (isMap.value && withInfra.value) {
+    ctx.server_id = props.tab.target;
+    ctx.include_hosts = withHosts.value;
+  }
+  if (ctx.terminal_output && !(await confirmContextSend(provider, [`ultime righe dell'output del terminale "${props.tab.title}" (fino a 200)`]))) return;
+  if (ctx.server_id && !(await confirmAiSend(provider, withHosts.value, { extra: ["alert di sicurezza (titolo, gravità, componente, porta, CVE)", "note della mappa AI"] }))) return;
+  app.chats[props.tab.id] = [...thread.value, { role: "user", content: text }];
+  input.value = "";
+  withOutput.value = withInfra.value = false;
+  await request(ctx);
+}
+
+async function request(ctx: ChatContext) {
+  const tabId = props.tab.id;
+  const mine = ++token;
+  lastCtx = ctx;
+  busy.value = true;
+  error.value = "";
+  try {
+    const reply = await api.aiChat(app.chats[tabId] ?? [], ctx);
+    if (mine !== token || !app.chats[tabId]) return;
+    app.chats[tabId] = [...app.chats[tabId], { role: "assistant", content: reply }];
+    lastCtx = null;
+  } catch (e) {
+    if (mine === token) error.value = String(e);
+  } finally {
+    if (mine === token) busy.value = false;
+  }
+}
+
+function retry() {
+  if (lastCtx && !busy.value) request(lastCtx);
+}
+
+function stop() {
+  if (!busy.value) return;
+  token++;
+  busy.value = false;
+  error.value = "Attesa interrotta: la risposta verrà ignorata.";
+}
+
+function reset() {
+  stop();
+  delete app.chats[props.tab.id];
+  error.value = "";
+  lastCtx = null;
+}
+
+async function copyText(key: string, text: string) {
+  await copy(text);
+  copied.value = key;
+  setTimeout(() => copied.value === key && (copied.value = ""), 1500);
+}
+
+function write(tabId: string, cmd: string, enter: boolean) {
+  const sid = app.sessions[tabId];
+  if (!sid) return app.run(Promise.reject(new Error("terminale non connesso")));
+  return app.run(api.termWrite(sid, enter ? `${cmd}\r` : cmd)).then(() => app.focusTick++);
+}
+
+const insert = (cmd: string) => write(props.tab.id, cmd, false);
+
+async function execute(cmd: string) {
+  const tab = props.tab;
+  const dangerous = (await app.run(api.aiCommandDangerous(cmd))) ?? true;
+  const ok = await ask(
+    `${dangerous ? "ATTENZIONE: il comando sembra distruttivo o difficile da annullare.\n\n" : ""}Terminale: ${tab.title}\n\n${cmd}`,
+    { title: dangerous ? "Eseguire un comando pericoloso?" : "Eseguire il comando?", kind: dangerous ? "warning" : "info", okLabel: "Esegui", cancelLabel: "Annulla" },
+  );
+  if (ok && app.sessions[tab.id]) write(tab.id, cmd, true);
+}
+
+/** Dalla mappa: apre un terminale SSH sul server e inserisce il comando (senza Invio) appena connesso. */
+function openAndInsert(cmd: string) {
+  const id = app.openTab("ssh", props.tab.target, props.tab.title);
+  const stopWatch = watch(() => app.sessions[id], (sid) => {
+    if (!sid) return;
+    stopWatch();
+    clearTimeout(timer);
+    write(id, cmd, false);
+  });
+  const timer = setTimeout(stopWatch, 60_000); // connessione fallita o scheda chiusa
+}
+
+/** Link nelle risposte: niente navigazione della finestra. */
+function onClick(e: MouseEvent) {
+  if ((e.target as HTMLElement).closest("a")) e.preventDefault();
+}
+
+function onKey(e: KeyboardEvent) {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    send();
+  }
+}
+</script>
+
+<template>
+  <div class="flex min-h-0 flex-1 flex-col text-sm" @keydown.esc="stop">
+    <div ref="list" class="min-h-0 flex-1 space-y-3 overflow-y-auto p-3" aria-live="polite" @click="onClick">
+      <p v-if="!thread.length && !busy" class="text-[12px] text-muted-foreground">
+        {{ isMap ? "Chiedi approfondimenti su sicurezza, componenti, aggiornamenti o architettura del server." : "Discuti di comandi, errori, configurazioni. I comandi proposti si possono inserire o eseguire dopo conferma." }}
+      </p>
+      <div v-for="(m, i) in thread" :key="i" :class="m.role === 'user' ? 'ml-6 rounded-lg bg-surface-3 px-3 py-2' : 'group relative'">
+        <p v-if="m.role === 'user'" class="whitespace-pre-wrap break-words select-text">{{ m.content }}</p>
+        <template v-else>
+          <template v-for="(p, j) in parts(m)" :key="j">
+            <div v-if="p.kind === 'md'" class="prose-md select-text text-[13px]" v-html="html(p.text)" />
+            <div v-else class="my-2 rounded-md bg-surface-2">
+              <pre class="overflow-x-auto whitespace-pre-wrap break-all p-2 font-mono text-[12px] select-text">{{ p.code }}</pre>
+              <div class="flex flex-wrap gap-1 border-t border-border px-1.5 py-1">
+                <template v-if="runnableCommand(p)">
+                  <template v-if="isTerm">
+                    <Button size="sm" variant="ghost" class="h-6 px-2 text-[12px]" title="Scrive il comando nel terminale senza Invio" @click="insert(runnableCommand(p)!)">Inserisci</Button>
+                    <Button size="sm" variant="ghost" class="h-6 px-2 text-[12px]" title="Scrive e avvia il comando, dopo conferma" @click="execute(runnableCommand(p)!)">Esegui</Button>
+                  </template>
+                  <Button v-else-if="isMap" size="sm" variant="ghost" class="h-6 px-2 text-[12px]" title="Apre un terminale SSH sul server e inserisce il comando senza Invio" @click="openAndInsert(runnableCommand(p)!)">Apri terminale e inserisci</Button>
+                </template>
+                <Button size="sm" variant="ghost" class="h-6 px-2 text-[12px]" @click="copyText(`${i}:${j}`, p.code)">{{ copied === `${i}:${j}` ? "Copiato" : "Copia" }}</Button>
+              </div>
+            </div>
+          </template>
+          <Button variant="ghost" size="icon-xs" class="absolute -top-1 right-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100" :title="copied === `m${i}` ? 'Copiato' : 'Copia la risposta'" aria-label="Copia la risposta" @click="copyText(`m${i}`, m.content)">
+            <Check v-if="copied === `m${i}`" /><Copy v-else />
+          </Button>
+        </template>
+      </div>
+      <p v-if="busy" class="flex items-center gap-2 text-[12px] text-muted-foreground" role="status"><Loader2 class="size-3.5 animate-spin" /> Sto pensando... (Esc per interrompere)</p>
+      <div v-if="error" role="alert" class="flex items-start gap-2 rounded-md border border-danger/40 bg-danger/10 p-2 text-[12px] text-danger">
+        <span class="min-w-0 flex-1 break-words">{{ error }}</span>
+        <Button v-if="lastCtx" size="sm" variant="ghost" class="h-6 px-2 text-[12px]" @click="retry"><RotateCcw class="size-3" /> Riprova</Button>
+      </div>
+    </div>
+
+    <form class="space-y-2 border-t border-border p-3" @submit.prevent="send">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
+        <label v-if="isTerm" class="flex items-center gap-1.5" title="Invia le ultime righe visibili del terminale (al massimo 200) solo con questo messaggio">
+          <input v-model="withOutput" type="checkbox" class="accent-[var(--lime)]" /> Includi output del terminale (ultime 200 righe)
+        </label>
+        <template v-if="isMap">
+          <label class="flex items-center gap-1.5" title="Inventario ripulito, alert di sicurezza e note della mappa, solo con questo messaggio">
+            <input v-model="withInfra" type="checkbox" class="accent-[var(--lime)]" /> Includi inventario e alert di sicurezza
+          </label>
+          <label v-if="withInfra" class="flex items-center gap-1.5" title="Se attivo, hostname e indirizzi IP vengono inviati all'AI">
+            <input v-model="withHosts" type="checkbox" class="accent-[var(--lime)]" /> host e IP
+          </label>
+        </template>
+      </div>
+      <textarea
+        v-model="input"
+        class="input min-h-16 resize-y"
+        rows="3"
+        maxlength="8000"
+        aria-label="Messaggio all'assistente"
+        :placeholder="isMap ? 'es. quali servizi esposti dovrei chiudere?' : 'es. perché questo comando fallisce?'"
+        @keydown="onKey"
+      />
+      <div class="flex items-center justify-between gap-2">
+        <Button type="button" size="sm" variant="ghost" :disabled="!thread.length && !error" title="Cancella la conversazione di questa scheda" @click="reset"><SquarePen /> Nuova conversazione</Button>
+        <Button type="submit" size="sm" :disabled="busy || !input.trim()">{{ busy ? "Attendi..." : "Invia" }}</Button>
+      </div>
+    </form>
+  </div>
+</template>

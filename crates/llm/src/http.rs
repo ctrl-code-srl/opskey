@@ -9,12 +9,14 @@ use reqwest::header::HeaderValue;
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::chat::ChatMessage;
 use crate::error::LlmError;
 
 /// Limite al body di risposta letto in memoria.
 pub(crate) const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-/// Massimo di token generati: un comando e una spiegazione breve.
-const MAX_TOKENS: u32 = 1024;
+/// Massimo di token generati: basta per la mappa o per gli alert di un server grande
+/// (con 4096 le risposte lunghe venivano troncate e il JSON non era più valido).
+const MAX_TOKENS: u32 = 8192;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const ANTHROPIC_API_VERSION: &str = "2026-10-21";
 
@@ -132,6 +134,9 @@ pub(crate) async fn send(builder: reqwest::RequestBuilder) -> Result<Vec<u8>, Ll
     read_capped(response).await
 }
 
+/// Senza questo controllo una risposta tagliata arriva come "JSON non valido" del modello.
+const TRUNCATED: &str = "risposta troncata al limite di token: riprova o usa un modello con più contesto";
+
 fn bad(reason: &'static str) -> LlmError {
     LlmError::InvalidResponse { reason }
 }
@@ -139,13 +144,12 @@ fn bad(reason: &'static str) -> LlmError {
 /// Body di `/chat/completions`: è esattamente ciò che lascia il dispositivo.
 /// OpenAI vuole `max_completion_tokens` (i modelli di ragionamento rifiutano
 /// `max_tokens`); i server compatibili conoscono solo `max_tokens`.
-pub(crate) fn chat_body(model: &str, system: &str, user: &str, openai: bool) -> Value {
+pub(crate) fn chat_body(model: &str, system: &str, messages: &[ChatMessage], openai: bool) -> Value {
+    let mut all = vec![json!({ "role": "system", "content": system })];
+    all.extend(messages.iter().map(|m| json!(m)));
     let mut body = json!({
         "model": model,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": user },
-        ],
+        "messages": all,
         "stream": false,
     });
     body[if openai { "max_completion_tokens" } else { "max_tokens" }] = json!(MAX_TOKENS);
@@ -159,24 +163,27 @@ pub(crate) async fn chat_completion(
     api_key: Option<&str>,
     model: &str,
     system: &str,
-    user: &str,
+    messages: &[ChatMessage],
 ) -> Result<String, LlmError> {
-    let body = chat_body(model, system, user, base.host_str() == Some("api.openai.com"));
+    let body = chat_body(model, system, messages, base.host_str() == Some("api.openai.com"));
     let mut req = client.post(endpoint(base, "chat/completions")?).json(&body);
     if let Some(key) = api_key {
         req = req.header(reqwest::header::AUTHORIZATION, sensitive_header(&format!("Bearer {key}"))?);
     }
     let v: Value = serde_json::from_slice(&send(req).await?).map_err(|_| bad("JSON non valido"))?;
+    if v["choices"][0]["finish_reason"] == "length" {
+        return Err(bad(TRUNCATED));
+    }
     v["choices"][0]["message"]["content"].as_str().map(str::to_owned).ok_or(bad("testo mancante"))
 }
 
 /// Body di Anthropic `/messages`.
-pub(crate) fn messages_body(model: &str, system: &str, user: &str) -> Value {
+pub(crate) fn messages_body(model: &str, system: &str, messages: &[ChatMessage]) -> Value {
     json!({
         "model": model,
         "max_tokens": MAX_TOKENS,
         "system": system,
-        "messages": [{ "role": "user", "content": user }],
+        "messages": messages,
     })
 }
 
@@ -187,14 +194,17 @@ pub(crate) async fn anthropic_message(
     api_key: &str,
     model: &str,
     system: &str,
-    user: &str,
+    messages: &[ChatMessage],
 ) -> Result<String, LlmError> {
     let req = client
         .post(endpoint(base, "messages")?)
         .header("x-api-key", sensitive_header(api_key)?)
         .header("anthropic-version", ANTHROPIC_API_VERSION)
-        .json(&messages_body(model, system, user));
+        .json(&messages_body(model, system, messages));
     let v: Value = serde_json::from_slice(&send(req).await?).map_err(|_| bad("JSON non valido"))?;
+    if v["stop_reason"] == "max_tokens" {
+        return Err(bad(TRUNCATED));
+    }
     let text: String = v["content"]
         .as_array()
         .ok_or(bad("contenuto mancante"))?
@@ -239,10 +249,11 @@ mod tests {
 
     #[test]
     fn bodies_contain_only_prompt_and_model() {
-        let b = chat_body("m", "sys", "usr", false);
+        let usr = [ChatMessage::user("usr")];
+        let b = chat_body("m", "sys", &usr, false);
         assert_eq!(b["max_tokens"], MAX_TOKENS);
-        assert_eq!(b["messages"][1]["content"], "usr");
-        let a = messages_body("m", "sys", "usr");
+        assert_eq!(b["messages"][1], json!({"role": "user", "content": "usr"}));
+        let a = messages_body("m", "sys", &usr);
         assert_eq!(a["system"], "sys");
         assert_eq!(a["messages"].as_array().unwrap().len(), 1);
     }
