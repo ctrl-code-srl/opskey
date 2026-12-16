@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
-import { api, type ChatMessage, type Item, type Settings, type Snapshot, type TunnelInfo, type VNode } from "@/lib/api";
+import { api, type ChatMessage, type Item, type KubeTarget, type Settings, type Snapshot, type TunnelInfo, type VNode } from "@/lib/api";
 import * as L from "@/lib/layout";
 import { searchItems } from "@/lib/search";
 
@@ -10,6 +10,7 @@ export interface Tab {
   kind: "local" | "ssh" | "sftp" | "map";
   title: string;
   target: string; // profilo shell o id della voce server
+  kube?: KubeTarget; // solo locale: KUBECONFIG dalla voce del vault
 }
 
 export const useApp = defineStore("app", () => {
@@ -150,8 +151,8 @@ export const useApp = defineStore("app", () => {
   }
 
   let seq = 0;
-  function openTab(kind: Tab["kind"], target: string, title: string) {
-    const tab = { id: `t${++seq}`, kind, target, title };
+  function openTab(kind: Tab["kind"], target: string, title: string, kube?: KubeTarget) {
+    const tab: Tab = { id: `t${++seq}`, kind, target, title, kube };
     tabs.value.push(tab);
     layout.value = L.addTab(layout.value, tab.id, focusedGroup.value ?? undefined);
     focusedGroup.value = L.groupOf(layout.value, tab.id)!.id;
@@ -183,7 +184,7 @@ export const useApp = defineStore("app", () => {
     const t = tabs.value.find((x) => x.id === id);
     if (!t) return;
     focusedGroup.value = L.groupOf(layout.value, id)?.id ?? focusedGroup.value;
-    openTab(t.kind, t.target, t.title);
+    openTab(t.kind, t.target, t.title, t.kube);
   }
 
   function closeTab(id: string) {

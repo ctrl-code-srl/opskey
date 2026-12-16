@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { save as saveDialog, ask } from "@tauri-apps/plugin-dialog";
-import { Copy, Download, GripVertical, Eye, FolderOpen, KeyRound, Loader2, Network, Pencil, Play, Plus, Square, SquareTerminal, Trash2, X } from "lucide-vue-next";
+import { save as saveDialog, ask, open as openDialog } from "@tauri-apps/plugin-dialog";
+import { Boxes, Copy, Download, GripVertical, Eye, FolderOpen, KeyRound, Loader2, Network, Pencil, Play, Plus, Square, SquareTerminal, Trash2, X } from "lucide-vue-next";
 import { computed, defineAsyncComponent, nextTick, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import { api, blankItem, type Item, type ItemKind, type SshKey, type TunnelDef } from "@/lib/api";
@@ -31,6 +31,7 @@ const tagText = ref("");
 const editingDoc = ref(false);
 const preview = ref("");
 const fileText = ref<string | null>(null);
+const showKube = ref(false);
 
 watch(
   () => [props.id, props.newKind] as const,
@@ -38,6 +39,7 @@ watch(
     item.value = null;
     preview.value = "";
     fileText.value = null;
+    showKube.value = false;
     const it = id ? await app.run(api.itemGet(id)) : kind ? blankItem(kind, app.scope) : null;
     if (!it) return;
     item.value = it;
@@ -198,6 +200,33 @@ function connect(kind: "ssh" | "sftp") {
   if (!it?.id || !it.server) return;
   app.openTab(kind, it.id, `${kind === "sftp" ? "SFTP " : ""}${it.title}`);
 }
+// --- kubeconfig: i nomi dei contesti li ricava il backend, il YAML non esce dal vault per il terminale
+async function kubeContexts() {
+  const k = item.value?.kube;
+  if (!k) return;
+  const list = k.config.trim() ? await app.run(api.kubeContexts(k.config)) : [];
+  if (!list) return;
+  k.contexts = list;
+  if (k.default_context && !list.includes(k.default_context)) k.default_context = null;
+}
+async function importKube() {
+  const k = item.value?.kube;
+  const p = await openDialog({ multiple: false, directory: false, title: "Kubeconfig" });
+  if (!k || !p) return;
+  const text = await app.run(api.kubeRead(p));
+  if (text === undefined) return;
+  k.config = text;
+  showKube.value = true;
+  if (!item.value!.title) item.value!.title = p.split(/[\\/]/).pop() ?? "kubeconfig";
+  await kubeContexts();
+}
+async function openKube(context: string | null) {
+  const it = item.value;
+  if (!it?.id) return;
+  const profile = (await app.run(api.profiles()))?.[0];
+  if (!profile) return;
+  app.openTab("local", profile.id, `kubectl ${context ?? it.kube?.default_context ?? it.title}`, { item_id: it.id, context: context ?? it.kube?.default_context ?? null });
+}
 function openMap() {
   const it = item.value;
   if (it?.id) app.openMap(it.id, it.title);
@@ -232,6 +261,9 @@ function blockLinks(e: MouseEvent) {
           <Button size="sm" variant="secondary" title="Apri SFTP" @click="connect('sftp')"><FolderOpen /> SFTP</Button>
           <Button size="sm" variant="secondary" :title="stored?.server?.scan ? `Ultima scansione: ${fmtDate(stored.server.scan.scanned_at)}` : 'Nessuna scansione'" @click="openMap"><Network /> Mappa architettura</Button>
         </template>
+        <Button v-if="item.kind === 'kubeconfig' && item.id" size="sm" :disabled="dirty" :title="dirty ? 'Salva prima di aprire' : 'Terminale locale con KUBECONFIG sul contesto predefinito'" @click="openKube(null)">
+          <SquareTerminal /> Apri terminale kubectl
+        </Button>
         <Button v-if="item.id" variant="ghost" size="icon-sm" :disabled="dirty" :title="dirty ? 'Salva prima di duplicare' : 'Duplica'" @click="app.duplicateItem(item.id)"><Copy /></Button>
         <Button variant="ghost" size="icon-sm" title="Elimina" @click="remove"><Trash2 /></Button>
         <Button variant="ghost" size="icon-sm" title="Chiudi" @click="emit('close')"><X /></Button>
@@ -435,6 +467,60 @@ function blockLinks(e: MouseEvent) {
           </label>
           <textarea id="k-priv" v-model="item.key.private_key" class="input font-mono text-[11px]" rows="5" spellcheck="false" placeholder="Incolla una chiave OpenSSH/PEM esistente o generane una" @change="inspectKey" />
         </div>
+      </template>
+
+      <!-- kubeconfig -->
+      <template v-if="item.kube">
+        <div>
+          <label class="label flex items-center" for="kc-config">
+            Kubeconfig (YAML)
+            <button v-if="item.id && !showKube" type="button" class="ml-2 text-blue normal-case hover:underline" @click="showKube = true">mostra</button>
+            <button v-if="showKube || !item.id" type="button" class="ml-2 text-blue normal-case hover:underline" @click="importKube">importa file</button>
+          </label>
+          <textarea
+            v-if="showKube || !item.id"
+            id="kc-config"
+            v-model="item.kube.config"
+            class="input font-mono text-[11px]"
+            rows="10"
+            spellcheck="false"
+            placeholder="Incolla il kubeconfig oppure importa un file"
+            @change="kubeContexts"
+          />
+          <p v-else class="text-[12px] text-muted-foreground">Contiene token e certificati: nascosto finché non lo mostri.</p>
+        </div>
+        <div>
+          <span class="label">Contesti</span>
+          <p v-if="!item.kube.contexts.length" class="text-[12px] text-subtle-foreground">Nessun contesto trovato.</p>
+          <ul v-else class="space-y-1">
+            <li v-for="c in item.kube.contexts" :key="c" class="flex items-center gap-2 text-[13px]">
+              <Boxes class="size-3.5 text-muted-foreground" />
+              <span class="selectable flex-1 font-mono">{{ c }}</span>
+              <Button type="button" variant="secondary" size="sm" :disabled="!item.id || dirty" :title="dirty || !item.id ? 'Salva prima di aprire' : `Terminale kubectl sul contesto ${c}`" @click="openKube(c)">
+                <SquareTerminal /> Terminale
+              </Button>
+            </li>
+          </ul>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="label" for="kc-default">Contesto predefinito</label>
+            <select id="kc-default" v-model="item.kube.default_context" class="input">
+              <option :value="null">— quello del file (current-context) —</option>
+              <option v-for="c in item.kube.contexts" :key="c" :value="c">{{ c }}</option>
+            </select>
+          </div>
+          <div>
+            <label class="label" for="kc-jump">Server di accesso</label>
+            <select id="kc-jump" v-model="item.kube.jump_server_id" class="input">
+              <option :value="null">— nessuno —</option>
+              <option v-for="j in jumpOptions" :key="j.id" :value="j.id">{{ j.title }}</option>
+            </select>
+          </div>
+        </div>
+        <p class="text-[11px] text-subtle-foreground">
+          Il terminale usa un file temporaneo privato, cancellato alla chiusura della scheda, al blocco del vault e all'uscita. Il server di accesso è solo annotato: il tunnel verso l'API non è ancora automatico.
+        </p>
       </template>
 
       <!-- documento -->

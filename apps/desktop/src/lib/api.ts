@@ -2,7 +2,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 export type NodeKind = "group" | "client" | "brand" | "project";
-export type ItemKind = "credential" | "ssh_key" | "server" | "document" | "file";
+export type ItemKind = "credential" | "ssh_key" | "server" | "document" | "file" | "kubeconfig";
 
 export interface VNode {
   id: string;
@@ -155,11 +155,28 @@ export interface Item {
   fields: Field[];
   key: SshKey | null;
   server: Server | null;
+  /** Facoltativo: assente nelle voci salvate prima del tipo kubeconfig. */
+  kube?: Kubeconfig | null;
   content: string;
   file: { name: string; size: number } | null;
   updated_at: number;
   /** Ultimo cambio dei segreti, impostato dal backend (0 = nessun segreto). */
   secret_changed_at: number;
+}
+/** Specchio di `Kubeconfig` in `crates/vault/src/model.rs`. */
+export interface Kubeconfig {
+  /** YAML completo: segreto, vuoto nello snapshot. */
+  config: string;
+  default_context: string | null;
+  /** Nomi dei contesti, ricavati dal backend al salvataggio. */
+  contexts: string[];
+  /** Server per jump/tunnel: preparato, non ancora usato. */
+  jump_server_id: string | null;
+}
+/** Terminale locale con `KUBECONFIG` dalla voce (`context` null = predefinito). */
+export interface KubeTarget {
+  item_id: string;
+  context: string | null;
 }
 export interface Settings {
   auto_lock_minutes: number;
@@ -197,6 +214,7 @@ export function blankItem(kind: ItemKind, nodeId: string | null): Item {
     url: "",
     fields: kind === "credential" ? [{ name: "utente", value: "", secret: false }, { name: "password", value: "", secret: true }] : [],
     key: kind === "ssh_key" ? { algorithm: "", public_key: "", private_key: "", passphrase: "", fingerprint: "" } : null,
+    kube: kind === "kubeconfig" ? { config: "", default_context: null, contexts: [], jump_server_id: null } : null,
     server: kind === "server" ? { host: "", port: 22, username: "", password: "", key_item_id: null, host_key: "", jump_host_id: null, tunnels: [] } : null,
     content: "",
     file: null,
@@ -233,8 +251,10 @@ export const api = {
   keyRead: (path: string, passphrase: string) => invoke<SshKey>("ssh_key_read", { path, passphrase }),
   keyInspect: (privateKey: string, passphrase: string) => invoke<SshKey>("ssh_key_inspect", { privateKey, passphrase }),
   profiles: () => invoke<Profile[]>("shell_profiles"),
-  termOpenLocal: (profile: string, cols: number, rows: number, onData: Channel<ArrayBuffer>) =>
-    invoke<string>("term_open_local", { profile, cols, rows, onData }),
+  termOpenLocal: (profile: string, cols: number, rows: number, onData: Channel<ArrayBuffer>, kube: KubeTarget | null = null) =>
+    invoke<string>("term_open_local", { profile, cols, rows, onData, kube }),
+  kubeContexts: (config: string) => invoke<string[]>("kube_contexts", { config }),
+  kubeRead: (path: string) => invoke<string>("kube_read", { path }),
   termOpenSsh: (itemId: string, cols: number, rows: number, onData: Channel<ArrayBuffer>) =>
     invoke<string>("term_open_ssh", { itemId, cols, rows, onData }),
   termWrite: (id: string, data: string) => invoke<void>("term_write", { id, data }),

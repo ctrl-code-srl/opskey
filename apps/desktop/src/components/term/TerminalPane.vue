@@ -73,7 +73,7 @@ onMounted(async () => {
   onData.onmessage = (buf) => term?.write(new Uint8Array(buf));
   try {
     term.write(props.tab.kind === "ssh" ? "\x1b[2mconnessione in corso…\x1b[0m\r\n" : "");
-    sid = props.tab.kind === "ssh" ? await api.termOpenSsh(props.tab.target, term.cols, term.rows, onData) : await api.termOpenLocal(props.tab.target, term.cols, term.rows, onData);
+    sid = props.tab.kind === "ssh" ? await api.termOpenSsh(props.tab.target, term.cols, term.rows, onData) : await api.termOpenLocal(props.tab.target, term.cols, term.rows, onData, props.tab.kube);
   } catch (e) {
     term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
     return;
