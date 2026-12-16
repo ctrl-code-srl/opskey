@@ -361,7 +361,8 @@ impl Item {
         let fields = self.fields.iter().filter(|f| f.secret).map(|f| f.value.as_str());
         let key = self.key.iter().flat_map(|k| [k.private_key.as_str(), k.passphrase.as_str()]);
         let server = self.server.iter().map(|s| s.password.as_str());
-        fields.chain(key).chain(server).filter(|v| !v.is_empty()).collect()
+        let kube = self.kube.iter().map(|k| k.config.as_str());
+        fields.chain(key).chain(server).chain(kube).filter(|v| !v.is_empty()).collect()
     }
 }
 
