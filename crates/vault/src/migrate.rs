@@ -129,6 +129,8 @@ pub(crate) fn from_v1(dir: &Path, password: &str) -> Result<Vault> {
     }
     fs::create_dir_all(dir.join(BACKUP))?;
     write_atomic(&dir.join(BACKUP).join("vault.json"), &fs::read(dir.join("vault.json"))?)?;
+    // le rinomine delle cartelle dei blob stanno in blobs/: su disco prima dell'header v2
+    sync_dir(&dir.join("blobs"))?;
     sync_dir(dir)?;
     failpoint(5)?;
 
