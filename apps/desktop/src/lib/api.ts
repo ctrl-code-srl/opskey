@@ -32,12 +32,28 @@ export interface Server {
   password: string;
   key_item_id: string | null;
   host_key: string;
+  /** Voce `server` attraverso cui collegarsi (jump host); `null` = collegamento diretto. */
+  jump_host_id: string | null;
+  /** Inoltri di porta locali (`ssh -L`), avviabili con `tunnelStart`. */
+  tunnels: TunnelDef[];
   /** Rilevato dal backend al collegamento SSH; `item_save` lo ignora. */
   os?: ServerOs | null;
   /** Ultima scansione dell'architettura (`server_scan`); `item_save` la ignora. */
   scan?: ServerScan | null;
   /** Ultima analisi di sicurezza (`ai_security`); `item_save` la ignora. */
   security?: SecurityReport | null;
+}
+/** Specchio di `TunnelDef` in `crates/vault/src/model.rs`: ascolto su 127.0.0.1:local_port. */
+export interface TunnelDef {
+  local_port: number;
+  remote_host: string;
+  remote_port: number;
+}
+/** Tunnel attivo (`src-tauri/src/tunnel.rs`). */
+export interface TunnelInfo extends TunnelDef {
+  id: string;
+  item_id: string;
+  title: string;
 }
 export type Severity = "critical" | "high" | "warning" | "info";
 export type AlertCategory = "exposure" | "version" | "cve" | "config" | "hardening" | "resources";
@@ -181,7 +197,7 @@ export function blankItem(kind: ItemKind, nodeId: string | null): Item {
     url: "",
     fields: kind === "credential" ? [{ name: "utente", value: "", secret: false }, { name: "password", value: "", secret: true }] : [],
     key: kind === "ssh_key" ? { algorithm: "", public_key: "", private_key: "", passphrase: "", fingerprint: "" } : null,
-    server: kind === "server" ? { host: "", port: 22, username: "", password: "", key_item_id: null, host_key: "" } : null,
+    server: kind === "server" ? { host: "", port: 22, username: "", password: "", key_item_id: null, host_key: "", jump_host_id: null, tunnels: [] } : null,
     content: "",
     file: null,
     updated_at: 0,
@@ -230,6 +246,10 @@ export const api = {
   sftpRemove: (id: string, path: string, isDir: boolean) => invoke<void>("sftp_remove", { id, path, isDir }),
   sftpRename: (id: string, from: string, to: string) => invoke<void>("sftp_rename", { id, from, to }),
   sftpClose: (id: string) => invoke<void>("sftp_close", { id }),
+  // tunnel locali: le credenziali le legge il backend dal vault
+  tunnelStart: (itemId: string, def: TunnelDef) => invoke<TunnelInfo>("tunnel_start", { itemId, def }),
+  tunnelStop: (id: string) => invoke<void>("tunnel_stop", { id }),
+  tunnelList: () => invoke<TunnelInfo[]>("tunnel_list"),
   // assistente AI (src-tauri/src/ai.rs)
   aiSuggest: (shell: string, os: string, cwd: string | null, request: string) =>
     invoke<AiSuggestion>("ai_suggest", { shell, os, cwd, request }),

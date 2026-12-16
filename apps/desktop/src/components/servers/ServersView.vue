@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowDown, ArrowUp, FolderOpen, Loader2, Pencil, Radar, Search, ShieldAlert, SquareTerminal } from "lucide-vue-next";
+import { ArrowDown, ArrowUp, FolderOpen, Loader2, Pencil, Radar, Search, ShieldAlert, Square, SquareTerminal } from "lucide-vue-next";
 import { computed, reactive, ref } from "vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { SEVERITIES, SEVERITY_INFO, filterRows, serverRows, sortRows, type SortK
 import { useApp } from "@/stores/app";
 
 const app = useApp();
+void app.refreshTunnels().catch(() => {});
 const query = ref("");
 const sort = ref<{ key: SortKey; desc: boolean }>({ key: "client", desc: false });
 const rows = computed(() => sortRows(filterRows(serverRows(app.items, app.nodes, app.settings.secret_max_age_days), query.value), sort.value.key, sort.value.desc));
@@ -127,6 +128,14 @@ const pctCls = (p: number) => (p >= 90 ? "text-destructive" : p >= 75 ? "text-wa
       </template>
       <Button v-if="bulk" size="sm" variant="ghost" :disabled="bulk.stop" title="Termina dopo il server in corso" @click="bulk.stop = true">Ferma</Button>
     </header>
+    <section v-if="app.tunnels.length" class="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-[12px]" aria-label="Tunnel attivi">
+      <span class="text-muted-foreground">Tunnel attivi:</span>
+      <span v-for="t in app.tunnels" :key="t.id" class="flex items-center gap-1 rounded border border-border px-2 py-0.5">
+        <code class="font-mono">127.0.0.1:{{ t.local_port }} → {{ t.remote_host }}:{{ t.remote_port }}</code>
+        <span class="text-muted-foreground">via {{ t.title }}</span>
+        <Button variant="ghost" size="icon-xs" :title="`Ferma il tunnel sulla porta ${t.local_port}`" @click="app.stopTunnel(t.id)"><Square /></Button>
+      </span>
+    </section>
 
     <div class="min-h-0 flex-1 overflow-auto">
       <table class="w-full border-separate border-spacing-0 text-[12px]">

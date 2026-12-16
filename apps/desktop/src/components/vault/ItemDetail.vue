@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { save as saveDialog, ask } from "@tauri-apps/plugin-dialog";
-import { Copy, Download, GripVertical, Eye, FolderOpen, KeyRound, Loader2, Network, Pencil, Plus, SquareTerminal, Trash2, X } from "lucide-vue-next";
+import { Copy, Download, GripVertical, Eye, FolderOpen, KeyRound, Loader2, Network, Pencil, Play, Plus, Square, SquareTerminal, Trash2, X } from "lucide-vue-next";
 import { computed, defineAsyncComponent, nextTick, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
-import { api, blankItem, type Item, type ItemKind, type SshKey } from "@/lib/api";
+import { api, blankItem, type Item, type ItemKind, type SshKey, type TunnelDef } from "@/lib/api";
 import { copy } from "@/lib/clipboard";
 import { daysSince, nodePath, osStale, secretExpired } from "@/lib/search";
 import { useApp } from "@/stores/app";
@@ -188,6 +188,15 @@ function openMap() {
   if (it?.id) app.openMap(it.id, it.title);
 }
 
+// --- jump host e tunnel
+const jumpOptions = computed(() => app.items.filter((i) => i.kind === "server" && i.id !== item.value?.id));
+const activeTunnel = (t: TunnelDef) =>
+  app.tunnels.find((a) => a.item_id === item.value?.id && a.local_port === t.local_port && a.remote_host === t.remote_host.trim() && a.remote_port === t.remote_port);
+function addTunnel() {
+  item.value?.server?.tunnels.push({ local_port: 0, remote_host: "localhost", remote_port: 0 });
+}
+void app.refreshTunnels().catch(() => {});
+
 const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
 /** Link nell'anteprima: niente navigazione della finestra (potrebbe mostrare una finta schermata di sblocco). */
@@ -328,6 +337,32 @@ function blockLinks(e: MouseEvent) {
           <KeyImport class="mt-2" @imported="importKeyForServer" />
           <p class="mt-1 text-[11px] text-subtle-foreground">La chiave importata viene cifrata nel vault come nuova voce; ricordati di salvare il server.</p>
         </div>
+        <div>
+          <label class="label" for="sv-jump">Jump host</label>
+          <select id="sv-jump" v-model="item.server.jump_host_id" class="input">
+            <option :value="null">— nessuno (collegamento diretto) —</option>
+            <option v-for="j in jumpOptions" :key="j.id" :value="j.id">{{ j.title }} · {{ nodePath(app.nodes, j.node_id).join(" › ") || "senza posizione" }}</option>
+          </select>
+          <p class="mt-1 text-[11px] text-subtle-foreground">Il collegamento passa da questo server (che può averne a sua volta uno); l'impronta host si verifica a ogni salto.</p>
+        </div>
+        <fieldset class="space-y-2">
+          <legend class="label flex w-full items-center">
+            Tunnel locali
+            <Button type="button" variant="ghost" size="icon-xs" class="ml-1" title="Aggiungi tunnel" @click="addTunnel"><Plus /></Button>
+          </legend>
+          <div v-for="(t, i) in item.server.tunnels" :key="i" class="flex items-center gap-2">
+            <span class="text-[12px] text-muted-foreground">127.0.0.1:</span>
+            <input v-model.number="t.local_port" class="input w-24" type="number" min="1" max="65535" placeholder="porta" :aria-label="`Porta locale del tunnel ${i + 1}`" />
+            <span class="text-[12px] text-muted-foreground">→</span>
+            <input v-model="t.remote_host" class="input flex-1 font-mono" placeholder="localhost" :aria-label="`Host remoto del tunnel ${i + 1}`" />
+            <span class="text-[12px] text-muted-foreground">:</span>
+            <input v-model.number="t.remote_port" class="input w-24" type="number" min="1" max="65535" placeholder="porta" :aria-label="`Porta remota del tunnel ${i + 1}`" />
+            <Button v-if="activeTunnel(t)" type="button" variant="secondary" size="sm" title="Ferma il tunnel" @click="app.stopTunnel(activeTunnel(t)!.id)"><Square /> Ferma</Button>
+            <Button v-else type="button" size="sm" :disabled="!item.id || dirty" :title="dirty || !item.id ? 'Salva prima di avviare' : 'Avvia il tunnel'" @click="app.startTunnel(item.id, t)"><Play /> Avvia</Button>
+            <Button type="button" variant="ghost" size="icon-xs" :disabled="!!activeTunnel(t)" title="Rimuovi tunnel" @click="item.server.tunnels.splice(i, 1)"><Trash2 /></Button>
+          </div>
+          <p class="text-[11px] text-subtle-foreground">Porta locale → host e porta raggiungibili dal server (es. 15432 → localhost:5432). Ascolto solo su 127.0.0.1.</p>
+        </fieldset>
         <div v-if="item.server.host_key" class="text-[12px] text-muted-foreground">
           Impronta host registrata: <code class="selectable font-mono">{{ item.server.host_key }}</code>
           <button type="button" class="ml-2 text-blue hover:underline" @click="item.server.host_key = ''">dimentica</button>

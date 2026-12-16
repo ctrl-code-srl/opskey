@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
-import { api, type ChatMessage, type Item, type Settings, type Snapshot, type VNode } from "@/lib/api";
+import { api, type ChatMessage, type Item, type Settings, type Snapshot, type TunnelInfo, type VNode } from "@/lib/api";
 import * as L from "@/lib/layout";
 import { searchItems } from "@/lib/search";
 
@@ -52,6 +52,21 @@ export const useApp = defineStore("app", () => {
   // il backend ha aggiornato una voce da solo (es. OS rilevato al collegamento SSH)
   void listen("vault-changed", () => unlocked.value && refresh().catch(() => {}));
 
+  // tunnel attivi: il backend avvisa quando uno si chiude da solo (sessione SSH caduta)
+  const tunnels = ref<TunnelInfo[]>([]);
+  async function refreshTunnels() {
+    tunnels.value = await api.tunnelList();
+  }
+  void listen("tunnels-changed", () => refreshTunnels().catch(() => {}));
+  async function startTunnel(itemId: string, def: { local_port: number; remote_host: string; remote_port: number }) {
+    await run(api.tunnelStart(itemId, def));
+    await refreshTunnels();
+  }
+  async function stopTunnel(id: string) {
+    await run(api.tunnelStop(id));
+    await refreshTunnels();
+  }
+
   async function run<T>(p: Promise<T>): Promise<T | undefined> {
     try {
       error.value = "";
@@ -70,6 +85,7 @@ export const useApp = defineStore("app", () => {
   async function lock() {
     await api.lock();
     unlocked.value = false;
+    tunnels.value = []; // il backend li chiude al blocco
     tabs.value = [];
     chats.value = {};
     layout.value = null;
@@ -183,7 +199,7 @@ export const useApp = defineStore("app", () => {
   return {
     sessions, assistantOpen, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, duplicateTab,
     unlocked, snap, scope, query, selected, section, tabs, layout, focusedGroup, activeTab, error,
-    nodes, items, settings, results, securityFocus,
+    nodes, items, settings, results, securityFocus, tunnels, refreshTunnels, startTunnel, stopTunnel,
     refresh, run, afterUnlock, lock, saveItem, duplicateItem, deleteItem, saveNode, deleteNode, saveSettings, openTab, openMap, editItem, closeTab, selectTab, moveTab,
   };
 });
