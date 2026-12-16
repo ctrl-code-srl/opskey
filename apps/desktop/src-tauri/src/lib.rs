@@ -236,7 +236,8 @@ fn ssh_key_inspect(private_key: String, passphrase: String) -> Res<SshKey> {
 
 /// Legge una chiave privata dal disco (es. `~/.ssh/id_ed25519`) e la verifica con la passphrase.
 #[tauri::command]
-fn ssh_key_read(path: String, passphrase: String) -> Res<SshKey> {
+fn ssh_key_read(state: State<AppState>, path: String, passphrase: String) -> Res<SshKey> {
+    ensure_unlocked(&state)?;
     let meta = std::fs::metadata(&path).map_err(err)?;
     if meta.len() > 64 * 1024 {
         return Err("il file è troppo grande per essere una chiave privata".into());
@@ -269,6 +270,12 @@ fn term_open_local(app: AppHandle, state: State<AppState>, profile: String, cols
     let s = term::spawn_local(&profile, cols, rows, on_data, move || remove_term(&app2, &id2))?;
     state.terms.lock().unwrap().insert(id.clone(), s);
     Ok(id)
+}
+
+/// Errore se il vault è bloccato. Chi registra una sessione lo chiama tenendo il lock
+/// della mappa: se `vault_lock` è arrivato durante il collegamento, la sessione non entra.
+fn ensure_unlocked(state: &AppState) -> Res<()> {
+    state.vault.lock().unwrap().as_ref().map(|_| ()).ok_or_else(|| "vault bloccato durante il collegamento".into())
 }
 
 /// Titolo, server e chiave collegata, con i segreti, letti dal vault.
@@ -328,7 +335,11 @@ async fn term_open_ssh(app: AppHandle, state: State<'_, AppState>, item_id: Stri
     let (mut rd, wr) = ch.split();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SshInput>();
     let id = termadv_vault::new_id();
-    state.terms.lock().unwrap().insert(id.clone(), Session::Ssh(tx));
+    {
+        let mut terms = state.terms.lock().unwrap();
+        ensure_unlocked(&state)?;
+        terms.insert(id.clone(), Session::Ssh(tx));
+    }
     let id2 = id.clone();
     let item_id2 = item_id.clone();
     tauri::async_runtime::spawn(async move {
@@ -431,7 +442,9 @@ async fn sftp_open(state: State<'_, AppState>, item_id: String) -> Res<String> {
     ch.request_subsystem(true, "sftp").await.map_err(err)?;
     let session = SftpSession::new(ch.into_stream()).await.map_err(err)?;
     let id = termadv_vault::new_id();
-    state.sftp.lock().unwrap().insert(id.clone(), Arc::new(Sftp { session, _handle: handle }));
+    let mut sftp = state.sftp.lock().unwrap();
+    ensure_unlocked(&state)?;
+    sftp.insert(id.clone(), Arc::new(Sftp { session, _handle: handle }));
     Ok(id)
 }
 
@@ -529,6 +542,7 @@ async fn tunnel_start(app: AppHandle, state: State<'_, AppState>, item_id: Strin
     let id = info.id.clone();
     // lock tenuto fino all'inserimento: se il tunnel finisce subito, `on_end` lo trova già in mappa
     let mut tunnels = state.tunnels.lock().unwrap();
+    ensure_unlocked(&state)?;
     let stop = tunnel::run(conn, listener, def, move || {
         app.state::<AppState>().tunnels.lock().unwrap().remove(&id);
         let _ = app.emit("tunnels-changed", ());
