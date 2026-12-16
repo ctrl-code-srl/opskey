@@ -747,3 +747,30 @@ fn create_after_interrupted_v2_create() {
     let r = Vault::unlock(dir.path(), PW);
     assert!(r.is_ok(), "unlock dopo create ripetuto: {:?}", r.err());
 }
+
+#[test]
+fn migration_with_missing_or_broken_v1_blob() {
+    for broken in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = v1_fixture(dir.path());
+        let blob = dir.path().join("blobs").join("i-file.enc");
+        if broken {
+            fs::write(&blob, b"non e' un blocco cifrato valido, ma abbastanza lungo").unwrap();
+        } else {
+            fs::remove_file(&blob).unwrap();
+        }
+        let mut v = Vault::unlock(dir.path(), PW).unwrap();
+        same_data(&v.data, &data);
+        assert_eq!(v.migration_skipped_files(), ["i-file".to_string()]);
+        assert!(v.read_file("i-file").is_err());
+        assert_eq!(dir.path().join("v1-backup/blobs/i-file.enc").exists(), broken);
+        // la voce senza blob si sposta di collezione senza errori
+        let g = v.save_node(node(None, NodeKind::Client, "c")).unwrap();
+        let mut f = v.item("i-file").unwrap().clone();
+        f.node_id = Some(g.id.clone());
+        v.save_item(f).unwrap();
+        v.create_collection(&g.id).unwrap();
+        drop(v);
+        assert!(Vault::unlock(dir.path(), PW).unwrap().migration_skipped_files().is_empty());
+    }
+}

@@ -191,6 +191,9 @@ Al primo sblocco di un vault v1, con la password giusta:
    finché l'header è v1 non sono mai dati in uso.
 3. Si costruisce un vault v2 completo in `v2-staging/` (portachiavi nuovo,
    collezione personale, una voce per file, blob ricifrati, header).
+   Un blob v1 mancante o che non si decifra non blocca la migrazione: la voce
+   passa senza contenuto, l'originale (se c'è) finisce in `v1-backup/` e
+   `migration_skipped_files()` restituisce gli id, perché l'app possa avvisare.
 4. Si riapre `v2-staging/` con la password e si confronta con i dati v1, file
    compresi. Se qualcosa non coincide la migrazione si ferma e il v1 resta in uso.
 5. Si spostano `entries/`, `collections/` e `blobs/<collezione>/` nella cartella

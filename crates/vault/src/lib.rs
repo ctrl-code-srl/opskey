@@ -260,6 +260,8 @@ pub struct Vault {
     keyring: Keyring,
     collections: HashMap<String, Collection>,
     written: HashMap<String, Written>,
+    /// Voci file migrate dal v1 senza contenuto (blob v1 mancante o illeggibile).
+    skipped_files: Vec<String>,
     pub data: VaultData,
 }
 
@@ -287,7 +289,7 @@ impl Vault {
         for sub in ["entries", "collections", "blobs"] {
             fs::create_dir_all(dir.join(sub))?;
         }
-        let mut v = Vault { dir: dir.to_path_buf(), keyring: Keyring::generate(), collections: HashMap::new(), written: HashMap::new(), data };
+        let mut v = Vault { dir: dir.to_path_buf(), keyring: Keyring::generate(), collections: HashMap::new(), written: HashMap::new(), skipped_files: vec![], data };
         v.add_collection(None)?;
         v.save()?;
         Ok(v)
@@ -354,7 +356,7 @@ impl Vault {
         // l'ordine di read_dir dipende dal filesystem: si fissa per id
         data.nodes.sort_by(|a, b| a.id.cmp(&b.id));
         data.items.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(Vault { dir: dir.to_path_buf(), keyring, collections, written, data })
+        Ok(Vault { dir: dir.to_path_buf(), keyring, collections, written, skipped_files: vec![], data })
     }
 
     /// Verifica la password attuale e risigilla il portachiavi con la nuova:
@@ -391,7 +393,10 @@ impl Vault {
                 continue;
             }
             let rev = prev.map_or(1, |p| p.rev + 1);
-            let moved_blob = prev.filter(|p| has_file && p.collection != collection).map(|p| p.collection.clone());
+            // un blob assente (file non migrato dal v1) non si sposta: la voce sì
+            let moved_blob = prev
+                .filter(|p| has_file && p.collection != collection && self.blob_file(&p.collection, &id).exists())
+                .map(|p| p.collection.clone());
             // blob nella nuova collezione, poi la voce, poi via il vecchio:
             // a ogni interruzione la voce trova il suo blob
             if let Some(old) = &moved_blob {
@@ -454,6 +459,12 @@ impl Vault {
 
     fn collection_for(&self, node_id: Option<&str>) -> String {
         node_id.and_then(|n| self.node_collections().remove(n)).unwrap_or_else(|| self.personal())
+    }
+
+    /// Id delle voci file migrate dal v1 senza contenuto perché il blob v1 mancava
+    /// o non si decifrava (resta in `v1-backup/`). Vuoto se non c'è stata migrazione.
+    pub fn migration_skipped_files(&self) -> &[String] {
+        &self.skipped_files
     }
 
     /// Collezione in cui è scritta una voce (nodo, voce o `settings`).

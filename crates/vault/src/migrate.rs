@@ -53,8 +53,14 @@ pub(crate) fn from_v1(dir: &Path, password: &str) -> Result<Vault> {
 
     // 1. vault v2 completo nella cartella di appoggio
     let v = Vault::init(&staging, data.clone())?;
+    // un blob v1 perso o rovinato non deve bloccare per sempre la migrazione:
+    // la voce passa senza contenuto e l'originale resta in v1-backup/
+    let mut skipped = Vec::new();
     for id in &files {
-        v.write_blob(v.collection_of(id).ok_or(Error::Corrupt)?, id, &v1_blob(dir, &dek, id)?)?;
+        match v1_blob(dir, &dek, id) {
+            Ok(bytes) => v.write_blob(v.collection_of(id).ok_or(Error::Corrupt)?, id, &bytes)?,
+            Err(_) => skipped.push(id.clone()),
+        }
     }
     write_header(&staging, password, &v.keyring)?;
     drop(v);
@@ -66,7 +72,7 @@ pub(crate) fn from_v1(dir: &Path, password: &str) -> Result<Vault> {
     if serde_json::to_value(&check.data)? != serde_json::to_value(&data)? {
         return Err(mismatch());
     }
-    for id in &files {
+    for id in files.iter().filter(|id| !skipped.contains(id)) {
         if *check.read_file(id)? != *v1_blob(dir, &dek, id)? {
             return Err(mismatch());
         }
@@ -93,7 +99,8 @@ pub(crate) fn from_v1(dir: &Path, password: &str) -> Result<Vault> {
     sync_dir(dir)?;
     failpoint(6)?;
 
-    let v = Vault::open(dir, password)?;
+    let mut v = Vault::open(dir, password)?;
+    v.skipped_files = skipped;
     archive_v1_leftovers(dir)?;
     Ok(v)
 }
