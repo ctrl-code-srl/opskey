@@ -1,19 +1,25 @@
-//! Vault locale cifrato.
+//! Vault locale cifrato, formato v2 (descritto in `FORMAT.md`).
 //!
 //! Su disco (cartella del vault):
-//! - `vault.json`: header in chiaro con i parametri Argon2id e la chiave dati (DEK)
-//!   cifrata con la chiave derivata dalla password (KEK). Cambiare password
-//!   ricifra solo la DEK.
-//! - `data.enc`: albero, voci e impostazioni (JSON) cifrati con la DEK.
-//! - `blobs/<id>.enc`: contenuto dei file, cifrato con la DEK e legato all'id.
+//! - `vault.json`: header in chiaro: versione, parametri Argon2id, chiavi pubbliche
+//!   dell'utente e le sue chiavi private cifrate con la chiave derivata dalla
+//!   password. Cambiare password riscrive solo questo file.
+//! - `collections/<id>.json`: chiave di ogni collezione (unità di condivisione)
+//!   avvolta per l'utente con HPKE e firmata.
+//! - `entries/<id>.json`: ogni nodo, voce e le impostazioni, cifrati uno per uno
+//!   con la chiave della loro collezione.
+//! - `blobs/<collezione>/<id>.enc`: contenuto dei file.
 //!
+//! Un vault v1 (un solo `data.enc`) si migra al primo sblocco: vedi `migrate.rs`.
 //! Ogni scrittura passa da un file temporaneo e un rename: un crash non lascia
 //! un file a metà.
 
 mod crypto;
+mod migrate;
 pub mod model;
 pub mod security;
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,16 +27,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
-pub use crypto::Key;
 use crypto::KdfParams;
+pub use crypto::{Key, Keyring, PublicKeys, WrappedKey};
 pub use model::*;
 pub use security::security_rules;
 
-const AAD_DEK: &[u8] = b"termadv/dek/v1";
-const AAD_DATA: &[u8] = b"termadv/data/v1";
-const HEADER_VERSION: u32 = 1;
+const AAD_KEYRING: &[u8] = b"termadv/keyring/v2";
+const HEADER_VERSION: u32 = 2;
 const MIN_PASSWORD_LEN: usize = 10;
+/// Id della voce che contiene impostazioni e chiavi API.
+const SETTINGS_ID: &str = "settings";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -73,13 +81,6 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-#[derive(Serialize, Deserialize)]
-struct Header {
-    version: u32,
-    kdf: KdfParams,
-    wrapped_dek: String,
-}
-
 /// Scrive su un file temporaneo, lo porta su disco (`sync_all`) e poi lo
 /// rinomina: dopo un blackout resta il file vecchio o quello nuovo, mai uno troncato.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -107,10 +108,151 @@ pub fn exists(dir: &Path) -> bool {
     dir.join("vault.json").is_file()
 }
 
-/// Vault sbloccato: la DEK vive solo qui e si azzera al drop (blocco).
+/// Header v2 (`vault.json`).
+#[derive(Serialize, Deserialize)]
+struct Header {
+    version: u32,
+    kdf: KdfParams,
+    keyring: SealedKeyring,
+}
+
+/// Chiavi pubbliche in chiaro, private sigillate con la chiave della password.
+#[derive(Serialize, Deserialize)]
+struct SealedKeyring {
+    x25519: String,
+    ed25519: String,
+    sealed: String,
+}
+
+/// Solo il campo comune a tutte le versioni dell'header.
+#[derive(Deserialize)]
+struct HeaderVersion {
+    version: u32,
+}
+
+/// `collections/<id>.json`: concessioni della chiave e metadati cifrati.
+#[derive(Serialize, Deserialize)]
+struct CollectionFile {
+    id: String,
+    grants: Vec<WrappedKey>,
+    /// `CollectionMeta` cifrato con la chiave della collezione.
+    meta: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CollectionMeta {
+    /// Nodo radice del sottoalbero; `None` per la collezione personale.
+    root: Option<String>,
+}
+
+struct Collection {
+    key: Key,
+    root: Option<String>,
+}
+
+/// `entries/<id>.json`: id, collezione, revisione e ora di scrittura in chiaro
+/// (servono al sync) e legati al contenuto cifrato tramite AAD.
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    id: String,
+    collection: String,
+    rev: u64,
+    modified: u64,
+    ct: String,
+}
+
+impl Envelope {
+    fn aad(&self) -> Vec<u8> {
+        format!("termadv/entry/v2\0{}\0{}\0{}\0{}", self.id, self.collection, self.rev, self.modified).into_bytes()
+    }
+}
+
+/// Contenuto cifrato di una voce.
+#[derive(Deserialize)]
+#[serde(tag = "t", content = "v", rename_all = "snake_case")]
+enum Body {
+    Node(Node),
+    Item(Box<Item>),
+    Settings(SettingsBody),
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SettingsBody {
+    settings: Settings,
+    ai_keys: AiKeys,
+}
+
+/// Come `Body`, in prestito: serializza senza copiare i segreti.
+#[derive(Serialize)]
+#[serde(tag = "t", content = "v", rename_all = "snake_case")]
+enum BodyRef<'a> {
+    Node(&'a Node),
+    Item(&'a Item),
+    Settings { settings: &'a Settings, ai_keys: &'a AiKeys },
+}
+
+/// Ultimo stato scritto di una voce: `save` riscrive solo ciò che è cambiato.
+struct Written {
+    collection: String,
+    rev: u64,
+    plain: Zeroizing<Vec<u8>>,
+}
+
+fn keyring_aad(x25519: &[u8], ed25519: &[u8]) -> Vec<u8> {
+    [AAD_KEYRING, x25519, ed25519].concat()
+}
+
+fn collection_aad(id: &str) -> Vec<u8> {
+    format!("termadv/collection/v2\0{id}").into_bytes()
+}
+
+fn blob_aad(id: &str, collection: &str) -> Vec<u8> {
+    format!("termadv/blob/v2\0{id}\0{collection}").into_bytes()
+}
+
+/// Gli id diventano nomi di file: solo caratteri sicuri.
+fn check_id(id: &str) -> Result<()> {
+    match !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        true => Ok(()),
+        false => Err(Error::Corrupt),
+    }
+}
+
+/// `(id, contenuto)` dei file `<id>.<ext>` di una cartella (assente = vuota).
+fn read_records(dir: &Path, ext: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut out = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e.into()),
+    };
+    for e in entries {
+        let path = e?.path();
+        if path.extension().and_then(|x| x.to_str()) != Some(ext) {
+            continue; // `.tmp` di una scrittura interrotta
+        }
+        let id = path.file_stem().and_then(|s| s.to_str()).ok_or(Error::Corrupt)?.to_string();
+        check_id(&id)?;
+        out.push((id, fs::read(&path)?));
+    }
+    Ok(out)
+}
+
+fn remove_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Vault sbloccato: portachiavi e chiavi delle collezioni vivono solo qui e si
+/// azzerano al drop (blocco).
 pub struct Vault {
     dir: PathBuf,
-    dek: Key,
+    keyring: Keyring,
+    collections: HashMap<String, Collection>,
+    written: HashMap<String, Written>,
     pub data: VaultData,
 }
 
@@ -122,12 +264,20 @@ impl Vault {
         if password.chars().count() < MIN_PASSWORD_LEN {
             return Err(Error::WeakPassword);
         }
-        fs::create_dir_all(dir.join("blobs"))?;
-        let dek = crypto::random_key();
-        let v = Vault { dir: dir.to_path_buf(), dek, data: VaultData::default() };
-        v.save()?;
+        let v = Vault::init(dir, VaultData::default())?;
         // header per ultimo: è lui che fa "esistere" il vault (vedi `exists`)
-        write_header(dir, password, &v.dek)?;
+        write_header(dir, password, &v.keyring)?;
+        Ok(v)
+    }
+
+    /// Tutto tranne l'header: cartelle, portachiavi nuovo, collezione personale, voci.
+    fn init(dir: &Path, data: VaultData) -> Result<Self> {
+        for sub in ["entries", "collections", "blobs"] {
+            fs::create_dir_all(dir.join(sub))?;
+        }
+        let mut v = Vault { dir: dir.to_path_buf(), keyring: Keyring::generate(), collections: HashMap::new(), written: HashMap::new(), data };
+        v.add_collection(None)?;
+        v.save()?;
         Ok(v)
     }
 
@@ -135,39 +285,206 @@ impl Vault {
         if !exists(dir) {
             return Err(Error::NotFound);
         }
-        let header: Header = serde_json::from_slice(&fs::read(dir.join("vault.json"))?)?;
-        if header.version != HEADER_VERSION {
-            return Err(Error::Invalid(format!("versione del vault non supportata: {}", header.version)));
-        }
-        let kek = crypto::derive_key(password, &header.kdf)?;
-        let raw = crypto::open(&kek, AAD_DEK, &unb64(&header.wrapped_dek)?).map_err(|e| match e {
-            Error::Decrypt => Error::WrongPassword,
-            e => e,
-        })?;
-        let dek: [u8; 32] = raw.as_slice().try_into().map_err(|_| Error::Corrupt)?;
-        let dek = Key::new(dek);
-        let plain = crypto::open(&dek, AAD_DATA, &fs::read(dir.join("data.enc"))?)?;
-        let mut data: VaultData = serde_json::from_slice(&plain)?;
+        let header: HeaderVersion = serde_json::from_slice(&fs::read(dir.join("vault.json"))?)?;
+        let mut v = match header.version {
+            1 => migrate::from_v1(dir, password)?,
+            HEADER_VERSION => {
+                let v = Vault::open(dir, password)?;
+                migrate::archive_v1_leftovers(dir)?;
+                v
+            }
+            n => return Err(Error::Invalid(format!("versione del vault non supportata: {n}"))),
+        };
         // voci precedenti a `secret_changed_at`: la data migliore che si ha è l'ultima modifica
         // (sottostima l'età); resta in memoria e si scrive al primo salvataggio
-        for it in data.items.iter_mut().filter(|i| i.secret_changed_at == 0 && !i.secret_material().is_empty()) {
+        for it in v.data.items.iter_mut().filter(|i| i.secret_changed_at == 0 && !i.secret_material().is_empty()) {
             it.secret_changed_at = it.updated_at;
         }
-        Ok(Vault { dir: dir.to_path_buf(), dek, data })
+        Ok(v)
     }
 
-    /// Verifica la password attuale e ricifra la DEK con la nuova.
+    /// Apre un vault v2: portachiavi, collezioni, poi ogni voce. Un solo blocco
+    /// alterato fa fallire l'apertura.
+    fn open(dir: &Path, password: &str) -> Result<Self> {
+        let keyring = open_keyring(dir, password)?;
+        let me = keyring.public();
+        let mut collections = HashMap::new();
+        for (id, raw) in read_records(&dir.join("collections"), "json")? {
+            let file: CollectionFile = serde_json::from_slice(&raw)?;
+            if file.id != id {
+                return Err(Error::Corrupt);
+            }
+            let grant = file.grants.iter().find(|g| unb64(&g.recipient).is_ok_and(|r| r == me.x25519)).ok_or(Error::Corrupt)?;
+            let key = keyring.unwrap_collection_key(&id, grant, &me.ed25519)?;
+            let meta: CollectionMeta = serde_json::from_slice(&crypto::open(&key, &collection_aad(&id), &unb64(&file.meta)?)?)?;
+            collections.insert(id, Collection { key, root: meta.root });
+        }
+        if collections.values().filter(|c| c.root.is_none()).count() != 1 {
+            return Err(Error::Corrupt);
+        }
+        let mut data = VaultData::default();
+        let mut written = HashMap::new();
+        for (id, raw) in read_records(&dir.join("entries"), "json")? {
+            let env: Envelope = serde_json::from_slice(&raw)?;
+            if env.id != id {
+                return Err(Error::Corrupt);
+            }
+            let key = &collections.get(&env.collection).ok_or(Error::Corrupt)?.key;
+            let plain = crypto::open(key, &env.aad(), &unb64(&env.ct)?)?;
+            match serde_json::from_slice::<Body>(&plain)? {
+                Body::Node(n) if n.id == id => data.nodes.push(n),
+                Body::Item(i) if i.id == id => data.items.push(*i),
+                Body::Settings(s) if id == SETTINGS_ID => (data.settings, data.ai_keys) = (s.settings, s.ai_keys),
+                _ => return Err(Error::Corrupt),
+            }
+            written.insert(id, Written { collection: env.collection, rev: env.rev, plain });
+        }
+        // l'ordine di read_dir dipende dal filesystem: si fissa per id
+        data.nodes.sort_by(|a, b| a.id.cmp(&b.id));
+        data.items.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(Vault { dir: dir.to_path_buf(), keyring, collections, written, data })
+    }
+
+    /// Verifica la password attuale e risigilla il portachiavi con la nuova:
+    /// collezioni e voci non dipendono dalla password e restano come sono.
     pub fn change_password(&self, old: &str, new: &str) -> Result<()> {
-        Vault::unlock(&self.dir, old)?;
+        open_keyring(&self.dir, old)?;
         if new.chars().count() < MIN_PASSWORD_LEN {
             return Err(Error::WeakPassword);
         }
-        write_header(&self.dir, new, &self.dek)
+        write_header(&self.dir, new, &self.keyring)
     }
 
-    pub fn save(&self) -> Result<()> {
-        let json = zeroize::Zeroizing::new(serde_json::to_vec(&self.data)?);
-        write_atomic(&self.dir.join("data.enc"), &crypto::seal(&self.dek, AAD_DATA, &json)?)
+    /// Scrive le voci nuove o cambiate (anche di collezione) e toglie quelle
+    /// eliminate. I chiamanti modificano `data` e poi chiamano `save`.
+    pub fn save(&mut self) -> Result<()> {
+        let personal = self.personal();
+        let of_node = self.node_collections();
+        let cid = |n: Option<&String>| n.and_then(|n| of_node.get(n)).cloned().unwrap_or_else(|| personal.clone());
+        let ser = |b: &BodyRef| -> Result<Zeroizing<Vec<u8>>> { Ok(Zeroizing::new(serde_json::to_vec(b)?)) };
+        let mut want = Vec::with_capacity(self.data.nodes.len() + self.data.items.len() + 1);
+        for n in &self.data.nodes {
+            want.push((n.id.clone(), cid(Some(&n.id)), ser(&BodyRef::Node(n))?, false));
+        }
+        for i in &self.data.items {
+            want.push((i.id.clone(), cid(i.node_id.as_ref()), ser(&BodyRef::Item(i))?, i.file.is_some()));
+        }
+        let settings = BodyRef::Settings { settings: &self.data.settings, ai_keys: &self.data.ai_keys };
+        want.push((SETTINGS_ID.to_string(), personal.clone(), ser(&settings)?, false));
+
+        let live: HashSet<String> = want.iter().map(|w| w.0.clone()).collect();
+        for (id, collection, plain, has_file) in want {
+            let prev = self.written.get(&id);
+            if prev.is_some_and(|p| p.collection == collection && p.plain == plain) {
+                continue;
+            }
+            let rev = prev.map_or(1, |p| p.rev + 1);
+            let moved_blob = prev.filter(|p| has_file && p.collection != collection).map(|p| p.collection.clone());
+            // blob nella nuova collezione, poi la voce, poi via il vecchio:
+            // a ogni interruzione la voce trova il suo blob
+            if let Some(old) = &moved_blob {
+                let bytes = self.open_blob(old, &id)?;
+                self.write_blob(&collection, &id, &bytes)?;
+            }
+            self.write_entry(&id, &collection, rev, &plain)?;
+            if let Some(old) = &moved_blob {
+                remove_if_exists(&self.blob_file(old, &id))?;
+            }
+            self.written.insert(id, Written { collection, rev, plain });
+        }
+        let gone: Vec<String> = self.written.keys().filter(|id| !live.contains(*id)).cloned().collect();
+        for id in gone {
+            remove_if_exists(&self.dir.join("entries").join(format!("{id}.json")))?;
+            if let Some(w) = self.written.remove(&id) {
+                remove_if_exists(&self.blob_file(&w.collection, &id))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_entry(&self, id: &str, collection: &str, rev: u64, plain: &[u8]) -> Result<()> {
+        let key = &self.collections.get(collection).ok_or(Error::NotFound)?.key;
+        let mut env = Envelope { id: id.into(), collection: collection.into(), rev, modified: now(), ct: String::new() };
+        env.ct = b64(&crypto::seal(key, &env.aad(), plain)?);
+        write_atomic(&self.dir.join("entries").join(format!("{id}.json")), &serde_json::to_vec(&env)?)
+    }
+
+    // --- collezioni ---
+
+    fn personal(&self) -> String {
+        // `open` e `init` garantiscono che esista ed è unica
+        self.collections.iter().find(|(_, c)| c.root.is_none()).map(|(id, _)| id.clone()).unwrap_or_default()
+    }
+
+    /// Collezione di ogni nodo: quella della radice più vicina risalendo l'albero.
+    fn node_collections(&self) -> HashMap<String, String> {
+        let roots: HashMap<&str, &str> =
+            self.collections.iter().filter_map(|(id, c)| c.root.as_deref().map(|r| (r, id.as_str()))).collect();
+        let parents: HashMap<&str, Option<&str>> = self.data.nodes.iter().map(|n| (n.id.as_str(), n.parent_id.as_deref())).collect();
+        let personal = self.personal();
+        let mut out = HashMap::new();
+        for n in &self.data.nodes {
+            let mut cur = Some(n.id.as_str());
+            let mut found = None;
+            // limite ai passi: protegge da cicli in dati modificati a mano
+            for _ in 0..=parents.len() {
+                let Some(id) = cur else { break };
+                if let Some(c) = roots.get(id) {
+                    found = Some(c.to_string());
+                    break;
+                }
+                cur = parents.get(id).copied().flatten();
+            }
+            out.insert(n.id.clone(), found.unwrap_or_else(|| personal.clone()));
+        }
+        out
+    }
+
+    fn collection_for(&self, node_id: Option<&str>) -> String {
+        node_id.and_then(|n| self.node_collections().remove(n)).unwrap_or_else(|| self.personal())
+    }
+
+    /// Collezione in cui è scritta una voce (nodo, voce o `settings`).
+    pub fn collection_of(&self, id: &str) -> Option<&str> {
+        self.written.get(id).map(|w| w.collection.as_str())
+    }
+
+    fn add_collection(&mut self, root: Option<String>) -> Result<String> {
+        let id = new_id();
+        let key = crypto::random_key();
+        let me = self.keyring.public();
+        let meta = serde_json::to_vec(&CollectionMeta { root: root.clone() })?;
+        let file = CollectionFile {
+            id: id.clone(),
+            grants: vec![self.keyring.wrap_collection_key_for(&id, &key, &me.x25519)?],
+            meta: b64(&crypto::seal(&key, &collection_aad(&id), &meta)?),
+        };
+        write_atomic(&self.dir.join("collections").join(format!("{id}.json")), &serde_json::to_vec_pretty(&file)?)?;
+        self.collections.insert(id.clone(), Collection { key, root });
+        Ok(id)
+    }
+
+    /// Fa del nodo la radice di una nuova collezione con chiave propria e vi
+    /// sposta il sottoalbero (nodi, voci, file), ricifrandolo. Restituisce l'id.
+    pub fn create_collection(&mut self, node_id: &str) -> Result<String> {
+        self.node(node_id)?;
+        if self.collections.values().any(|c| c.root.as_deref() == Some(node_id)) {
+            return Err(Error::Invalid("il nodo è già la radice di una collezione".into()));
+        }
+        let id = self.add_collection(Some(node_id.to_string()))?;
+        self.save()?;
+        Ok(id)
+    }
+
+    pub fn public_keys(&self) -> PublicKeys {
+        self.keyring.public()
+    }
+
+    /// Avvolge la chiave di una collezione per la chiave pubblica X25519 di un
+    /// altro utente, firmata con la chiave Ed25519 di questo.
+    pub fn wrap_collection_key_for(&self, collection_id: &str, recipient_x25519: &[u8; 32]) -> Result<WrappedKey> {
+        let c = self.collections.get(collection_id).ok_or(Error::NotFound)?;
+        self.keyring.wrap_collection_key_for(collection_id, &c.key, recipient_x25519)
     }
 
     // --- albero ---
@@ -367,7 +684,7 @@ impl Vault {
         if copy.file.is_some() {
             // il blob è legato all'id tramite AAD: va ricifrato col nuovo id
             let bytes = self.read_file(id)?;
-            write_atomic(&self.blob_path(&copy.id), &crypto::seal(&self.dek, copy.id.as_bytes(), &bytes)?)?;
+            self.write_blob(&self.collection_for(copy.node_id.as_deref()), &copy.id, &bytes)?;
         }
         self.data.items.push(copy.clone());
         self.save()?;
@@ -385,18 +702,31 @@ impl Vault {
                 s.key_item_id = None;
             }
         }
-        self.save()?;
-        let blob = self.blob_path(id);
-        if blob.exists() {
-            fs::remove_file(blob)?;
-        }
-        Ok(())
+        self.save() // toglie anche voce e blob da disco
     }
 
     // --- file ---
 
+    fn blob_file(&self, collection: &str, id: &str) -> PathBuf {
+        self.dir.join("blobs").join(collection).join(format!("{id}.enc"))
+    }
+
+    /// Blob di una voce già salvata.
+    #[cfg(test)]
     fn blob_path(&self, id: &str) -> PathBuf {
-        self.dir.join("blobs").join(format!("{id}.enc"))
+        self.blob_file(self.collection_of(id).unwrap_or_default(), id)
+    }
+
+    fn write_blob(&self, collection: &str, id: &str, bytes: &[u8]) -> Result<()> {
+        let key = &self.collections.get(collection).ok_or(Error::NotFound)?.key;
+        let path = self.blob_file(collection, id);
+        fs::create_dir_all(path.parent().unwrap_or(&self.dir))?;
+        write_atomic(&path, &crypto::seal(key, &blob_aad(id, collection), bytes)?)
+    }
+
+    fn open_blob(&self, collection: &str, id: &str) -> Result<Zeroizing<Vec<u8>>> {
+        let key = &self.collections.get(collection).ok_or(Error::Corrupt)?.key;
+        crypto::open(key, &blob_aad(id, collection), &fs::read(self.blob_file(collection, id))?)
     }
 
     pub fn import_file(&mut self, node_id: Option<String>, name: String, bytes: &[u8]) -> Result<Item> {
@@ -420,7 +750,7 @@ impl Vault {
         if let Some(n) = &item.node_id {
             self.node(n)?;
         }
-        write_atomic(&self.blob_path(&item.id), &crypto::seal(&self.dek, item.id.as_bytes(), bytes)?)?;
+        self.write_blob(&self.collection_for(item.node_id.as_deref()), &item.id, bytes)?;
         self.data.items.push(item.clone());
         self.save()?;
         item.content.clear();
@@ -429,15 +759,38 @@ impl Vault {
 
     pub fn read_file(&self, id: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         self.item(id)?.file.as_ref().ok_or(Error::Invalid("la voce non è un file".into()))?;
-        crypto::open(&self.dek, id.as_bytes(), &fs::read(self.blob_path(id))?)
+        self.open_blob(self.collection_of(id).ok_or(Error::NotFound)?, id)
     }
 }
 
-fn write_header(dir: &Path, password: &str, dek: &Key) -> Result<()> {
+/// Header v2 con sale Argon2id nuovo: portachiavi sigillato con la chiave della password.
+fn write_header(dir: &Path, password: &str, keyring: &Keyring) -> Result<()> {
     let kdf = KdfParams::new_random();
     let kek = crypto::derive_key(password, &kdf)?;
-    let header = Header { version: HEADER_VERSION, wrapped_dek: b64(&crypto::seal(&kek, AAD_DEK, dek.as_ref())?), kdf };
-    write_atomic(&dir.join("vault.json"), &serde_json::to_vec_pretty(&header)?)
+    let p = keyring.public();
+    let sealed = crypto::seal(&kek, &keyring_aad(&p.x25519, &p.ed25519), &keyring.secret_bytes())?;
+    let keyring = SealedKeyring { x25519: b64(&p.x25519), ed25519: b64(&p.ed25519), sealed: b64(&sealed) };
+    write_atomic(&dir.join("vault.json"), &serde_json::to_vec_pretty(&Header { version: HEADER_VERSION, kdf, keyring })?)
+}
+
+/// Deriva la chiave dalla password e apre il portachiavi dell'header v2.
+fn open_keyring(dir: &Path, password: &str) -> Result<Keyring> {
+    let h: Header = serde_json::from_slice(&fs::read(dir.join("vault.json"))?)?;
+    if h.version != HEADER_VERSION {
+        return Err(Error::Invalid(format!("versione del vault non supportata: {}", h.version)));
+    }
+    let kek = crypto::derive_key(password, &h.kdf)?;
+    let (x, ed) = (unb64(&h.keyring.x25519)?, unb64(&h.keyring.ed25519)?);
+    let raw = crypto::open(&kek, &keyring_aad(&x, &ed), &unb64(&h.keyring.sealed)?).map_err(|e| match e {
+        Error::Decrypt => Error::WrongPassword,
+        e => e,
+    })?;
+    let keyring = Keyring::from_secret_bytes(&raw)?;
+    let p = keyring.public();
+    if p.x25519[..] != x[..] || p.ed25519[..] != ed[..] {
+        return Err(Error::Corrupt);
+    }
+    Ok(keyring)
 }
 
 fn folder_name(name: &str) -> Result<String> {

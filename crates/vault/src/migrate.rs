@@ -1,0 +1,158 @@
+//! Migrazione dal formato v1 (un solo `data.enc` cifrato con la DEK) al v2.
+//!
+//! Il vault v2 si costruisce in `v2-staging/`, si riapre e si confronta coi
+//! dati v1; solo dopo le sue parti si spostano accanto a quelle v1 (nomi
+//! diversi) e la rinomina atomica dell'header v2 su `vault.json` fa da punto di
+//! non ritorno. Prima di quel punto l'header è v1 e i dati v1 sono intatti:
+//! un'interruzione si recupera rifacendo la migrazione. Dopo, il vault è v2 e
+//! quel che resta del v1 si archivia in `v1-backup/`.
+
+use super::*;
+
+const AAD_DEK: &[u8] = b"termadv/dek/v1";
+const AAD_DATA: &[u8] = b"termadv/data/v1";
+const STAGING: &str = "v2-staging";
+const BACKUP: &str = "v1-backup";
+
+#[derive(Deserialize)]
+struct HeaderV1 {
+    kdf: KdfParams,
+    wrapped_dek: String,
+}
+
+/// Dati e DEK di un vault v1 (la DEK serve per i blob).
+fn open_v1(dir: &Path, password: &str) -> Result<(VaultData, Key)> {
+    let header: HeaderV1 = serde_json::from_slice(&fs::read(dir.join("vault.json"))?)?;
+    let kek = crypto::derive_key(password, &header.kdf)?;
+    let raw = crypto::open(&kek, AAD_DEK, &unb64(&header.wrapped_dek)?).map_err(|e| match e {
+        Error::Decrypt => Error::WrongPassword,
+        e => e,
+    })?;
+    let dek: [u8; 32] = raw.as_slice().try_into().map_err(|_| Error::Corrupt)?;
+    let dek = Key::new(dek);
+    let plain = crypto::open(&dek, AAD_DATA, &fs::read(dir.join("data.enc"))?)?;
+    Ok((serde_json::from_slice(&plain)?, dek))
+}
+
+fn v1_blob(dir: &Path, dek: &Key, id: &str) -> Result<Zeroizing<Vec<u8>>> {
+    crypto::open(dek, id.as_bytes(), &fs::read(dir.join("blobs").join(format!("{id}.enc")))?)
+}
+
+pub(crate) fn from_v1(dir: &Path, password: &str) -> Result<Vault> {
+    // password errata o v1 illeggibile: si esce prima di toccare qualsiasi file
+    let (mut data, dek) = open_v1(dir, password)?;
+    // stesso ordine che darà `Vault::open`, per il confronto
+    data.nodes.sort_by(|a, b| a.id.cmp(&b.id));
+    data.items.sort_by(|a, b| a.id.cmp(&b.id));
+    let files: Vec<String> = data.items.iter().filter(|i| i.file.is_some()).map(|i| i.id.clone()).collect();
+    let staging = dir.join(STAGING);
+
+    // l'header è ancora v1: ogni parte v2 presente è il resto di un tentativo interrotto
+    remove_v2_leftovers(dir)?;
+    failpoint(1)?;
+
+    // 1. vault v2 completo nella cartella di appoggio
+    let v = Vault::init(&staging, data.clone())?;
+    for id in &files {
+        v.write_blob(v.collection_of(id).ok_or(Error::Corrupt)?, id, &v1_blob(dir, &dek, id)?)?;
+    }
+    write_header(&staging, password, &v.keyring)?;
+    drop(v);
+    failpoint(2)?;
+
+    // 2. verifica: si riapre con la password e contiene esattamente i dati v1
+    let check = Vault::open(&staging, password)?;
+    let mismatch = || Error::Invalid("migrazione al formato v2 non verificata: il vault v1 resta in uso".into());
+    if serde_json::to_value(&check.data)? != serde_json::to_value(&data)? {
+        return Err(mismatch());
+    }
+    for id in &files {
+        if *check.read_file(id)? != *v1_blob(dir, &dek, id)? {
+            return Err(mismatch());
+        }
+    }
+    drop(check);
+    failpoint(3)?;
+
+    // 3. parti v2 accanto a quelle v1: nomi diversi, nessuna sovrascrittura
+    fs::rename(staging.join("entries"), dir.join("entries"))?;
+    failpoint(4)?;
+    fs::rename(staging.join("collections"), dir.join("collections"))?;
+    fs::create_dir_all(dir.join("blobs"))?;
+    for e in fs::read_dir(staging.join("blobs"))? {
+        let e = e?;
+        fs::rename(e.path(), dir.join("blobs").join(e.file_name()))?;
+    }
+    fs::create_dir_all(dir.join(BACKUP))?;
+    write_atomic(&dir.join(BACKUP).join("vault.json"), &fs::read(dir.join("vault.json"))?)?;
+    sync_dir(dir)?;
+    failpoint(5)?;
+
+    // 4. punto di non ritorno: l'header v2 prende il posto di quello v1
+    fs::rename(staging.join("vault.json"), dir.join("vault.json"))?;
+    sync_dir(dir)?;
+    failpoint(6)?;
+
+    let v = Vault::open(dir, password)?;
+    archive_v1_leftovers(dir)?;
+    Ok(v)
+}
+
+/// Solo con header v1: toglie cartella di appoggio e parti v2 di un tentativo interrotto.
+fn remove_v2_leftovers(dir: &Path) -> Result<()> {
+    for sub in [STAGING, "entries", "collections"] {
+        remove_dir_if_exists(&dir.join(sub))?;
+    }
+    // i blob v2 stanno in sottocartelle per collezione, quelli v1 sono file
+    if let Ok(entries) = fs::read_dir(dir.join("blobs")) {
+        for e in entries {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                fs::remove_dir_all(e.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Con header v2: sposta in `v1-backup/` i dati v1 rimasti (migrazione appena
+/// conclusa o interrotta dopo il punto di non ritorno). Non fa nulla se non ce ne sono.
+pub(crate) fn archive_v1_leftovers(dir: &Path) -> Result<()> {
+    let backup = dir.join(BACKUP);
+    if dir.join("data.enc").is_file() {
+        fs::create_dir_all(&backup)?;
+        fs::rename(dir.join("data.enc"), backup.join("data.enc"))?;
+    }
+    if let Ok(entries) = fs::read_dir(dir.join("blobs")) {
+        for e in entries {
+            let e = e?;
+            if e.file_type()?.is_file() {
+                fs::create_dir_all(backup.join("blobs"))?;
+                fs::rename(e.path(), backup.join("blobs").join(e.file_name()))?;
+            }
+        }
+    }
+    remove_dir_if_exists(&dir.join(STAGING))
+}
+
+fn remove_dir_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Passo a cui `from_v1` si interrompe nei test (0 = mai).
+    pub(crate) static FAIL_AT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+fn failpoint(step: u8) -> Result<()> {
+    #[cfg(test)]
+    if FAIL_AT.with(|f| f.get()) == step {
+        return Err(Error::Invalid(format!("interruzione simulata al passo {step}")));
+    }
+    let _ = step;
+    Ok(())
+}

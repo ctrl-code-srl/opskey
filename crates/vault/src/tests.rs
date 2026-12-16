@@ -37,9 +37,9 @@ fn create_unlock_roundtrip_and_wrong_password() {
     assert_eq!(saved.tags, vec!["vpn"]);
     drop(v);
 
-    // il segreto non compare in chiaro su disco
-    let raw = fs::read(dir.path().join("data.enc")).unwrap();
-    assert!(!raw.windows(6).any(|w| w == b"s3cr3t"));
+    // né il segreto né il titolo compaiono in chiaro su disco
+    assert!(!disk_contains(dir.path(), b"s3cr3t"));
+    assert!(!disk_contains(dir.path(), b"netbird"));
 
     assert!(matches!(Vault::unlock(dir.path(), "wrong password!"), Err(Error::WrongPassword)));
     let v = Vault::unlock(dir.path(), PW).unwrap();
@@ -51,12 +51,14 @@ fn create_unlock_roundtrip_and_wrong_password() {
 fn weak_password_and_tampered_data_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     assert!(matches!(Vault::create(dir.path(), "short"), Err(Error::WeakPassword)));
-    Vault::create(dir.path(), PW).unwrap();
-    let p = dir.path().join("data.enc");
-    let mut raw = fs::read(&p).unwrap();
-    let last = raw.len() - 1;
-    raw[last] ^= 1;
-    fs::write(&p, raw).unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let doc = v.save_item(item(ItemKind::Document, "doc")).unwrap();
+    tamper_entry(dir.path(), &doc.id, |env| {
+        let mut ct = unb64(&env.ct).unwrap();
+        let last = ct.len() - 1;
+        ct[last] ^= 1;
+        env.ct = b64(&ct);
+    });
     assert!(matches!(Vault::unlock(dir.path(), PW), Err(Error::Decrypt)));
 }
 
@@ -117,8 +119,10 @@ fn files_are_encrypted_and_bound_to_their_id() {
     let c = v.duplicate_item(&a.id).unwrap();
     assert_eq!(c.title, "a.txt (copia)");
     assert_eq!(v.read_file(&c.id).unwrap().as_slice(), b"hello file");
+    let a_blob = v.blob_path(&a.id);
     v.delete_item(&a.id).unwrap();
-    assert!(!v.blob_path(&a.id).exists());
+    assert!(!a_blob.exists());
+    assert!(!dir.path().join("entries").join(format!("{}.json", a.id)).exists());
     assert_eq!(v.read_file(&c.id).unwrap().as_slice(), b"hello file");
 }
 
@@ -295,14 +299,14 @@ fn old_items_get_secret_age_from_updated_at_on_unlock() {
     let mut v = Vault::create(dir.path(), PW).unwrap();
     let mut it = item(ItemKind::Credential, "x");
     it.fields.push(Field { name: "password".into(), value: "s".into(), secret: true });
-    v.save_item(it).unwrap();
-    v.save_item(item(ItemKind::Document, "doc")).unwrap();
+    let x = v.save_item(it).unwrap();
+    let doc = v.save_item(item(ItemKind::Document, "doc")).unwrap();
     v.data.items[0].secret_changed_at = 0;
     v.data.items[0].updated_at = 7;
     v.save().unwrap();
     let v = Vault::unlock(dir.path(), PW).unwrap();
-    assert_eq!(v.data.items[0].secret_changed_at, 7);
-    assert_eq!(v.data.items[1].secret_changed_at, 0);
+    assert_eq!(v.item(&x.id).unwrap().secret_changed_at, 7);
+    assert_eq!(v.item(&doc.id).unwrap().secret_changed_at, 0);
 }
 
 #[test]
@@ -412,4 +416,320 @@ fn create_interrupted_before_header_can_be_retried() {
     assert_eq!(Vault::unlock(dir.path(), PW).unwrap().data.items.len(), 1);
     // la scrittura atomica non lascia temporanei
     assert!(fs::read_dir(dir.path()).unwrap().all(|e| e.unwrap().path().extension().is_none_or(|x| x != "tmp")));
+}
+
+// --- formato v2 ---
+
+/// Cerca `needle` in tutti i file sotto `dir`.
+fn disk_contains(dir: &Path, needle: &[u8]) -> bool {
+    fs::read_dir(dir).unwrap().any(|e| {
+        let p = e.unwrap().path();
+        if p.is_dir() { disk_contains(&p, needle) } else { fs::read(&p).unwrap().windows(needle.len()).any(|w| w == needle) }
+    })
+}
+
+fn tamper_entry(dir: &Path, id: &str, f: impl FnOnce(&mut Envelope)) {
+    let p = dir.join("entries").join(format!("{id}.json"));
+    let mut env: Envelope = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+    f(&mut env);
+    fs::write(&p, serde_json::to_vec(&env).unwrap()).unwrap();
+}
+
+/// Tutti i file della cartella (percorso relativo → contenuto).
+fn snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.insert(p.strip_prefix(dir).unwrap().to_path_buf(), fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+fn same_data(a: &VaultData, b: &VaultData) {
+    let norm = |d: &VaultData| {
+        let mut d = d.clone();
+        d.nodes.sort_by(|x, y| x.id.cmp(&y.id));
+        d.items.sort_by(|x, y| x.id.cmp(&y.id));
+        serde_json::to_value(&d).unwrap()
+    };
+    assert_eq!(norm(a), norm(b));
+}
+
+#[test]
+fn v2_roundtrip_one_file_per_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let g = v.save_node(node(None, NodeKind::Group, "gruppo-segreto")).unwrap();
+    let mut it = item(ItemKind::Credential, "db");
+    it.node_id = Some(g.id.clone());
+    it.fields.push(Field { name: "password".into(), value: "pw-del-db".into(), secret: true });
+    let it = v.save_item(it).unwrap();
+    let f = v.import_file(Some(g.id.clone()), "nota.txt".into(), b"contenuto riservato").unwrap();
+    v.data.ai_keys.openai = "sk-openai-SEGRETA".into();
+    v.save().unwrap();
+    let before = v.data.clone();
+    drop(v);
+
+    let header: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
+    assert_eq!(header["version"], 2);
+    // una voce per file: due voci, un nodo, le impostazioni
+    assert_eq!(fs::read_dir(dir.path().join("entries")).unwrap().count(), 4);
+    for needle in [&b"gruppo-segreto"[..], b"pw-del-db", b"nota.txt", b"contenuto riservato", b"SEGRETA"] {
+        assert!(!disk_contains(dir.path(), needle), "{}", String::from_utf8_lossy(needle));
+    }
+
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    same_data(&v.data, &before);
+    assert_eq!(v.read_file(&f.id).unwrap().as_slice(), b"contenuto riservato");
+
+    // solo la voce cambiata si riscrive, con revisione nuova
+    let snap = snapshot(dir.path());
+    let mut v = v;
+    let mut edit = v.item(&it.id).unwrap().clone();
+    edit.title = "db prod".into();
+    v.save_item(edit).unwrap();
+    let after = snapshot(dir.path());
+    let changed: Vec<_> = after.keys().filter(|k| snap.get(*k) != after.get(*k)).collect();
+    assert_eq!(changed, vec![&Path::new("entries").join(format!("{}.json", it.id))]);
+    let env: Envelope = serde_json::from_slice(&after[changed[0]]).unwrap();
+    assert_eq!(env.rev, 2);
+}
+
+#[test]
+fn tampered_or_swapped_blocks_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let a = v.save_item(item(ItemKind::Document, "a")).unwrap();
+    let b = v.save_item(item(ItemKind::Document, "b")).unwrap();
+    let f = v.import_file(None, "f".into(), b"bytes").unwrap();
+    drop(v);
+    let base = snapshot(dir.path());
+    let restore = || {
+        for (p, bytes) in &base {
+            fs::write(dir.path().join(p), bytes).unwrap();
+        }
+    };
+
+    // metadati in chiaro alterati: la revisione è nell'AAD
+    tamper_entry(dir.path(), &a.id, |env| env.rev += 1);
+    assert!(matches!(Vault::unlock(dir.path(), PW), Err(Error::Decrypt)));
+    restore();
+
+    // il contenuto di una voce copiato sotto un'altra
+    let ea = dir.path().join("entries").join(format!("{}.json", a.id));
+    let eb = dir.path().join("entries").join(format!("{}.json", b.id));
+    let ct_a: Envelope = serde_json::from_slice(&fs::read(&ea).unwrap()).unwrap();
+    tamper_entry(dir.path(), &b.id, |env| env.ct = ct_a.ct.clone());
+    assert!(Vault::unlock(dir.path(), PW).is_err());
+    restore();
+    fs::copy(&ea, &eb).unwrap(); // file intero: l'id nel file non coincide col nome
+    assert!(matches!(Vault::unlock(dir.path(), PW), Err(Error::Corrupt)));
+    restore();
+
+    // blob alterato: la voce si apre, il file no
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    let blob = v.blob_path(&f.id);
+    let mut raw = fs::read(&blob).unwrap();
+    raw[30] ^= 1;
+    fs::write(&blob, raw).unwrap();
+    assert!(matches!(v.read_file(&f.id), Err(Error::Decrypt)));
+    restore();
+
+    // concessione della chiave di collezione alterata
+    let coll = fs::read_dir(dir.path().join("collections")).unwrap().next().unwrap().unwrap().path();
+    let mut file: CollectionFile = serde_json::from_slice(&fs::read(&coll).unwrap()).unwrap();
+    let mut ct = unb64(&file.grants[0].ct).unwrap();
+    ct[0] ^= 1;
+    file.grants[0].ct = b64(&ct);
+    fs::write(&coll, serde_json::to_vec(&file).unwrap()).unwrap();
+    assert!(matches!(Vault::unlock(dir.path(), PW), Err(Error::Decrypt)));
+    restore();
+
+    assert!(Vault::unlock(dir.path(), PW).is_ok());
+}
+
+#[test]
+fn change_password_rewrites_only_the_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    v.save_item(item(ItemKind::Document, "doc")).unwrap();
+    v.import_file(None, "f".into(), b"bytes").unwrap();
+    let before = snapshot(dir.path());
+    v.change_password(PW, "another long one").unwrap();
+    let after = snapshot(dir.path());
+    let changed: Vec<_> = after.keys().filter(|k| before.get(*k) != after.get(*k)).collect();
+    assert_eq!(changed, vec![&PathBuf::from("vault.json")]);
+}
+
+#[test]
+fn collection_key_wrap_and_unwrap() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let c = v.save_node(node(None, NodeKind::Client, "cliente")).unwrap();
+    let cid = v.create_collection(&c.id).unwrap();
+    let me = v.public_keys();
+    let other = Keyring::generate();
+
+    let w = v.wrap_collection_key_for(&cid, &other.public().x25519).unwrap();
+    let key = other.unwrap_collection_key(&cid, &w, &me.ed25519).unwrap();
+    assert_eq!(*key, *v.collections[&cid].key);
+
+    // solo il destinatario, solo per quella collezione, solo dal firmatario atteso
+    assert!(matches!(v.keyring.unwrap_collection_key(&cid, &w, &me.ed25519), Err(Error::Decrypt)));
+    assert!(matches!(other.unwrap_collection_key("altra", &w, &me.ed25519), Err(Error::Decrypt)));
+    assert!(matches!(other.unwrap_collection_key(&cid, &w, &other.public().ed25519), Err(Error::Decrypt)));
+    let mut bad = w.clone();
+    let mut ct = unb64(&bad.ct).unwrap();
+    ct[0] ^= 1;
+    bad.ct = b64(&ct);
+    assert!(matches!(other.unwrap_collection_key(&cid, &bad, &me.ed25519), Err(Error::Decrypt)));
+    // un terzo che avvolge una chiave sua per l'utente non viene creduto
+    let forged = other.wrap_collection_key_for(&cid, &crypto::random_key(), &me.x25519).unwrap();
+    assert!(matches!(v.keyring.unwrap_collection_key(&cid, &forged, &me.ed25519), Err(Error::Decrypt)));
+    assert!(v.wrap_collection_key_for("inesistente", &other.public().x25519).is_err());
+}
+
+#[test]
+fn subtree_moves_into_new_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let g = v.save_node(node(None, NodeKind::Group, "g")).unwrap();
+    let c = v.save_node(node(Some(&g.id), NodeKind::Client, "c")).unwrap();
+    let p = v.save_node(node(Some(&c.id), NodeKind::Project, "p")).unwrap();
+    let mut it = item(ItemKind::Credential, "cred");
+    it.node_id = Some(p.id.clone());
+    let it = v.save_item(it).unwrap();
+    let f = v.import_file(Some(c.id.clone()), "f".into(), b"file del cliente").unwrap();
+    let loose = v.save_item(item(ItemKind::Document, "fuori")).unwrap();
+    let personal = v.collection_of(&g.id).unwrap().to_string();
+    let old_blob = v.blob_path(&f.id);
+
+    let cid = v.create_collection(&c.id).unwrap();
+    assert_ne!(cid, personal);
+    for id in [&c.id, &p.id, &it.id, &f.id] {
+        assert_eq!(v.collection_of(id), Some(cid.as_str()), "{id}");
+    }
+    for id in [&g.id, &loose.id, SETTINGS_ID] {
+        assert_eq!(v.collection_of(id), Some(personal.as_str()));
+    }
+    assert!(!old_blob.exists(), "il blob si ricifra nella nuova collezione");
+    assert!(v.create_collection(&c.id).is_err());
+    // anche su disco: busta e chiave della nuova collezione
+    let env: Envelope = serde_json::from_slice(&fs::read(dir.path().join("entries").join(format!("{}.json", p.id))).unwrap()).unwrap();
+    assert_eq!(env.collection, cid);
+    drop(v);
+
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    assert_eq!(v.collection_of(&it.id), Some(cid.as_str()));
+    assert_eq!(v.read_file(&f.id).unwrap().as_slice(), b"file del cliente");
+    // un nodo spostato fuori dal sottoalbero torna nella collezione del nuovo genitore
+    let mut moved = v.data.nodes.iter().find(|n| n.id == p.id).unwrap().clone();
+    moved.parent_id = Some(g.id.clone());
+    v.save_node(moved).unwrap();
+    assert_eq!(v.collection_of(&p.id), Some(personal.as_str()));
+    assert_eq!(v.collection_of(&it.id), Some(personal.as_str()));
+    let mut fi = v.item(&f.id).unwrap().clone();
+    fi.node_id = None;
+    v.save_item(fi).unwrap();
+    assert_eq!(v.read_file(&f.id).unwrap().as_slice(), b"file del cliente");
+    drop(v);
+    assert!(Vault::unlock(dir.path(), PW).is_ok());
+}
+
+// --- migrazione dal v1 ---
+
+/// Scrittura v1 com'era prima del formato v2 (`create` + `save` + `import_file`).
+fn write_v1(dir: &Path, password: &str, data: &VaultData, files: &[(&str, &[u8])]) {
+    fs::create_dir_all(dir.join("blobs")).unwrap();
+    let dek = crypto::random_key();
+    for (id, bytes) in files {
+        fs::write(dir.join("blobs").join(format!("{id}.enc")), crypto::seal(&dek, id.as_bytes(), bytes).unwrap()).unwrap();
+    }
+    fs::write(dir.join("data.enc"), crypto::seal(&dek, b"termadv/data/v1", &serde_json::to_vec(data).unwrap()).unwrap()).unwrap();
+    let kdf = KdfParams::new_random();
+    let kek = crypto::derive_key(password, &kdf).unwrap();
+    let header = serde_json::json!({ "version": 1, "kdf": kdf, "wrapped_dek": b64(&crypto::seal(&kek, b"termadv/dek/v1", dek.as_ref()).unwrap()) });
+    fs::write(dir.join("vault.json"), serde_json::to_vec_pretty(&header).unwrap()).unwrap();
+}
+
+fn v1_fixture(dir: &Path) -> VaultData {
+    let mut g = node(None, NodeKind::Group, "dylog");
+    g.id = "n-g".into();
+    let mut p = node(Some("n-g"), NodeKind::Project, "scontrini");
+    p.id = "n-p".into();
+    p.folders = vec!["docs".into()];
+    let mut cred = item(ItemKind::Credential, "netbird");
+    cred.id = "i-cred".into();
+    cred.node_id = Some("n-p".into());
+    cred.folder = "docs".into();
+    cred.fields.push(Field { name: "password".into(), value: "s3cr3t-v1".into(), secret: true });
+    cred.secret_changed_at = 5;
+    let mut file = item(ItemKind::File, "a.bin");
+    file.id = "i-file".into();
+    file.file = Some(FileMeta { name: "a.bin".into(), size: 4 });
+    let mut data = VaultData { nodes: vec![p, g], items: vec![file, cred], ..Default::default() };
+    data.settings.auto_lock_minutes = 3;
+    data.ai_keys.anthropic = "sk-ant-v1".into();
+    write_v1(dir, PW, &data, &[("i-file", b"\x00\x01v1")]);
+    data
+}
+
+#[test]
+fn v1_vault_is_migrated_on_unlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = v1_fixture(dir.path());
+
+    // password errata: nessun file toccato
+    let before = snapshot(dir.path());
+    assert!(matches!(Vault::unlock(dir.path(), "wrong password!"), Err(Error::WrongPassword)));
+    assert_eq!(snapshot(dir.path()), before);
+
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    same_data(&v.data, &data);
+    assert_eq!(v.read_file("i-file").unwrap().as_slice(), b"\x00\x01v1");
+    drop(v);
+
+    let header: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
+    assert_eq!(header["version"], 2);
+    // v1 archiviato, non più in uso; niente cartella di appoggio
+    assert!(!dir.path().join("data.enc").exists());
+    assert!(!dir.path().join("blobs").join("i-file.enc").exists());
+    assert!(!dir.path().join("v2-staging").exists());
+    for f in ["vault.json", "data.enc", "blobs/i-file.enc"] {
+        assert!(dir.path().join("v1-backup").join(f).is_file(), "{f}");
+    }
+
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    same_data(&v.data, &data);
+    v.change_password(PW, "another long one").unwrap();
+    v.save_item(item(ItemKind::Document, "dopo")).unwrap();
+    assert_eq!(Vault::unlock(dir.path(), "another long one").unwrap().data.items.len(), 3);
+}
+
+#[test]
+fn interrupted_migration_loses_nothing() {
+    for step in 1..=6 {
+        let dir = tempfile::tempdir().unwrap();
+        let data = v1_fixture(dir.path());
+        migrate::FAIL_AT.with(|f| f.set(step));
+        assert!(Vault::unlock(dir.path(), PW).is_err(), "passo {step}");
+        migrate::FAIL_AT.with(|f| f.set(0));
+        let header: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
+        assert_eq!(header["version"], if step < 6 { 1 } else { 2 }, "passo {step}");
+
+        let v = Vault::unlock(dir.path(), PW).unwrap();
+        same_data(&v.data, &data);
+        assert_eq!(v.read_file("i-file").unwrap().as_slice(), b"\x00\x01v1", "passo {step}");
+        assert!(!dir.path().join("data.enc").exists() && !dir.path().join("v2-staging").exists(), "passo {step}");
+        // una sola collezione: i resti del tentativo interrotto non sopravvivono
+        assert_eq!(fs::read_dir(dir.path().join("collections")).unwrap().count(), 1, "passo {step}");
+        assert_eq!(fs::read_dir(dir.path().join("blobs")).unwrap().count(), 1, "passo {step}");
+    }
 }

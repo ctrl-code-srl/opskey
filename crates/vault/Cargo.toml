@@ -16,6 +16,8 @@ zeroize = "1"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
+hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "chacha", "getrandom"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 
 [dev-dependencies]
 tempfile = "3"
