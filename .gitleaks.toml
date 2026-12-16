@@ -1,0 +1,10 @@
+# Regole di default di gitleaks più i falsi positivi noti del repo.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Falsi positivi noti"
+# nomi di algoritmi nei commenti (crypto.rs)
+regexes = ['''XChaCha20-Poly1305''']
+# segreti finti nei test del filtro dei segreti
+paths = ['''crates/llm/src/redact\.rs''']
