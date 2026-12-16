@@ -5,6 +5,7 @@
 
 mod ai;
 mod datadir;
+mod kube;
 mod scan;
 mod ssh;
 mod term;
@@ -128,7 +129,12 @@ fn vault_search_content(state: State<AppState>, query: String) -> Res<Vec<String
 }
 
 #[tauri::command]
-fn item_save(state: State<AppState>, item: Item) -> Res<Item> {
+fn item_save(state: State<AppState>, mut item: Item) -> Res<Item> {
+    if let Some(k) = item.kube.as_mut() {
+        // i nomi dei contesti li ricava sempre il backend dal YAML salvato
+        k.contexts = if k.config.trim().is_empty() { Vec::new() } else { kube::contexts(&k.config)? };
+        k.default_context = k.default_context.take().filter(|c| k.contexts.contains(c));
+    }
     if let Some(s) = &item.server {
         tunnel::validate(&s.tunnels)?;
         let g = state.vault.lock().unwrap();
@@ -262,6 +268,42 @@ fn ssh_key_read(state: State<AppState>, path: String, passphrase: String) -> Res
     ssh::inspect_key(&text, &passphrase)
 }
 
+// ---------- kubeconfig ----------
+
+/// Nomi dei contesti di un kubeconfig incollato o importato (solo nomi, niente segreti).
+#[tauri::command]
+fn kube_contexts(config: String) -> Res<Vec<String>> {
+    kube::contexts(&config)
+}
+
+/// Legge un kubeconfig dal disco per l'importazione nella voce.
+#[tauri::command]
+fn kube_read(state: State<AppState>, path: String) -> Res<String> {
+    ensure_unlocked(&state)?;
+    if std::fs::metadata(&path).map_err(err)?.len() > 1024 * 1024 {
+        return Err("il file è troppo grande per essere un kubeconfig".into());
+    }
+    let text = std::fs::read_to_string(&path).map_err(|_| "il file non è un kubeconfig di testo".to_string())?;
+    kube::contexts(&text)?;
+    Ok(text)
+}
+
+/// Terminale locale con `KUBECONFIG` su un file temporaneo scritto qui dal vault.
+#[derive(serde::Deserialize)]
+struct KubeTarget {
+    item_id: String,
+    context: Option<String>,
+}
+
+fn kube_file(state: &AppState, t: &KubeTarget) -> Res<kube::KubeFile> {
+    let config = with_vault(state, |v| {
+        let it = v.item(&t.item_id)?;
+        it.kube.as_ref().map(|k| zeroize::Zeroizing::new(k.config.clone())).ok_or(opskey_vault::Error::Invalid(format!("«{}» non è un kubeconfig", it.title)))
+    })?;
+    let content = zeroize::Zeroizing::new(kube::with_context(&config, t.context.as_deref())?);
+    kube::write(&kube::dir(), &content).map_err(|e| format!("file temporaneo del kubeconfig: {e}"))
+}
+
 // ---------- terminali ----------
 
 #[tauri::command]
@@ -274,14 +316,21 @@ fn remove_term(app: &AppHandle, id: &str) {
 }
 
 #[tauri::command]
-fn term_open_local(app: AppHandle, state: State<AppState>, profile: String, cols: u16, rows: u16, on_data: Channel<InvokeResponseBody>) -> Res<String> {
+fn term_open_local(app: AppHandle, state: State<AppState>, profile: String, cols: u16, rows: u16, on_data: Channel<InvokeResponseBody>, kube: Option<KubeTarget>) -> Res<String> {
     if state.vault.lock().unwrap().is_none() {
         return Err("vault bloccato".into());
     }
+    let kube = kube.map(|t| kube_file(&state, &t)).transpose()?;
     let id = opskey_vault::new_id();
     let (app2, id2) = (app.clone(), id.clone());
-    let s = term::spawn_local(&profile, cols, rows, on_data, move || remove_term(&app2, &id2))?;
-    state.terms.lock().unwrap().insert(id.clone(), s);
+    let s = term::spawn_local(&profile, cols, rows, on_data, move || remove_term(&app2, &id2), kube)?;
+    let mut terms = state.terms.lock().unwrap();
+    // blocco arrivato mentre si apriva: la sessione (e il suo kubeconfig) non entra
+    if let Err(e) = ensure_unlocked(&state) {
+        s.close();
+        return Err(e);
+    }
+    terms.insert(id.clone(), s);
     Ok(id)
 }
 
@@ -612,6 +661,10 @@ pub fn run() {
                     Err(e) => eprintln!("migrazione della cartella dati non riuscita: {e}"),
                 }
             }
+            // kubeconfig temporanei rimasti da una sessione chiusa male
+            if let Err(e) = kube::cleanup(&kube::dir()) {
+                eprintln!("pulizia dei kubeconfig temporanei non riuscita: {e}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -643,6 +696,8 @@ pub fn run() {
             ssh_key_read,
             shell_profiles,
             term_open_local,
+            kube_contexts,
+            kube_read,
             term_open_ssh,
             scan_script,
             server_scan,
@@ -678,6 +733,11 @@ pub fn run() {
             if let RunEvent::Exit = ev {
                 // chiude ascolti e sessioni dei tunnel prima di uscire
                 app.state::<AppState>().tunnels.lock().unwrap().clear();
+                // chiude le shell e cancella i loro kubeconfig, poi gli eventuali rimasti
+                for (_, s) in app.state::<AppState>().terms.lock().unwrap().drain() {
+                    s.close();
+                }
+                let _ = kube::cleanup(&kube::dir());
             }
         });
 }

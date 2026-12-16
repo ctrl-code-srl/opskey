@@ -10,7 +10,8 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub enum Session {
-    Local { writer: Box<dyn Write + Send>, master: Box<dyn MasterPty + Send>, child: Box<dyn Child + Send + Sync> },
+    /// `_kube`: file per `KUBECONFIG`, cancellato quando la sessione viene rilasciata.
+    Local { writer: Box<dyn Write + Send>, master: Box<dyn MasterPty + Send>, child: Box<dyn Child + Send + Sync>, _kube: Option<crate::kube::KubeFile> },
     Ssh(UnboundedSender<SshInput>),
 }
 
@@ -144,6 +145,7 @@ pub fn spawn_local(
     rows: u16,
     out: Channel<InvokeResponseBody>,
     on_exit: impl FnOnce() + Send + 'static,
+    kube: Option<crate::kube::KubeFile>,
 ) -> Result<Session, String> {
     let p = profiles().into_iter().find(|p| p.id == profile_id).ok_or("shell non trovata")?;
     let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| e.to_string())?;
@@ -151,6 +153,9 @@ pub fn spawn_local(
     cmd.args(&p.args);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    if let Some(k) = &kube {
+        cmd.env("KUBECONFIG", k.path());
+    }
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         cmd.cwd(home);
     }
@@ -173,7 +178,7 @@ pub fn spawn_local(
         send(&out, b"\r\n\x1b[2m[processo terminato]\x1b[0m\r\n".to_vec());
         on_exit();
     });
-    Ok(Session::Local { writer, master: pair.master, child })
+    Ok(Session::Local { writer, master: pair.master, child, _kube: kube })
 }
 
 #[cfg(test)]
