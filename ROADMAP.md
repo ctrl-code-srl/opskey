@@ -33,7 +33,7 @@ Con prezzi così bassi la commissione del rivenditore (Paddle, Lemon Squeezy) pe
 - [x] **Kubeconfig nel vault**: contesti salvati sotto il cliente; "apri terminale" con `KUBECONFIG` su un file temporaneo `0600` cancellato alla chiusura. Il server di accesso (jump o tunnel) è solo un campo: il tunnel automatico verso l'API resta da fare.
 - [ ] **CI su Windows, macOS e Linux**: build, test, `cargo-audit`, `cargo-deny`, CodeQL. Firma del codice e aggiornamento automatico firmato (i certificati li procura l'utente).
 - [ ] **Hardening**: nessun segreto nel contesto mandato agli LLM (`crates/llm/src/security.rs`), CSP e permessi Tauri, segreti nella webview, fuzzing del parser del vault.
-- [ ] **Documenti pubblici**: whitepaper e threat model, `SECURITY.md`, `security.txt`. La comunicazione dice "open source, non ancora sottoposto ad audit esterno".
+- [ ] **Documenti pubblici**: whitepaper e threat model (fatto: `docs/SECURITY-WHITEPAPER.md`), `SECURITY.md`, `security.txt`. La comunicazione dice "open source, non ancora sottoposto ad audit esterno".
 - [x] **Licenza** GPL-3.0-only applicata (`LICENSE`, campo `license` in `Cargo.toml`).
 - [x] Nome del prodotto: OpsKey (prima termAdv). Domini `opskey.dev` e forse `opskey.net`. Marchio da verificare.
 
