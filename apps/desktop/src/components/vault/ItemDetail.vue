@@ -189,6 +189,11 @@ function openMap() {
 }
 
 const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+
+/** Link nell'anteprima: niente navigazione della finestra (potrebbe mostrare una finta schermata di sblocco). */
+function blockLinks(e: MouseEvent) {
+  if ((e.target as HTMLElement).closest("a")) e.preventDefault();
+}
 </script>
 
 <template>
@@ -392,7 +397,7 @@ const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024
         </div>
         <DocEditor v-if="editingDoc" v-model="item.content" />
         <!-- HTML generato dal backend: l'HTML grezzo del testo è già reso come testo -->
-        <div v-else class="prose-md min-h-[200px] rounded-[var(--radius-control)] border border-border bg-surface-1 p-4" v-html="preview" @dblclick="editingDoc = true" />
+        <div v-else class="prose-md min-h-[200px] rounded-[var(--radius-control)] border border-border bg-surface-1 p-4" v-html="preview" @click="blockLinks" @dblclick="editingDoc = true" />
       </div>
 
       <!-- file -->
