@@ -185,6 +185,10 @@ sigillata con la KEK, AAD `termadv/dek/v1`), `data.enc` con tutti i dati
 
 Al primo sblocco di un vault v1, con la password giusta:
 
+0. Si prende `migrate.lock` (creazione esclusiva): una seconda istanza
+   dell'app riceve un errore e riprova; se il lock è più vecchio di 10 minuti
+   è di un processo morto e si ignora. Con il lock si rilegge la versione
+   dell'header: se un'altra istanza ha già migrato si apre il v2.
 1. Si legge il v1. Con la password sbagliata ci si ferma qui, senza toccare file.
 2. Si toglie ciò che un tentativo precedente interrotto può aver lasciato
    (`v2-staging/`, `entries/`, `collections/`, sottocartelle di `blobs/`):

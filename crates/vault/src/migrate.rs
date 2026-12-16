@@ -13,6 +13,39 @@ const AAD_DEK: &[u8] = b"termadv/dek/v1";
 const AAD_DATA: &[u8] = b"termadv/data/v1";
 const STAGING: &str = "v2-staging";
 const BACKUP: &str = "v1-backup";
+const LOCK: &str = "migrate.lock";
+/// Una migrazione dura secondi: un lock più vecchio è di un processo morto.
+const STALE_LOCK: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Lock esclusivo sulla migrazione: due istanze dell'app che sbloccano insieme
+/// non devono costruire e spostare le stesse cartelle. Si toglie al drop.
+struct MigrationLock(PathBuf);
+
+impl MigrationLock {
+    fn acquire(dir: &Path) -> Result<Self> {
+        let path = dir.join(LOCK);
+        for _ in 0..2 {
+            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(_) => return Ok(MigrationLock(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let age = fs::metadata(&path)?.modified()?.elapsed().unwrap_or_default();
+                    if age < STALE_LOCK {
+                        break;
+                    }
+                    remove_if_exists(&path)?; // lasciato da un crash
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(Error::Invalid("aggiornamento del vault in corso in un'altra finestra: riprova tra poco".into()))
+    }
+}
+
+impl Drop for MigrationLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 
 #[derive(Deserialize)]
 struct HeaderV1 {
@@ -39,6 +72,11 @@ fn v1_blob(dir: &Path, dek: &Key, id: &str) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 pub(crate) fn from_v1(dir: &Path, password: &str) -> Result<Vault> {
+    let _lock = MigrationLock::acquire(dir)?;
+    // un'altra istanza può aver concluso la migrazione prima che avessimo il lock
+    if serde_json::from_slice::<HeaderVersion>(&fs::read(dir.join("vault.json"))?)?.version != 1 {
+        return Vault::open(dir, password);
+    }
     // password errata o v1 illeggibile: si esce prima di toccare qualsiasi file
     let (mut data, dek) = open_v1(dir, password)?;
     // stesso ordine che darà `Vault::open`, per il confronto

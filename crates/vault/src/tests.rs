@@ -811,3 +811,27 @@ fn v1_backup_is_deleted_by_change_password_or_on_request() {
     assert!(!dir.path().join("v1-backup").exists());
     assert_eq!(Vault::unlock(dir.path(), PW).unwrap().data.items.len(), 2);
 }
+
+#[test]
+fn migration_lock_blocks_a_second_instance_until_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = v1_fixture(dir.path());
+    let lock = dir.path().join("migrate.lock");
+    fs::write(&lock, b"").unwrap(); // un'altra istanza sta migrando
+    assert!(matches!(Vault::unlock(dir.path(), PW), Err(Error::Invalid(_))));
+    assert!(!dir.path().join("entries").exists(), "niente toccato");
+
+    // lock di un processo morto da tempo: si ignora
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::options().write(true).open(&lock).unwrap().set_modified(old).unwrap();
+    same_data(&Vault::unlock(dir.path(), PW).unwrap().data, &data);
+    assert!(!lock.exists(), "rimosso a fine migrazione");
+
+    // rimosso anche quando la migrazione si interrompe
+    let dir = tempfile::tempdir().unwrap();
+    v1_fixture(dir.path());
+    migrate::FAIL_AT.with(|f| f.set(3));
+    assert!(Vault::unlock(dir.path(), PW).is_err());
+    migrate::FAIL_AT.with(|f| f.set(0));
+    assert!(!dir.path().join("migrate.lock").exists());
+}
