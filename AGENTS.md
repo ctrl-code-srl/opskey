@@ -13,14 +13,14 @@ quando delegare costa più che fare.
 
 ## Questo progetto
 
-termAdv: terminale con vault cifrato locale (Tauri 2, Rust, Vue 3). Piano di prodotto in `ROADMAP.md`.
+OpsKey: terminale con vault cifrato locale (Tauri 2, Rust, Vue 3). Piano di prodotto in `ROADMAP.md`.
 
 - Branch di integrazione: `master`
 - Verifica prima di integrare: `pnpm test` (test frontend + `cargo test --workspace`) e `pnpm typecheck`. Per modifiche solo Rust basta `cargo test -p <crate>` più `cargo check --workspace`.
 - Preparazione di un worktree nuovo: `pnpm install`. Nessun `.env` o file ignorato da copiare. La prima build Rust di un worktree è lunga (cartella `target/` propria).
 - Risorse condivise fra worktree:
   - la porta 1430 di `pnpm dev`: un solo worktree alla volta può avviare l'app;
-  - il vault reale dell'utente in `%APPDATA%/it.naccio.termadv/vault/`: i subagent non avviano l'app contro di esso e i test usano solo cartelle temporanee (`tempfile`).
+  - il vault reale dell'utente in `%APPDATA%/dev.opskey.app/vault/`: i subagent non avviano l'app contro di esso e i test usano solo cartelle temporanee (`tempfile`).
 - Vincoli da riportare nei brief quando toccano il compito:
   - crittografia solo con crate RustCrypto già in uso (Argon2id, XChaCha20-Poly1305) o della stessa famiglia; niente primitive fatte in casa; segreti in `Zeroizing`;
   - i segreti restano nel backend Rust: elenchi e ricerca non li contengono, il frontend li riceve solo all'apertura della voce; mai nei log né nel contesto mandato agli LLM;

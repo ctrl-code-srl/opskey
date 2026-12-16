@@ -1,4 +1,4 @@
-# termAdv
+# OpsKey
 
 Terminale con vault cifrato locale (Tauri 2, Rust, Vue 3). Panoramica e sicurezza in `README.md`, piano di prodotto in `ROADMAP.md`.
 
