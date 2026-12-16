@@ -72,7 +72,11 @@ pub fn run(conn: Conn, listener: TcpListener, def: TunnelDef, on_end: impl FnOnc
                 _ = tick.tick() => if conn.is_closed() { break },
                 Some(_) = conns.join_next(), if !conns.is_empty() => {}
                 acc = listener.accept() => {
-                    let Ok((mut tcp, peer)) = acc else { continue };
+                    let Ok((mut tcp, peer)) = acc else {
+                        // errori come troppi file aperti si ripetono subito: si evita il giro a vuoto
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        continue;
+                    };
                     let (conn, host, port) = (conn.clone(), def.remote_host.trim().to_string(), def.remote_port);
                     conns.spawn(async move {
                         // se il server rifiuta (host irraggiungibile, inoltro vietato) si chiude solo questa connessione
