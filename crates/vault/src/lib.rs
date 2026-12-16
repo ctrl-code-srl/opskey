@@ -272,6 +272,7 @@ impl Vault {
             item.file = None; // i file entrano solo da import_file
             item.secret_changed_at = if has_secret { item.updated_at } else { 0 };
             if let Some(s) = item.server.as_mut() {
+                s.host_key.clear(); // l'impronta la registra solo il primo collegamento (TOFU)
                 s.os = None;
                 s.scan = None;
                 s.security = None;
@@ -287,6 +288,8 @@ impl Vault {
                 _ => item.updated_at,
             };
             if let Some(s) = item.server.as_mut() {
+                // un modulo aperto prima del primo collegamento non deve azzerare l'impronta TOFU
+                s.host_key = slot.server.as_ref().map(|s| s.host_key.clone()).unwrap_or_default();
                 s.os = slot.server.as_ref().and_then(|s| s.os.clone());
                 s.scan = slot.server.as_ref().and_then(|s| s.scan.clone());
                 s.security = slot.server.as_ref().and_then(|s| s.security.clone());
@@ -322,6 +325,12 @@ impl Vault {
 
     fn server_mut(&mut self, item_id: &str) -> Result<&mut Server> {
         self.data.items.iter_mut().find(|i| i.id == item_id).and_then(|i| i.server.as_mut()).ok_or(Error::NotFound)
+    }
+
+    /// Dimentica l'impronta host: il prossimo collegamento la registra di nuovo (TOFU).
+    pub fn forget_host_key(&mut self, item_id: &str) -> Result<()> {
+        self.server_mut(item_id)?.host_key.clear();
+        self.save()
     }
 
     /// Registra l'OS rilevato al collegamento (come l'impronta host: fuori da `save_item`).

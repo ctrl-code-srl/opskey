@@ -382,3 +382,20 @@ fn server_security_is_backend_owned_and_survives_rescan() {
     assert_eq!((a.severity, a.category, a.component), (Severity::High, AlertCategory::Cve, None));
     assert!(v.set_server_security("nope", SecurityReport::default()).is_err());
 }
+
+#[test]
+fn host_key_is_kept_by_save_item_and_cleared_only_explicitly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let mut s = item(ItemKind::Server, "srv");
+    s.server = Some(Server { host: "h".into(), host_key: "SHA256:dal-form".into(), ..Default::default() });
+    let s = v.save_item(s).unwrap();
+    assert_eq!(s.server.as_ref().unwrap().host_key, "", "una voce nuova non porta impronte dal modulo");
+    let stale = s.clone(); // modulo aperto prima del primo collegamento
+    v.data.items.iter_mut().find(|i| i.id == s.id).unwrap().server.as_mut().unwrap().host_key = "SHA256:tofu".into();
+    v.save().unwrap();
+    v.save_item(stale).unwrap();
+    assert_eq!(v.item(&s.id).unwrap().server.as_ref().unwrap().host_key, "SHA256:tofu");
+    v.forget_host_key(&s.id).unwrap();
+    assert_eq!(v.item(&s.id).unwrap().server.as_ref().unwrap().host_key, "");
+}
