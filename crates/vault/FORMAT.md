@@ -1,0 +1,220 @@
+# Formato del vault (v2)
+
+Questo documento descrive come termAdv salva il vault su disco: file, chiavi,
+cosa resta in chiaro e come si passa dal formato v1. Il codice di riferimento è
+in `src/lib.rs`, `src/crypto.rs` e `src/migrate.rs`.
+
+## Obiettivi
+
+- Nessun contenuto in chiaro su disco: nomi, campi, segreti, note e file sono
+  sempre cifrati.
+- Ogni voce cifrata da sola, con id e revisione leggibili: un futuro sync può
+  confrontare e unire voce per voce senza decifrare.
+- Collezioni: gruppi di voci (per esempio il sottoalbero di un cliente) con una
+  chiave propria, che si potrà dare ad altri membri senza dare il resto del vault.
+- Solo costruzioni standard e crate della famiglia RustCrypto/dalek.
+
+## Primitive
+
+| Uso | Primitiva | Crate |
+|---|---|---|
+| Chiave dalla password | Argon2id, 64 MiB, t=3, p=1, sale casuale di 16 byte | `argon2` |
+| Cifratura di voci, file, metadati, portachiavi | XChaCha20-Poly1305, nonce casuale di 24 byte | `chacha20poly1305` |
+| Avvolgere una chiave di collezione per un utente | HPKE (RFC 9180), modo base, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305 | `hpke` |
+| Firmare una concessione | Ed25519, verifica `verify_strict` | `ed25519-dalek` |
+
+Tutte le chiavi simmetriche sono di 32 byte casuali dal generatore del sistema
+operativo. Un blocco sigillato con XChaCha20-Poly1305 è `nonce (24) || testo
+cifrato || tag (16)`; in JSON è in base64 standard.
+
+### Perché HPKE
+
+Avvolgere una chiave per la chiave pubblica di qualcun altro è esattamente il
+caso d'uso di HPKE: RFC 9180, con vettori di test, analizzato, e il crate
+`hpke` lo implementa sopra `x25519-dalek`, `hkdf` e `chacha20poly1305`. Comporre
+a mano X25519 + HKDF + AEAD avrebbe dato lo stesso risultato con più scelte
+nostre da giustificare (etichette, cosa entra nella derivazione, gestione dei
+punti di ordine basso). L'id della collezione entra nell'AAD, una stringa di
+contesto fissa nell'`info`.
+
+### Perché anche una firma
+
+Nel modo base di HPKE chiunque conosca la chiave pubblica del destinatario può
+cifrargli qualcosa. Senza firma un terzo (in futuro, il server di sync) potrebbe
+consegnare all'utente una "chiave di collezione" scelta da lui: il client la
+userebbe per cifrare voci nuove, che il terzo saprebbe leggere. Per questo ogni
+concessione è firmata con Ed25519 da chi la concede, e chi la apre deve dire di
+quale firmatario si fida. Oggi l'unico firmatario accettato è l'utente stesso.
+
+## Gerarchia delle chiavi
+
+```
+password
+  └─ Argon2id(sale) ─► chiave della password (KEK, solo in memoria)
+       └─ sigilla ─► portachiavi: privata X25519 + seme Ed25519   (vault.json)
+                        └─ X25519 apre ─► chiave di ogni collezione   (collections/<id>.json)
+                                             ├─ cifra ─► voci        (entries/<id>.json)
+                                             ├─ cifra ─► file        (blobs/<collezione>/<id>.enc)
+                                             └─ cifra ─► metadati della collezione
+```
+
+Il cambio password ricalcola la KEK con un sale nuovo e risigilla solo il
+portachiavi: `vault.json` è l'unico file che cambia. Le chiavi delle collezioni
+non dipendono dalla password e quindi non vanno ridistribuite agli altri membri.
+
+## Layout su disco
+
+```
+<cartella del vault>/
+  vault.json                    header
+  collections/<id>.json         una per collezione
+  entries/<id>.json             uno per nodo, voce, e "settings"
+  blobs/<collezione>/<id>.enc   contenuto dei file allegati
+  v1-backup/                    solo dopo una migrazione dal v1 (vedi sotto)
+```
+
+Ogni file si scrive su un temporaneo `*.tmp`, portato su disco con `fsync`, e
+poi rinominato sul definitivo (su Unix si sincronizza anche la cartella): dopo
+un'interruzione resta la versione vecchia o la nuova, mai una a metà. I `*.tmp`
+rimasti si ignorano. In una cartella nuova l'header si scrive per ultimo: è la
+sua presenza che fa esistere il vault.
+
+### `vault.json`
+
+```json
+{
+  "version": 2,
+  "kdf": { "salt": "<b64>", "m_kib": 65536, "t": 3, "p": 1 },
+  "keyring": {
+    "x25519": "<b64, chiave pubblica>",
+    "ed25519": "<b64, chiave pubblica>",
+    "sealed": "<b64, XChaCha20-Poly1305(KEK, privata X25519 || seme Ed25519)>"
+  }
+}
+```
+
+All'apertura si verifica che le pubbliche ricavate dalle private coincidano con
+quelle scritte.
+
+### `collections/<id>.json`
+
+```json
+{
+  "id": "<uuid>",
+  "grants": [
+    { "recipient": "<b64 X25519>", "enc": "<b64>", "ct": "<b64>", "signer": "<b64 Ed25519>", "sig": "<b64>" }
+  ],
+  "meta": "<b64, XChaCha20-Poly1305(chiave della collezione, {\"root\": id del nodo radice | null})>"
+}
+```
+
+- `grants`: la chiave della collezione avvolta con HPKE per ogni destinatario
+  (oggi solo l'utente). `enc` è la chiave incapsulata, `ct` la chiave cifrata.
+- La firma copre `"termadv/grant/v2\0" || id || "\0" || recipient || enc || ct`.
+- `meta` contiene il nodo radice del sottoalbero. La collezione con radice
+  `null` è la collezione personale: ce n'è esattamente una.
+
+### `entries/<id>.json`
+
+```json
+{ "id": "<uuid | settings>", "collection": "<uuid>", "rev": 3, "modified": 1765000000, "ct": "<b64>" }
+```
+
+Il testo cifrato è JSON `{"t": "node" | "item" | "settings", "v": ...}` con il
+nodo, la voce o impostazioni e chiavi API dell'assistente. All'apertura l'id
+dentro al contenuto deve coincidere con quello della busta e col nome del file.
+
+Ogni salvataggio riscrive solo le voci cambiate e ne incrementa `rev`.
+
+### `blobs/<collezione>/<id>.enc`
+
+Il contenuto di un file allegato, sigillato con la chiave della collezione della
+sua voce. Nome, dimensione e tipo stanno nella voce, cifrati.
+
+## Cosa resta in chiaro
+
+| Dato | Dove | Perché |
+|---|---|---|
+| Versione del formato, parametri Argon2id e sale | `vault.json` | servono prima di avere qualsiasi chiave |
+| Chiavi pubbliche X25519 ed Ed25519 | `vault.json`, `grants` | sono pubbliche per costruzione |
+| Id delle voci e delle collezioni (UUID casuali, più l'id fisso `settings`) | nomi dei file, buste | sync e merge per voce |
+| Collezione di ogni voce | busta, cartella dei blob | scegliere la chiave senza provarle tutte |
+| Revisione e ora dell'ultima scrittura | busta | sync |
+| Numero di voci per collezione, dimensione approssimativa di ogni voce e file | file system | inevitabile senza imbottitura |
+
+Non sono in chiaro: nomi e tipo dei nodi, tipo delle voci (credenziale, server,
+documento…), titoli, campi, tag, cartelle, file e loro nomi, struttura
+dell'albero (genitori), radice delle collezioni, impostazioni.
+
+## AAD
+
+Ogni blocco è legato al suo ruolo e alla sua posizione: spostato, copiato sotto
+un altro id o con i metadati in chiaro modificati, non si decifra.
+
+| Blocco | AAD |
+|---|---|
+| Portachiavi | `"termadv/keyring/v2" \|\| pubblica X25519 \|\| pubblica Ed25519` |
+| Chiave di collezione (HPKE) | AAD = id della collezione; `info` = `"termadv/collection-key/v2"` |
+| Metadati della collezione | `"termadv/collection/v2\0" \|\| id` |
+| Voce | `"termadv/entry/v2\0" \|\| id \|\| "\0" \|\| collezione \|\| "\0" \|\| rev \|\| "\0" \|\| modified` (numeri in decimale) |
+| File | `"termadv/blob/v2\0" \|\| id della voce \|\| "\0" \|\| collezione` |
+
+Gli id sono UUID o `settings` e si accettano solo con lettere, cifre, `-` e `_`,
+quindi `\0` non è ambiguo.
+
+## Collezioni e albero
+
+La collezione di un nodo è quella del nodo radice più vicino risalendo
+l'albero; se non ce n'è, la personale. Una voce sta nella collezione del suo
+nodo (la personale se non ne ha). Il calcolo si rifà a ogni salvataggio, quindi
+spostare un nodo o una voce sotto un'altra collezione la ricifra con la chiave
+nuova.
+
+`create_collection(nodo)` crea la chiave, scrive `collections/<id>.json` e poi
+ricifra il sottoalbero. Per un file l'ordine è: blob nella nuova collezione,
+voce, eliminazione del blob vecchio; un'interruzione lascia al più un blob
+orfano, mai una voce senza il suo.
+
+## Migrazione dal v1
+
+Il v1 aveva `vault.json` (`version: 1`, parametri Argon2id, chiave dati DEK
+sigillata con la KEK, AAD `termadv/dek/v1`), `data.enc` con tutti i dati
+(AAD `termadv/data/v1`) e `blobs/<id>.enc` (AAD = id).
+
+Al primo sblocco di un vault v1, con la password giusta:
+
+1. Si legge il v1. Con la password sbagliata ci si ferma qui, senza toccare file.
+2. Si toglie ciò che un tentativo precedente interrotto può aver lasciato
+   (`v2-staging/`, `entries/`, `collections/`, sottocartelle di `blobs/`):
+   finché l'header è v1 non sono mai dati in uso.
+3. Si costruisce un vault v2 completo in `v2-staging/` (portachiavi nuovo,
+   collezione personale, una voce per file, blob ricifrati, header).
+4. Si riapre `v2-staging/` con la password e si confronta con i dati v1, file
+   compresi. Se qualcosa non coincide la migrazione si ferma e il v1 resta in uso.
+5. Si spostano `entries/`, `collections/` e `blobs/<collezione>/` nella cartella
+   del vault: nomi diversi da quelli v1, nulla viene sovrascritto. Si copia
+   l'header v1 in `v1-backup/vault.json`.
+6. Punto di non ritorno: rinomina atomica dell'header v2 su `vault.json`.
+7. Si apre il v2 e si spostano `data.enc` e i blob v1 in `v1-backup/`.
+
+Prima del passo 6 l'header è v1 e i dati v1 sono intatti: il prossimo sblocco
+rifà la migrazione da capo. Dopo il passo 6 il vault è v2 e verificato; ogni
+sblocco v2 completa il passo 7 se era rimasto a metà. I test interrompono la
+migrazione dopo ciascun passo e controllano che il vault si apra con tutti i
+dati.
+
+`v1-backup/` contiene il vault v1 completo, ancora apribile con la password di
+allora: resta finché l'utente non lo cancella.
+
+## Limiti noti
+
+- Le eliminazioni tolgono il file della voce: per il sync serviranno lapidi
+  (tombstone) con revisione.
+- `rev` è un contatore locale: per unire modifiche da più dispositivi servirà
+  un orologio per dispositivo o vettoriale.
+- La protezione dal rollback di una singola voce a una sua versione precedente
+  valida (stessa chiave) non c'è: la busta è autenticata ma non c'è un indice
+  firmato delle revisioni.
+- Le concessioni sono firmate, ma l'elenco dei membri di una collezione e la
+  rotazione della chiave quando un membro esce non sono ancora definiti.
+- I metadati non sono imbottiti: la dimensione di ogni voce e file è visibile.

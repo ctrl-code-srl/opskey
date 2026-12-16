@@ -21,8 +21,9 @@ pnpm build      # installer NSIS
 
 ## Sicurezza
 
-- Vault in `%APPDATA%/it.naccio.termadv/vault/`. `vault.json` contiene i parametri Argon2id e la chiave dati cifrata con la password principale; i dati e ogni file stanno in blocchi XChaCha20-Poly1305 separati.
-- Cambiare password ricifra solo la chiave dati.
+- Vault in `%APPDATA%/it.naccio.termadv/vault/`, formato v2 descritto in [`crates/vault/FORMAT.md`](crates/vault/FORMAT.md). `vault.json` contiene i parametri Argon2id e le chiavi private dell'utente (X25519, Ed25519) cifrate con la password principale; ogni nodo, voce e file sta in un blocco XChaCha20-Poly1305 separato, cifrato con la chiave della sua collezione.
+- Cambiare password risigilla solo le chiavi private in `vault.json`.
+- Un vault del formato precedente (v1) si migra al primo sblocco; i file v1 restano in `v1-backup/`, apribili con la password di allora, finché non li cancelli.
 - All'avvio l'app è bloccata. Si blocca anche con Ctrl+L e dopo N minuti di inattività (Impostazioni).
 - I segreti restano nel backend: elenco e ricerca non li contengono. Le credenziali arrivano al frontend solo quando apri la voce.
 - Gli appunti si svuotano dopo N secondi se contengono ancora il segreto copiato.
