@@ -182,12 +182,37 @@ pub struct Server {
     /// Ultima analisi di sicurezza; la scrive solo [`crate::Vault::set_server_security`].
     /// Una nuova scansione non la cancella: è "vecchia" se `analyzed_at < scan.scanned_at`.
     pub security: Option<SecurityReport>,
+    /// Voce `server` attraverso cui collegarsi (jump host); può a sua volta averne uno.
+    pub jump_host_id: Option<String>,
+    /// Inoltri di porta locali (`ssh -L`) definiti per questo server.
+    pub tunnels: Vec<TunnelDef>,
 }
 
 impl Default for Server {
     fn default() -> Self {
-        Self { host: String::new(), port: 22, username: String::new(), password: String::new(), key_item_id: None, host_key: String::new(), os: None, scan: None, security: None }
+        Self {
+            host: String::new(),
+            port: 22,
+            username: String::new(),
+            password: String::new(),
+            key_item_id: None,
+            host_key: String::new(),
+            os: None,
+            scan: None,
+            security: None,
+            jump_host_id: None,
+            tunnels: Vec::new(),
+        }
     }
+}
+
+/// Tunnel locale: `127.0.0.1:local_port` → `remote_host:remote_port` visto dal server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TunnelDef {
+    pub local_port: u16,
+    pub remote_host: String,
+    pub remote_port: u16,
 }
 
 /// Alert di sicurezza: regole locali (`source = "rule"`) e AI (`"ai"`, CVE da verificare).
