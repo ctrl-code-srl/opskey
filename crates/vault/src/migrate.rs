@@ -142,6 +142,39 @@ pub(crate) fn archive_v1_leftovers(dir: &Path) -> Result<()> {
     remove_dir_if_exists(&dir.join(STAGING))
 }
 
+/// Cancella `v1-backup/`: ogni file sovrascritto con zeri, portato su disco e
+/// rimosso, poi le cartelle. Su SSD e file system copy-on-write la
+/// sovrascrittura non garantisce che i blocchi vecchi spariscano.
+pub(crate) fn delete_v1_backup(dir: &Path) -> Result<()> {
+    wipe_dir(&dir.join(BACKUP))
+}
+
+fn wipe_dir(path: &Path) -> Result<()> {
+    let entries = match fs::read_dir(path) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for e in entries {
+        let e = e?;
+        let (p, kind) = (e.path(), e.file_type()?);
+        if kind.is_dir() {
+            wipe_dir(&p)?;
+            continue;
+        }
+        if kind.is_file() {
+            // solo file veri: un collegamento si rimuove senza toccare la destinazione
+            use std::io::Read;
+            let mut f = fs::OpenOptions::new().write(true).open(&p)?;
+            std::io::copy(&mut std::io::repeat(0).take(e.metadata()?.len()), &mut f)?;
+            f.sync_all()?;
+        }
+        fs::remove_file(&p)?;
+    }
+    fs::remove_dir(path)?;
+    Ok(())
+}
+
 #[cfg(test)]
 thread_local! {
     /// Passo a cui `from_v1` si interrompe nei test (0 = mai).

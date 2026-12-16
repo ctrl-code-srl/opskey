@@ -210,7 +210,12 @@ migrazione dopo ciascun passo e controllano che il vault si apra con tutti i
 dati.
 
 `v1-backup/` contiene il vault v1 completo, ancora apribile con la password di
-allora: resta finché l'utente non lo cancella.
+allora, quindi con le credenziali di allora. Si cancella con `delete_v1_backup()`
+e automaticamente a ogni cambio password (prima di scrivere il nuovo header:
+chi cambia password può farlo perché la vecchia è trapelata). La cancellazione
+sovrascrive ogni file con zeri, lo porta su disco e lo rimuove, poi rimuove le
+cartelle; su SSD e file system copy-on-write la sovrascrittura non garantisce
+che i blocchi vecchi spariscano dal supporto.
 
 ## Limiti noti
 

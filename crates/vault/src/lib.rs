@@ -362,12 +362,22 @@ impl Vault {
 
     /// Verifica la password attuale e risigilla il portachiavi con la nuova:
     /// collezioni e voci non dipendono dalla password e restano come sono.
+    /// Cancella anche `v1-backup/`: si apre con la vecchia password, che chi la
+    /// cambia può considerare trapelata.
     pub fn change_password(&self, old: &str, new: &str) -> Result<()> {
         open_keyring(&self.dir, old)?;
         if new.chars().count() < MIN_PASSWORD_LEN {
             return Err(Error::WeakPassword);
         }
+        // prima del nuovo header: se fallisce la password non cambia e si può riprovare
+        self.delete_v1_backup()?;
         write_header(&self.dir, new, &self.keyring)
+    }
+
+    /// Cancella la copia del vault v1 lasciata dalla migrazione (vedi `FORMAT.md`).
+    /// Non fa nulla se non c'è.
+    pub fn delete_v1_backup(&self) -> Result<()> {
+        migrate::delete_v1_backup(&self.dir)
     }
 
     /// Scrive le voci nuove o cambiate (anche di collezione) e toglie quelle

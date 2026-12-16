@@ -792,3 +792,22 @@ fn failed_v1_archiving_does_not_block_unlock() {
     assert!(!dir.path().join("data.enc").exists());
     assert!(dir.path().join("v1-backup/data.enc").exists());
 }
+
+#[test]
+fn v1_backup_is_deleted_by_change_password_or_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    v1_fixture(dir.path());
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    let backup = dir.path().join("v1-backup");
+    assert!(backup.join("data.enc").is_file());
+    v.change_password(PW, "another long one").unwrap();
+    assert!(!backup.exists());
+    v.delete_v1_backup().unwrap(); // già assente: nessun errore
+
+    let dir = tempfile::tempdir().unwrap();
+    v1_fixture(dir.path());
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    v.delete_v1_backup().unwrap();
+    assert!(!dir.path().join("v1-backup").exists());
+    assert_eq!(Vault::unlock(dir.path(), PW).unwrap().data.items.len(), 2);
+}
