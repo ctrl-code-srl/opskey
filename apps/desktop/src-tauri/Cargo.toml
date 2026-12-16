@@ -22,7 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 termadv-vault.workspace = true
 termadv-llm.workspace = true
-tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
+tokio = { version = "1", features = ["sync", "rt", "macros", "time", "net", "io-util"] }
 # backend ring: aws-lc-rs su Windows richiede cmake e NASM
 russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 russh-sftp = "4"

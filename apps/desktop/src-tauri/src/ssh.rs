@@ -39,7 +39,37 @@ pub struct Connected {
     pub host_key: String,
 }
 
-pub async fn connect(server: &Server, key: Option<&SshKey>) -> Result<Connected, String> {
+/// Sessione verso il server finale con i jump host attraversati: questi
+/// restano aperti finché vive la sessione (si chiudono dopo, nell'ordine dei campi).
+pub struct Conn {
+    pub handle: Handle,
+    pub _jumps: Vec<Handle>,
+}
+
+impl std::ops::Deref for Conn {
+    type Target = Handle;
+    fn deref(&self) -> &Handle {
+        &self.handle
+    }
+}
+
+/// Ordine di collegamento dal primo jump host fino a `target` compreso.
+/// `jump_of(id)` restituisce il jump host della voce `id` (o un errore se la voce non va bene).
+pub fn jump_chain(target: &str, jump_of: impl Fn(&str) -> Result<Option<String>, String>) -> Result<Vec<String>, String> {
+    let mut chain = vec![target.to_string()];
+    while let Some(next) = jump_of(chain.last().unwrap())? {
+        if chain.contains(&next) {
+            return Err("i jump host formano un ciclo: un server non può passare, direttamente o tramite altri, da sé stesso".into());
+        }
+        chain.push(next);
+    }
+    chain.reverse();
+    Ok(chain)
+}
+
+/// Collega `server` direttamente o, con `via`, attraverso un canale `direct-tcpip`
+/// aperto sul jump host. L'impronta host si verifica comunque per questo server (TOFU).
+pub async fn connect(server: &Server, key: Option<&SshKey>, via: Option<&Handle>) -> Result<Connected, String> {
     if server.host.trim().is_empty() || server.username.trim().is_empty() {
         return Err("host e utente sono obbligatori".into());
     }
@@ -50,9 +80,21 @@ pub async fn connect(server: &Server, key: Option<&SshKey>) -> Result<Connected,
     let seen = Arc::new(Mutex::new(String::new()));
     let handler = Handler { expected: server.host_key.clone(), seen: seen.clone() };
     let port = if server.port == 0 { 22 } else { server.port };
-    let fut = client::connect(config, (server.host.trim(), port), handler);
+    let host = server.host.trim();
+    let fut = async {
+        match via {
+            None => client::connect(config, (host, port), handler).await.map_err(|e| format!("collegamento fallito: {e}")),
+            Some(jump) => {
+                let ch = jump
+                    .channel_open_direct_tcpip(host, port.into(), "127.0.0.1", 0)
+                    .await
+                    .map_err(|e| format!("il jump host non riesce a raggiungere {host}:{port}: {e}"))?;
+                client::connect_stream(config, ch.into_stream(), handler).await.map_err(|e| format!("collegamento fallito: {e}"))
+            }
+        }
+    };
     let mut handle = match tokio::time::timeout(Duration::from_secs(15), fut).await {
-        Err(_) => return Err(format!("timeout collegandosi a {}:{port}", server.host)),
+        Err(_) => return Err(format!("timeout collegandosi a {host}:{port}")),
         Ok(Err(e)) => {
             let seen = seen.lock().unwrap().clone();
             if !server.host_key.is_empty() && !seen.is_empty() && seen != server.host_key {
@@ -61,7 +103,7 @@ pub async fn connect(server: &Server, key: Option<&SshKey>) -> Result<Connected,
                     server.host_key
                 ));
             }
-            return Err(format!("collegamento fallito: {e}"));
+            return Err(e);
         }
         Ok(Ok(h)) => h,
     };
@@ -216,5 +258,27 @@ mod tests {
         let back = inspect_key(&k.private_key, "pass phrase").unwrap();
         assert_eq!(back.fingerprint, k.fingerprint);
         assert_eq!(back.public_key, k.public_key);
+    }
+
+    fn chain(target: &str, links: &[(&str, &str)]) -> Result<Vec<String>, String> {
+        jump_chain(target, |id| Ok(links.iter().find(|(a, _)| *a == id).map(|(_, b)| b.to_string())))
+    }
+
+    #[test]
+    fn jump_chain_orders_from_first_hop() {
+        assert_eq!(chain("a", &[]).unwrap(), ["a"]);
+        assert_eq!(chain("a", &[("a", "b"), ("b", "c")]).unwrap(), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn jump_chain_rejects_cycles() {
+        assert!(chain("a", &[("a", "a")]).unwrap_err().contains("ciclo"));
+        assert!(chain("a", &[("a", "b"), ("b", "c"), ("c", "b")]).unwrap_err().contains("ciclo"));
+    }
+
+    #[test]
+    fn jump_chain_propagates_lookup_errors() {
+        let r = jump_chain("a", |id| if id == "a" { Ok(Some("x".into())) } else { Err("manca".into()) });
+        assert_eq!(r.unwrap_err(), "manca");
     }
 }

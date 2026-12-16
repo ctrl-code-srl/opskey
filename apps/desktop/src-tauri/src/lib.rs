@@ -7,6 +7,7 @@ mod ai;
 mod scan;
 mod ssh;
 mod term;
+mod tunnel;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,8 +17,8 @@ use russh::ChannelMsg;
 use russh_sftp::client::SftpSession;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Emitter, Manager, State};
-use termadv_vault::{Item, Node, Settings, SshKey, Vault};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use termadv_vault::{Item, Node, Settings, SshKey, TunnelDef, Vault};
 
 use term::{Session, SshInput};
 
@@ -28,11 +29,12 @@ struct AppState {
     vault: Mutex<Option<Vault>>,
     terms: Mutex<HashMap<String, Session>>,
     sftp: Mutex<HashMap<String, Arc<Sftp>>>,
+    tunnels: Mutex<HashMap<String, tunnel::Tunnel>>,
 }
 
 struct Sftp {
     session: SftpSession,
-    _handle: ssh::Handle,
+    _handle: ssh::Conn,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -85,6 +87,7 @@ fn vault_lock(state: State<AppState>) {
         s.close();
     }
     state.sftp.lock().unwrap().clear();
+    state.tunnels.lock().unwrap().clear();
 }
 
 #[tauri::command]
@@ -119,6 +122,14 @@ fn item_get(state: State<AppState>, id: String) -> Res<Item> {
 
 #[tauri::command]
 fn item_save(state: State<AppState>, item: Item) -> Res<Item> {
+    if let Some(s) = &item.server {
+        tunnel::validate(&s.tunnels)?;
+        let g = state.vault.lock().unwrap();
+        let v = g.as_ref().ok_or("vault bloccato")?;
+        // la voce in salvataggio conta con i valori nuovi
+        let own = s.jump_host_id.clone().filter(|j| !j.is_empty());
+        ssh::jump_chain(&item.id, |id| if id == item.id { Ok(own.clone()) } else { jump_of(&v.data.items, id) })?;
+    }
     with_vault(&state, |v| v.save_item(item))
 }
 
@@ -260,8 +271,8 @@ fn term_open_local(app: AppHandle, state: State<AppState>, profile: String, cols
     Ok(id)
 }
 
-/// Server e chiave collegata, con i segreti, letti dal vault.
-fn server_creds(state: &AppState, item_id: &str) -> Res<(termadv_vault::Server, Option<SshKey>)> {
+/// Titolo, server e chiave collegata, con i segreti, letti dal vault.
+fn server_creds(state: &AppState, item_id: &str) -> Res<(String, termadv_vault::Server, Option<SshKey>)> {
     with_vault(state, |v| {
         let it = v.item(item_id)?;
         let server = it.server.clone().ok_or(termadv_vault::Error::Invalid("la voce non è un server".into()))?;
@@ -269,23 +280,43 @@ fn server_creds(state: &AppState, item_id: &str) -> Res<(termadv_vault::Server, 
             Some(k) => v.item(k)?.key.clone(),
             None => None,
         };
-        Ok((server, key))
+        Ok((it.title.clone(), server, key))
     })
 }
 
-async fn connect_item(state: &AppState, item_id: &str) -> Res<ssh::Handle> {
-    let (server, key) = server_creds(state, item_id)?;
-    let c = ssh::connect(&server, key.as_ref()).await?;
-    if server.host_key.is_empty() && !c.host_key.is_empty() {
-        // primo collegamento: si registra l'impronta (TOFU)
-        with_vault(state, |v| {
-            if let Some(s) = v.data.items.iter_mut().find(|i| i.id == item_id).and_then(|i| i.server.as_mut()) {
-                s.host_key = c.host_key.clone();
-            }
-            v.save()
-        })?;
+/// Jump host della voce `id`, per [`ssh::jump_chain`].
+fn jump_of(items: &[Item], id: &str) -> Res<Option<String>> {
+    let it = items.iter().find(|i| i.id == id).ok_or("il jump host indicato non esiste più nel vault")?;
+    let s = it.server.as_ref().ok_or_else(|| format!("«{}» non è un server e non può fare da jump host", it.title))?;
+    Ok(s.jump_host_id.clone().filter(|j| !j.is_empty()))
+}
+
+/// Collega il server passando per i suoi jump host; ogni salto verifica la propria impronta (TOFU).
+async fn connect_item(state: &AppState, item_id: &str) -> Res<ssh::Conn> {
+    let chain = {
+        let g = state.vault.lock().unwrap();
+        let v = g.as_ref().ok_or("vault bloccato")?;
+        ssh::jump_chain(item_id, |id| jump_of(&v.data.items, id))?
+    };
+    let mut hops: Vec<ssh::Handle> = Vec::new();
+    for id in &chain {
+        let (title, server, key) = server_creds(state, id)?;
+        let c = ssh::connect(&server, key.as_ref(), hops.last())
+            .await
+            .map_err(|e| if chain.len() > 1 { format!("{title}: {e}") } else { e })?;
+        if server.host_key.is_empty() && !c.host_key.is_empty() {
+            // primo collegamento: si registra l'impronta (TOFU)
+            with_vault(state, |v| {
+                if let Some(s) = v.data.items.iter_mut().find(|i| i.id == *id).and_then(|i| i.server.as_mut()) {
+                    s.host_key = c.host_key.clone();
+                }
+                v.save()
+            })?;
+        }
+        hops.push(c.handle);
     }
-    Ok(c.handle)
+    let handle = hops.pop().ok_or("nessun server da collegare")?;
+    Ok(ssh::Conn { handle, _jumps: hops })
 }
 
 #[tauri::command]
@@ -478,6 +509,46 @@ fn sftp_close(state: State<AppState>, id: String) {
     state.sftp.lock().unwrap().remove(&id);
 }
 
+// ---------- tunnel ----------
+
+#[tauri::command]
+async fn tunnel_start(app: AppHandle, state: State<'_, AppState>, item_id: String, def: TunnelDef) -> Res<tunnel::TunnelInfo> {
+    tunnel::validate(std::slice::from_ref(&def))?;
+    // si occupa la porta prima di collegarsi: se è già in uso si evita la connessione SSH
+    let listener = tunnel::bind(def.local_port).await?;
+    let title = with_vault(&state, |v| v.item(&item_id).map(|i| i.title.clone()))?;
+    let conn = connect_item(&state, &item_id).await?;
+    let info = tunnel::TunnelInfo {
+        id: termadv_vault::new_id(),
+        item_id,
+        title,
+        local_port: def.local_port,
+        remote_host: def.remote_host.trim().to_string(),
+        remote_port: def.remote_port,
+    };
+    let id = info.id.clone();
+    // lock tenuto fino all'inserimento: se il tunnel finisce subito, `on_end` lo trova già in mappa
+    let mut tunnels = state.tunnels.lock().unwrap();
+    let stop = tunnel::run(conn, listener, def, move || {
+        app.state::<AppState>().tunnels.lock().unwrap().remove(&id);
+        let _ = app.emit("tunnels-changed", ());
+    });
+    tunnels.insert(info.id.clone(), tunnel::Tunnel { info: info.clone(), _stop: stop });
+    Ok(info)
+}
+
+#[tauri::command]
+fn tunnel_stop(state: State<AppState>, id: String) {
+    state.tunnels.lock().unwrap().remove(&id);
+}
+
+#[tauri::command]
+fn tunnel_list(state: State<AppState>) -> Vec<tunnel::TunnelInfo> {
+    let mut list: Vec<_> = state.tunnels.lock().unwrap().values().map(|t| t.info.clone()).collect();
+    list.sort_by_key(|t| t.local_port);
+    list
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -528,6 +599,9 @@ pub fn run() {
             sftp_remove,
             sftp_rename,
             sftp_close,
+            tunnel_start,
+            tunnel_stop,
+            tunnel_list,
             ai::ai_suggest,
             ai::ai_chat,
             ai::ai_command_dangerous,
@@ -537,6 +611,12 @@ pub fn run() {
             ai::ollama_models,
             ai::ollama_pull,
         ])
-        .run(tauri::generate_context!())
-        .expect("errore all'avvio di termAdv");
+        .build(tauri::generate_context!())
+        .expect("errore all'avvio di termAdv")
+        .run(|app, ev| {
+            if let RunEvent::Exit = ev {
+                // chiude ascolti e sessioni dei tunnel prima di uscire
+                app.state::<AppState>().tunnels.lock().unwrap().clear();
+            }
+        });
 }
