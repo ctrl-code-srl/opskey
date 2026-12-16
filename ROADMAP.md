@@ -28,8 +28,8 @@ Con prezzi così bassi la commissione del rivenditore (Paddle, Lemon Squeezy) pe
 
 ## Fase 0: pronto al rilascio
 
-- [ ] **Vault v2**: ogni voce cifrata da sola; collezioni con una chiave propria (l'unità di condivisione, per esempio un cliente); portachiavi dell'utente con coppia di chiavi X25519/Ed25519. Versione del formato nell'header e migrazione testata dal formato v1. Va fatto prima del rilascio: dopo bisognerebbe migrare i vault degli altri.
-- [ ] **Tunnel SSH e jump host**: servono anche a Kubernetes e al gestore database.
+- [x] **Vault v2**: ogni voce cifrata da sola; collezioni con una chiave propria (l'unità di condivisione, per esempio un cliente); portachiavi dell'utente con coppia di chiavi X25519/Ed25519. Versione del formato nell'header e migrazione testata dal formato v1. Va fatto prima del rilascio: dopo bisognerebbe migrare i vault degli altri.
+- [x] **Tunnel SSH e jump host**: servono anche a Kubernetes e al gestore database.
 - [ ] **Kubeconfig nel vault**: contesti salvati sotto il cliente; "apri terminale" con `KUBECONFIG` su un file temporaneo `0600` cancellato alla chiusura.
 - [ ] **CI su Windows, macOS e Linux**: build, test, `cargo-audit`, `cargo-deny`, CodeQL. Firma del codice e aggiornamento automatico firmato (i certificati li procura l'utente).
 - [ ] **Hardening**: nessun segreto nel contesto mandato agli LLM (`crates/llm/src/security.rs`), CSP e permessi Tauri, segreti nella webview, fuzzing del parser del vault.
