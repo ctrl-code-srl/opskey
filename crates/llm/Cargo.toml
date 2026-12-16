@@ -12,6 +12,7 @@ license.workspace = true
 # TLS: rustls con provider `ring` e certificati del sistema operativo.
 [dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 serde.workspace = true

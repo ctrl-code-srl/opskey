@@ -1,0 +1,58 @@
+//! Maschera i segreti più comuni nell'output del terminale prima che entri nel
+//! contesto mandato al provider. Filtro al meglio: non garantisce di trovarli tutti.
+
+use regex::{Captures, Regex};
+use std::sync::LazyLock;
+
+const MASK: &str = "[segreto omesso]";
+
+static PEM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)").unwrap());
+static BEARER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(bearer|basic)([ \t]+)[A-Za-z0-9._~+/=-]{8,}").unwrap());
+static PASSWORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(password|passwd|passphrase)([ \t]*:[ \t]*)\S+").unwrap());
+static ASSIGN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\b([A-Za-z][A-Za-z0-9_.-]*)=("[^"\n]*"|'[^'\n]*'|\S+)"#).unwrap());
+static TOKENS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bsk-[A-Za-z0-9_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}").unwrap());
+static MYSQL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)(\bmysql\w*\b[^\n]*?\s-p)\S+").unwrap());
+
+/// Il nome di una variabile indica un segreto (PASSWORD, SECRET, TOKEN, KEY, API…).
+fn secret_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    const SUFFIXES: [&str; 8] = ["password", "passwd", "secret", "token", "apikey", "secretkey", "accesskey", "privatekey"];
+    const WORDS: [&str; 5] = ["key", "api", "pwd", "credentials", "auth"];
+    SUFFIXES.iter().any(|s| lower.ends_with(s)) || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| WORDS.contains(&t))
+}
+
+pub fn redact_secrets(text: &str) -> String {
+    let s = PEM.replace_all(text, MASK);
+    let s = BEARER.replace_all(&s, |c: &Captures| format!("{}{}{MASK}", &c[1], &c[2]));
+    let s = PASSWORD.replace_all(&s, |c: &Captures| format!("{}{}{MASK}", &c[1], &c[2]));
+    let s = ASSIGN.replace_all(&s, |c: &Captures| if secret_name(&c[1]) { format!("{}={MASK}", &c[1]) } else { c[0].to_owned() });
+    let s = TOKENS.replace_all(&s, MASK);
+    MYSQL.replace_all(&s, |c: &Captures| format!("{}{MASK}", &c[1])).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_secrets as r;
+
+    #[test]
+    fn masks_secrets() {
+        assert_eq!(r("DB_PASSWORD=hunter2 ok"), "DB_PASSWORD=[segreto omesso] ok");
+        assert_eq!(r("export GITHUB_TOKEN=\"a b c\""), "export GITHUB_TOKEN=[segreto omesso]");
+        assert_eq!(r("apiKey=xyz"), "apiKey=[segreto omesso]");
+        assert_eq!(r("Password: hunter2"), "Password: [segreto omesso]");
+        assert_eq!(r("Authorization: Bearer abcdef123456.xyz"), "Authorization: Bearer [segreto omesso]");
+        assert_eq!(r("-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\nBBBB\n-----END OPENSSH PRIVATE KEY-----\nfine"), "[segreto omesso]\nfine");
+        assert_eq!(r("-----BEGIN RSA PRIVATE KEY-----\nAAAA"), "[segreto omesso]");
+        assert_eq!(r("k sk-abcdefghijklmnop1234 e AKIAABCDEFGHIJKLMNOP e ghp_abcdefghijklmnopqrstuv"), "k [segreto omesso] e [segreto omesso] e [segreto omesso]");
+        assert_eq!(r("$ mysql -u root -phunter2 db"), "$ mysql -u root -p[segreto omesso] db");
+    }
+
+    #[test]
+    fn keeps_normal_text() {
+        for t in ["ls -la\ntotal 4", "PATH=/usr/bin", "Password: \nnext", "mysql -u root -p mydb", "monkey=1 keyboard=us", "the bearer of news", "task sk-short", "mysql --port 3306", "-----BEGIN CERTIFICATE-----"] {
+            assert_eq!(r(t), t);
+        }
+    }
+}

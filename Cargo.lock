@@ -4947,6 +4947,7 @@ dependencies = [
 name = "termadv-llm"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",

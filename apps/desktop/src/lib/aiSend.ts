@@ -18,7 +18,7 @@ export async function confirmAiSend(provider: string, includeHosts: boolean, opt
 /** Conferma prima di inviare a un provider cloud dati oltre a messaggio, shell, OS e cartella (es. output del terminale). */
 export async function confirmContextSend(provider: string, sent: string[]): Promise<boolean> {
   if (!CLOUD_PROVIDERS.has(provider) || !sent.length) return true;
-  return ask(`Oltre al messaggio e alla conversazione, verranno inviati al provider cloud (${provider}):\n• ${sent.join("\n• ")}`, {
+  return ask(`Oltre al messaggio e alla conversazione, verranno inviati al provider cloud (${provider}):\n• ${sent.join("\n• ")}\n\nL'output del terminale può contenere segreti (password, token, chiavi): viene filtrato al meglio, ma il filtro può non riconoscerli tutti.`, {
     title: "Inviare il contesto aggiuntivo?",
     kind: "warning",
     okLabel: "Invia",

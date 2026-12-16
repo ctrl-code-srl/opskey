@@ -16,6 +16,7 @@ mod cli;
 mod error;
 mod http;
 pub mod ollama;
+mod redact;
 pub mod security;
 
 use std::fmt;
