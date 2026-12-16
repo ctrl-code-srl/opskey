@@ -41,6 +41,8 @@ pub enum ItemKind {
     /// Documento markdown.
     Document,
     File,
+    /// Kubeconfig YAML, aperto in un terminale locale con `KUBECONFIG`.
+    Kubeconfig,
 }
 
 /// Scansione in sola lettura di un server: inventario e mappa AI facoltativa.
@@ -206,6 +208,20 @@ impl Default for Server {
     }
 }
 
+/// Kubeconfig di una voce `kubeconfig`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Kubeconfig {
+    /// YAML completo: segreto (token e certificati client).
+    pub config: String,
+    /// Contesto da usare quando non se ne sceglie uno; `None` = `current-context` del file.
+    pub default_context: Option<String>,
+    /// Nomi dei contesti, ricavati dal backend a ogni salvataggio: non segreti.
+    pub contexts: Vec<String>,
+    /// Voce `server` da usare come jump o tunnel verso l'API: preparato, non ancora usato.
+    pub jump_server_id: Option<String>,
+}
+
 /// Tunnel locale: `127.0.0.1:local_port` → `remote_host:remote_port` visto dal server.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -302,6 +318,8 @@ pub struct Item {
     pub key: Option<SshKey>,
     #[serde(default)]
     pub server: Option<Server>,
+    #[serde(default)]
+    pub kube: Option<Kubeconfig>,
     /// Testo markdown (documenti) o note libere.
     #[serde(default)]
     pub content: String,
@@ -331,6 +349,9 @@ impl Item {
         }
         if let Some(s) = it.server.as_mut() {
             s.password.clear();
+        }
+        if let Some(k) = it.kube.as_mut() {
+            k.config.clear();
         }
         it
     }

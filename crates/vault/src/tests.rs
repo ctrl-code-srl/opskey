@@ -19,6 +19,7 @@ fn item(kind: ItemKind, title: &str) -> Item {
         file: None,
         updated_at: 0,
         secret_changed_at: 0,
+        kube: None,
     }
 }
 
@@ -865,4 +866,16 @@ fn saving_with_empty_content_from_snapshot_keeps_stored_text() {
     assert_eq!(saved.content, "testo prezioso");
     assert_eq!(v.item(&d.id).unwrap().content, "testo prezioso");
     assert_eq!(v.item(&d.id).unwrap().title, "runbook 2");
+}
+
+#[test]
+fn kubeconfig_is_redacted_and_old_items_still_load() {
+    let mut it = item(ItemKind::Kubeconfig, "k8s");
+    it.kube = Some(Kubeconfig { config: "token: x".into(), contexts: vec!["prod".into()], ..Default::default() });
+    let r = it.redacted();
+    let k = r.kube.unwrap();
+    assert_eq!((k.config.as_str(), k.contexts.as_slice()), ("", ["prod".to_string()].as_slice()));
+    // voce salvata prima dell'introduzione del kubeconfig: niente campo `kube`
+    let old: Item = serde_json::from_str(r#"{"id":"a","node_id":null,"kind":"credential","title":"t"}"#).unwrap();
+    assert!(old.kube.is_none());
 }

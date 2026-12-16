@@ -801,6 +801,7 @@ impl Vault {
             file: Some(FileMeta { name, size: bytes.len() as u64 }),
             updated_at: now(),
             secret_changed_at: 0,
+            kube: None,
         };
         if let Some(n) = &item.node_id {
             self.node(n)?;
