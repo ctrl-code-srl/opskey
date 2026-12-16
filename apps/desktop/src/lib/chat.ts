@@ -32,11 +32,14 @@ export function splitBlocks(md: string): Part[] {
   return parts;
 }
 
-/** Blocco eseguibile: linguaggio di shell e un solo comando su una riga (un a capo nel terminale eseguirebbe). */
+/** Caratteri di controllo (tranne il tab): \r, \n, ESC, Ctrl+C, Ctrl+U e i C1 agirebbero da tasti nel terminale. */
+const CONTROL_CHARS = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/;
+
+/** Blocco eseguibile: linguaggio di shell e un solo comando su una riga, senza caratteri di controllo (il blocco viene scartato). */
 export function runnableCommand(part: Part): string | null {
   if (part.kind !== "code" || !SHELL_LANGS.has(part.lang)) return null;
   const cmd = part.code.trim().replace(/^(\$|PS [^>]*>|>)\s+/, "");
-  return cmd && !cmd.includes("\n") ? cmd : null;
+  return cmd && !CONTROL_CHARS.test(cmd) ? cmd : null;
 }
 
 /** Ultime `maxLines` righe non vuote in fondo, al massimo `maxChars` caratteri. */

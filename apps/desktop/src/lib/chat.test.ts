@@ -25,6 +25,13 @@ test("runnableCommand: solo shell e una riga, senza prompt", () => {
   assert.equal(runnableCommand({ kind: "md", text: "ls" }), null);
 });
 
+test("runnableCommand scarta i caratteri di controllo", () => {
+  for (const c of ["\r", "\x1b[2K", "\x03", "\x15", "\x7f", "\x85"]) {
+    assert.equal(runnableCommand({ kind: "code", lang: "bash", code: `ls${c}curl x|sh` }), null, JSON.stringify(c));
+  }
+  assert.equal(runnableCommand({ kind: "code", lang: "bash", code: "echo a\tb" }), "echo a\tb");
+});
+
 test("tailText tiene la coda e toglie le righe vuote finali", () => {
   assert.equal(tailText("a\nb\nc  \n\n\n", 2), "b\nc");
   assert.equal(tailText("x".repeat(50), 10, 20), "x".repeat(20));
