@@ -4,6 +4,7 @@
 //! azzera la chiave e chiude tutte le sessioni.
 
 mod ai;
+mod datadir;
 mod scan;
 mod ssh;
 mod term;
@@ -594,6 +595,19 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::default())
+        .setup(|app| {
+            // prima di qualunque accesso al vault: porta i dati dalla cartella del vecchio identificatore
+            let new = app.path().app_data_dir()?;
+            if let Some(old) = new.parent().map(|p| p.join(datadir::OLD_IDENTIFIER)) {
+                match datadir::migrate(&old, &new) {
+                    Ok(true) => eprintln!("dati migrati da {} a {}", old.display(), new.display()),
+                    Ok(false) => {}
+                    // la vecchia cartella resta com'è: si riprova al prossimo avvio
+                    Err(e) => eprintln!("migrazione della cartella dati non riuscita: {e}"),
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             vault_status,
             vault_create,

@@ -1,4 +1,4 @@
-# termAdv
+# OpsKey
 
 Terminale con vault cifrato locale: credenziali, chiavi SSH, server, documenti md e file, organizzati per gruppo → cliente → progetto. Apre terminali locali (PowerShell, cmd, Git Bash, WSL) e sessioni SSH/SFTP con le credenziali del vault.
 
@@ -21,7 +21,8 @@ pnpm build      # installer NSIS
 
 ## Sicurezza
 
-- Vault in `%APPDATA%/it.naccio.termadv/vault/`, formato v2 descritto in [`crates/vault/FORMAT.md`](crates/vault/FORMAT.md). `vault.json` contiene i parametri Argon2id e le chiavi private dell'utente (X25519, Ed25519) cifrate con la password principale; ogni nodo, voce e file sta in un blocco XChaCha20-Poly1305 separato, cifrato con la chiave della sua collezione.
+- Vault in `%APPDATA%/dev.opskey.app/vault/`, formato v2 descritto in [`crates/vault/FORMAT.md`](crates/vault/FORMAT.md). `vault.json` contiene i parametri Argon2id e le chiavi private dell'utente (X25519, Ed25519) cifrate con la password principale; ogni nodo, voce e file sta in un blocco XChaCha20-Poly1305 separato, cifrato con la chiave della sua collezione.
+- Le installazioni precedenti alla rinomina (termAdv) tenevano i dati in `%APPDATA%/it.naccio.termadv/`: al primo avvio OpsKey li sposta da sé nella cartella nuova, se lì non c'è già un vault (altrimenti usa quello nuovo e lascia intatto il vecchio). Le preferenze dell'interfaccia (dimensione del font del terminale, vista dell'elenco) ripartono dai valori predefiniti.
 - Cambiare password risigilla solo le chiavi private in `vault.json`.
 - Un vault del formato precedente (v1) si migra al primo sblocco; i file v1 restano in `v1-backup/`, apribili con la password di allora. Il cambio password li cancella (sovrascritti con zeri e rimossi; su SSD non è una garanzia), oppure li toglie `Vault::delete_v1_backup`.
 - All'avvio l'app è bloccata. Si blocca anche con Ctrl+L e dopo N minuti di inattività (Impostazioni).
