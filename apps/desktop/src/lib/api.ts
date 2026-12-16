@@ -216,6 +216,8 @@ export const api = {
   itemSave: (item: Item) => invoke<Item>("item_save", { item }),
   itemDelete: (id: string) => invoke<void>("item_delete", { id }),
   itemDuplicate: (id: string) => invoke<Item>("item_duplicate", { id }),
+  // true: con `app.run` distingue il successo dall'errore (che dà undefined)
+  itemForgetHostKey: (id: string) => invoke<void>("item_forget_host_key", { id }).then(() => true),
   nodeSave: (node: VNode) => invoke<VNode>("node_save", { node }),
   nodeDelete: (id: string) => invoke<void>("node_delete", { id }),
   folderCreate: (nodeId: string, name: string) => invoke<void>("folder_create", { nodeId, name }),

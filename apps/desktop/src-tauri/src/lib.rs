@@ -143,6 +143,12 @@ fn item_delete(state: State<AppState>, id: String) -> Res<()> {
     with_vault(&state, |v| v.delete_item(&id))
 }
 
+/// L'impronta host la scrive solo il TOFU: `item_save` la conserva, si toglie solo da qui.
+#[tauri::command]
+fn item_forget_host_key(state: State<AppState>, id: String) -> Res<()> {
+    with_vault(&state, |v| v.forget_host_key(&id))
+}
+
 #[tauri::command]
 fn node_save(state: State<AppState>, node: Node) -> Res<Node> {
     with_vault(&state, |v| v.save_node(node))
@@ -598,6 +604,7 @@ pub fn run() {
             item_get,
             item_save,
             item_delete,
+            item_forget_host_key,
             item_duplicate,
             node_save,
             node_delete,

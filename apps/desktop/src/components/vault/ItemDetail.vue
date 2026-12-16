@@ -85,6 +85,17 @@ async function save() {
   }
 }
 
+// `item_save` conserva l'impronta: si dimentica con un comando a parte, anche a modulo modificato
+async function forgetHostKey() {
+  const it = item.value;
+  if (!it?.id || !it.server || !(await app.run(api.itemForgetHostKey(it.id)))) return;
+  it.server.host_key = "";
+  // anche nella copia di riferimento: le altre modifiche in corso restano non salvate, questa no
+  const ref0 = JSON.parse(original.value) as Item;
+  if (ref0.server) ref0.server.host_key = "";
+  original.value = JSON.stringify(ref0);
+}
+
 // --- riordino campi: trascinamento dalla maniglia o Alt+frecce
 const dragFrom = ref<number | null>(null);
 const dragOver = ref<number | null>(null);
@@ -369,7 +380,7 @@ function blockLinks(e: MouseEvent) {
         </fieldset>
         <div v-if="item.server.host_key" class="text-[12px] text-muted-foreground">
           Impronta host registrata: <code class="selectable font-mono">{{ item.server.host_key }}</code>
-          <button type="button" class="ml-2 text-blue hover:underline" @click="item.server.host_key = ''">dimentica</button>
+          <button type="button" class="ml-2 text-blue hover:underline" @click="forgetHostKey">dimentica</button>
         </div>
         <div v-if="stored?.server" class="text-[12px] text-muted-foreground">
           <template v-if="stored.server.os">
