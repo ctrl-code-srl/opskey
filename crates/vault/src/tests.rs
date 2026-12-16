@@ -733,3 +733,17 @@ fn interrupted_migration_loses_nothing() {
         assert_eq!(fs::read_dir(dir.path().join("blobs")).unwrap().count(), 1, "passo {step}");
     }
 }
+
+#[test]
+fn create_after_interrupted_v2_create() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let _v = Vault::create(dir.path(), PW).unwrap();
+    }
+    fs::remove_file(dir.path().join("vault.json")).unwrap(); // header mai arrivato
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    v.save_item(item(ItemKind::Document, "doc")).unwrap();
+    drop(v);
+    let r = Vault::unlock(dir.path(), PW);
+    assert!(r.is_ok(), "unlock dopo create ripetuto: {:?}", r.err());
+}

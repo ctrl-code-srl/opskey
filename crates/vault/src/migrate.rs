@@ -135,13 +135,6 @@ pub(crate) fn archive_v1_leftovers(dir: &Path) -> Result<()> {
     remove_dir_if_exists(&dir.join(STAGING))
 }
 
-fn remove_dir_if_exists(path: &Path) -> Result<()> {
-    match fs::remove_dir_all(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
-}
-
 #[cfg(test)]
 thread_local! {
     /// Passo a cui `from_v1` si interrompe nei test (0 = mai).

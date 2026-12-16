@@ -76,8 +76,10 @@ non dipendono dalla password e quindi non vanno ridistribuite agli altri membri.
 Ogni file si scrive su un temporaneo `*.tmp`, portato su disco con `fsync`, e
 poi rinominato sul definitivo (su Unix si sincronizza anche la cartella): dopo
 un'interruzione resta la versione vecchia o la nuova, mai una a metà. I `*.tmp`
-rimasti si ignorano. In una cartella nuova l'header si scrive per ultimo: è la
-sua presenza che fa esistere il vault.
+rimasti si ignorano. Alla creazione l'header si scrive per ultimo: è la sua
+presenza che fa esistere il vault. Se manca, `entries/`, `collections/` e
+`blobs/` rimasti da una creazione interrotta sono indecifrabili (il portachiavi
+non è mai arrivato su disco) e la creazione successiva li cancella.
 
 ### `vault.json`
 

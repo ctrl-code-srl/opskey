@@ -239,6 +239,13 @@ fn read_records(dir: &Path, ext: &str) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(out)
 }
 
+fn remove_dir_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 fn remove_if_exists(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
@@ -263,6 +270,11 @@ impl Vault {
         }
         if password.chars().count() < MIN_PASSWORD_LEN {
             return Err(Error::WeakPassword);
+        }
+        // senza header ciò che resta di un create interrotto è indecifrabile
+        // (il portachiavi stava nell'header mai scritto): si riparte da zero
+        for sub in ["entries", "collections", "blobs"] {
+            remove_dir_if_exists(&dir.join(sub))?;
         }
         let v = Vault::init(dir, VaultData::default())?;
         // header per ultimo: è lui che fa "esistere" il vault (vedi `exists`)
