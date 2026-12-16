@@ -80,10 +80,26 @@ struct Header {
     wrapped_dek: String,
 }
 
+/// Scrive su un file temporaneo, lo porta su disco (`sync_all`) e poi lo
+/// rinomina: dopo un blackout resta il file vecchio o quello nuovo, mai uno troncato.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
     fs::rename(&tmp, path)?;
+    sync_dir(path.parent().unwrap_or(Path::new(".")))
+}
+
+/// Rende persistente la rinomina. Su Windows una cartella non si apre con
+/// `File::open` e NTFS registra la rinomina nel journal: niente da fare.
+fn sync_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 
