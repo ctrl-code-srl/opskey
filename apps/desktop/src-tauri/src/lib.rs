@@ -128,7 +128,7 @@ fn item_save(state: State<AppState>, item: Item) -> Res<Item> {
         let v = g.as_ref().ok_or("vault bloccato")?;
         // la voce in salvataggio conta con i valori nuovi
         let own = s.jump_host_id.clone().filter(|j| !j.is_empty());
-        ssh::jump_chain(&item.id, |id| if id == item.id { Ok(own.clone()) } else { jump_of(&v.data.items, id) })?;
+        ssh::jump_chain(&item.id, |id| if id == item.id { own.clone().map(|j| jump_target(&v.data.items, &item.title, j)).transpose() } else { jump_of(&v.data.items, id) })?;
     }
     with_vault(&state, |v| v.save_item(item))
 }
@@ -291,11 +291,20 @@ fn server_creds(state: &AppState, item_id: &str) -> Res<(String, termadv_vault::
     })
 }
 
-/// Jump host della voce `id`, per [`ssh::jump_chain`].
+/// Jump host della voce `id`, per [`ssh::jump_chain`]. Gli errori nominano la voce da correggere.
 fn jump_of(items: &[Item], id: &str) -> Res<Option<String>> {
-    let it = items.iter().find(|i| i.id == id).ok_or("il jump host indicato non esiste più nel vault")?;
-    let s = it.server.as_ref().ok_or_else(|| format!("«{}» non è un server e non può fare da jump host", it.title))?;
-    Ok(s.jump_host_id.clone().filter(|j| !j.is_empty()))
+    let it = items.iter().find(|i| i.id == id).ok_or_else(|| format!("la voce {id} non esiste più nel vault"))?;
+    let s = it.server.as_ref().ok_or_else(|| format!("«{}» non è un server", it.title))?;
+    s.jump_host_id.clone().filter(|j| !j.is_empty()).map(|j| jump_target(items, &it.title, j)).transpose()
+}
+
+/// Controlla che il jump host `j` scelto dalla voce `owner` esista e sia un server.
+fn jump_target(items: &[Item], owner: &str, j: String) -> Res<String> {
+    match items.iter().find(|i| i.id == j) {
+        None => Err(format!("«{owner}»: il jump host scelto non esiste più nel vault (eliminato?). Scegline un altro o toglilo dalla voce.")),
+        Some(t) if t.server.is_none() => Err(format!("«{owner}»: la voce «{}» scelta come jump host non è un server", t.title)),
+        Some(_) => Ok(j),
+    }
 }
 
 /// Collega il server passando per i suoi jump host; ogni salto verifica la propria impronta (TOFU).
@@ -643,4 +652,26 @@ pub fn run() {
                 app.state::<AppState>().tunnels.lock().unwrap().clear();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(id: &str, title: &str, jump: Option<&str>) -> Item {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "node_id": null, "kind": "server", "title": title,
+            "server": { "jump_host_id": jump }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn jump_errors_name_the_item_to_fix() {
+        let items = vec![server("a", "Web", Some("x")), server("b", "Db", Some("a"))];
+        let e = ssh::jump_chain("b", |id| jump_of(&items, id)).unwrap_err();
+        assert!(e.starts_with("«Web»") && e.contains("non esiste più"), "{e}");
+        let ok = vec![server("a", "Web", None), server("b", "Db", Some("a"))];
+        assert_eq!(ssh::jump_chain("b", |id| jump_of(&ok, id)).unwrap(), ["a", "b"]);
+    }
 }
