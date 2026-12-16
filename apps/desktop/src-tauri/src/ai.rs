@@ -68,10 +68,11 @@ pub struct ChatContext {
 fn infra_context(v: &termadv_vault::Vault, item_id: &str, include_hosts: bool) -> Result<Value, termadv_vault::Error> {
     let server = v.item(item_id)?.server.as_ref().ok_or(termadv_vault::Error::NotFound)?;
     let scan = server.scan.as_ref().ok_or(termadv_vault::Error::Invalid("esegui prima una scansione".into()))?;
+    // Titoli e note li scrive l'AI e possono contenere host e IP di precedenti elaborazioni con `include_hosts`.
     let alerts: Vec<Value> = server.security.iter().flat_map(|r| r.alerts.iter()).take(60)
-        .map(|a| json!({ "severity": a.severity, "category": a.category, "title": a.title, "component": a.component, "port": a.port, "cve": a.cve, "source": a.source }))
+        .map(|a| json!({ "severity": a.severity, "category": a.category, "title": include_hosts.then_some(&a.title), "component": a.component, "port": a.port, "cve": a.cve, "source": a.source }))
         .collect();
-    Ok(json!({ "inventory": sanitized_inventory(&scan.inventory, include_hosts), "security_alerts": alerts, "map_notes": scan.notes }))
+    Ok(json!({ "inventory": sanitized_inventory(&scan.inventory, include_hosts), "security_alerts": alerts, "map_notes": include_hosts.then_some(&scan.notes) }))
 }
 
 /// Risposta Markdown della chat. La storia vive solo nell'interfaccia (in memoria).
