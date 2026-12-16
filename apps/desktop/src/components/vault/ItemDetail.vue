@@ -71,7 +71,11 @@ const splitTags = (s: string) =>
 async function save() {
   if (!item.value) return;
   busy.value = true;
-  const saved = await app.saveItem({ ...item.value, tags: splitTags(tagText.value) });
+  const srv = item.value.server;
+  // un campo porta vuoto vale "" con v-model.number: 0 fa arrivare il messaggio di validazione del backend invece di un errore serde
+  const port = (n: unknown) => (typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 65535 ? n : 0);
+  const server = srv && { ...srv, tunnels: srv.tunnels.map((t) => ({ ...t, local_port: port(t.local_port), remote_port: port(t.remote_port) })) };
+  const saved = await app.saveItem({ ...item.value, server, tags: splitTags(tagText.value) });
   busy.value = false;
   if (saved) {
     item.value = saved;
