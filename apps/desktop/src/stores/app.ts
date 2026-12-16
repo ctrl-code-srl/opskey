@@ -15,6 +15,7 @@ export interface Tab {
 
 export const useApp = defineStore("app", () => {
   const unlocked = ref(false);
+  const notice = ref(""); // avviso non bloccante (es. allegati non migrati)
   const snap = ref<Snapshot>({ nodes: [], items: [], settings: { auto_lock_minutes: 10, clipboard_clear_seconds: 30, secret_max_age_days: 180 } });
   const scope = ref<string | null>(null); // nodo selezionato nell'albero
   const query = ref("");
@@ -100,6 +101,7 @@ export const useApp = defineStore("app", () => {
   async function lock() {
     await api.lock();
     unlocked.value = false;
+    notice.value = "";
     tunnels.value = []; // il backend li chiude al blocco
     tabs.value = [];
     chats.value = {};
@@ -213,7 +215,7 @@ export const useApp = defineStore("app", () => {
 
   return {
     sessions, assistantOpen, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, duplicateTab,
-    unlocked, snap, scope, query, selected, section, tabs, layout, focusedGroup, activeTab, error,
+    unlocked, notice, snap, scope, query, selected, section, tabs, layout, focusedGroup, activeTab, error,
     nodes, items, settings, results, securityFocus, tunnels, refreshTunnels, startTunnel, stopTunnel,
     refresh, run, afterUnlock, lock, saveItem, duplicateItem, deleteItem, saveNode, deleteNode, saveSettings, openTab, openMap, editItem, closeTab, selectTab, moveTab,
   };

@@ -74,12 +74,14 @@ async fn vault_create(app: AppHandle, state: State<'_, AppState>, password: Stri
     Ok(())
 }
 
+/// Titoli delle voci file migrate dal v1 senza contenuto (la lista vale solo per lo sblocco che ha migrato).
 #[tauri::command]
-async fn vault_unlock(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<()> {
+async fn vault_unlock(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<Vec<String>> {
     let dir = vault_dir(&app)?;
     let v = tauri::async_runtime::spawn_blocking(move || Vault::unlock(&dir, &password)).await.map_err(err)?.map_err(err)?;
+    let skipped = v.migration_skipped_files().iter().map(|id| v.item(id).map(|i| i.title.clone()).unwrap_or_else(|_| id.clone())).collect();
     *state.vault.lock().unwrap() = Some(v);
-    Ok(())
+    Ok(skipped)
 }
 
 #[tauri::command]

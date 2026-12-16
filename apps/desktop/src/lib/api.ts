@@ -226,7 +226,7 @@ export function blankItem(kind: ItemKind, nodeId: string | null): Item {
 export const api = {
   status: () => invoke<{ exists: boolean; unlocked: boolean }>("vault_status"),
   create: (password: string) => invoke<void>("vault_create", { password }),
-  unlock: (password: string) => invoke<void>("vault_unlock", { password }),
+  unlock: (password: string) => invoke<string[]>("vault_unlock", { password }),
   lock: () => invoke<void>("vault_lock"),
   changePassword: (old: string, next: string) => invoke<void>("vault_change_password", { old, new: next }),
   snapshot: () => invoke<Snapshot>("vault_snapshot"),

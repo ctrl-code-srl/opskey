@@ -81,6 +81,14 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       <TerminalsView v-show="app.section === 'terminals'" />
       <SettingsView v-if="app.section === 'settings'" />
       <div
+        v-if="app.notice"
+        role="alert"
+        class="absolute right-4 bottom-4 z-40 flex max-w-md items-start gap-3 rounded-xl border border-warning/40 bg-surface-2 px-4 py-3 text-[13px] shadow-xl"
+      >
+        <span class="selectable min-w-0 flex-1 text-warning">{{ app.notice }}</span>
+        <button class="text-muted-foreground hover:text-foreground" aria-label="Chiudi" @click="app.notice = ''">✕</button>
+      </div>
+      <div
         v-if="app.error"
         role="alert"
         class="absolute right-4 bottom-4 z-40 flex max-w-md items-start gap-3 rounded-xl border border-danger/40 bg-surface-2 px-4 py-3 text-[13px] shadow-xl"

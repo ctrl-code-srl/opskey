@@ -29,7 +29,12 @@ async function submit() {
   }
   busy.value = true;
   try {
-    await (exists.value ? api.unlock(password.value) : api.create(password.value));
+    if (exists.value) {
+      const skipped = await api.unlock(password.value);
+      if (skipped.length) {
+        app.notice = `Migrazione del vault: ${skipped.length === 1 ? "il contenuto di questo allegato non è stato migrato" : "il contenuto di questi allegati non è stato migrato"} (file mancante o illeggibile): ${skipped.join(", ")}. Gli originali restano nella cartella v1-backup del vault.`;
+      }
+    } else await api.create(password.value);
     password.value = confirm.value = "";
     await app.afterUnlock();
   } catch (e) {
