@@ -1,5 +1,5 @@
 [package]
-name = "termadv-vault"
+name = "opskey-vault"
 description = "Vault locale cifrato (Argon2id + XChaCha20-Poly1305)"
 version.workspace = true
 edition.workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "termadv-desktop"
-description = "termAdv: vault, SSH/SFTP e terminali locali"
+name = "opskey-desktop"
+description = "OpsKey: vault, SSH/SFTP e terminali locali"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [lib]
-name = "termadv_desktop_lib"
+name = "opskey_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -20,8 +20,8 @@ tauri-plugin-dialog = "~2.9"
 tauri-plugin-clipboard-manager = "~2.3"
 serde.workspace = true
 serde_json.workspace = true
-termadv-vault.workspace = true
-termadv-llm.workspace = true
+opskey-vault.workspace = true
+opskey-llm.workspace = true
 tokio = { version = "1", features = ["sync", "rt", "macros", "time", "net", "io-util"] }
 # backend ring: aws-lc-rs su Windows richiede cmake e NASM
 russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }

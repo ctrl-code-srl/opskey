@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
-use termadv_llm::{ChatMessage, Context, ProviderConfig, ProviderKind, Suggestion, ollama};
+use opskey_llm::{ChatMessage, Context, ProviderConfig, ProviderKind, Suggestion, ollama};
 
 use crate::{AppState, Res, err, with_vault};
 
@@ -24,7 +24,7 @@ fn config(app: &AppHandle, state: &AppState) -> Res<ProviderConfig> {
     with_vault(state, |v| {
         let ai = &v.data.settings.ai;
         let kind = ProviderKind::from_id(&ai.provider)
-            .ok_or_else(|| termadv_vault::Error::Invalid("assistente AI non configurato (Impostazioni)".into()))?;
+            .ok_or_else(|| opskey_vault::Error::Invalid("assistente AI non configurato (Impostazioni)".into()))?;
         let api_key = match kind {
             ProviderKind::Anthropic => Some(v.data.ai_keys.anthropic.clone()),
             ProviderKind::OpenAi => Some(v.data.ai_keys.openai.clone()).filter(|k| !k.is_empty()),
@@ -46,7 +46,7 @@ pub async fn ai_suggest(app: AppHandle, state: State<'_, AppState>, shell: Strin
     let cfg = config(&app, &state)?;
     // shell locale: l'OS è quello della macchina; per SSH lo dice il chiamante (o resta ignoto)
     let os = if os.trim().is_empty() && !shell.starts_with("ssh") { std::env::consts::OS.to_owned() } else { os };
-    termadv_llm::suggest(&cfg, &Context { shell, os, cwd, request }).await.map_err(err)
+    opskey_llm::suggest(&cfg, &Context { shell, os, cwd, request }).await.map_err(err)
 }
 
 /// Contesto opzionale di un messaggio della chat, scelto dall'utente.
@@ -65,9 +65,9 @@ pub struct ChatContext {
 }
 
 /// Inventario ripulito, alert (senza dettagli) e note della mappa di un server.
-fn infra_context(v: &termadv_vault::Vault, item_id: &str, include_hosts: bool) -> Result<Value, termadv_vault::Error> {
-    let server = v.item(item_id)?.server.as_ref().ok_or(termadv_vault::Error::NotFound)?;
-    let scan = server.scan.as_ref().ok_or(termadv_vault::Error::Invalid("esegui prima una scansione".into()))?;
+fn infra_context(v: &opskey_vault::Vault, item_id: &str, include_hosts: bool) -> Result<Value, opskey_vault::Error> {
+    let server = v.item(item_id)?.server.as_ref().ok_or(opskey_vault::Error::NotFound)?;
+    let scan = server.scan.as_ref().ok_or(opskey_vault::Error::Invalid("esegui prima una scansione".into()))?;
     // Titoli e note li scrive l'AI e possono contenere host e IP di precedenti elaborazioni con `include_hosts`.
     let alerts: Vec<Value> = server.security.iter().flat_map(|r| r.alerts.iter()).take(60)
         .map(|a| json!({ "severity": a.severity, "category": a.category, "title": include_hosts.then_some(&a.title), "component": a.component, "port": a.port, "cve": a.cve, "source": a.source }))
@@ -84,19 +84,19 @@ pub async fn ai_chat(app: AppHandle, state: State<'_, AppState>, messages: Vec<C
         None => None,
     };
     let os = if context.os.trim().is_empty() && !context.shell.is_empty() && !context.shell.starts_with("ssh") { std::env::consts::OS.to_owned() } else { context.os };
-    let block = termadv_llm::chat::context_block(&context.shell, &os, context.cwd.as_deref(), context.terminal_output.as_deref(), infra.as_ref());
-    termadv_llm::chat(&cfg, &block, &messages).await.map_err(err)
+    let block = opskey_llm::chat::context_block(&context.shell, &os, context.cwd.as_deref(), context.terminal_output.as_deref(), infra.as_ref());
+    opskey_llm::chat(&cfg, &block, &messages).await.map_err(err)
 }
 
 /// Euristica locale dei comandi pericolosi (la stessa dell'assistente rapido).
 #[tauri::command]
 pub fn ai_command_dangerous(command: String) -> bool {
-    termadv_llm::looks_dangerous(&command)
+    opskey_llm::looks_dangerous(&command)
 }
 
 /// Inventario da inviare al modello: niente segreti (non ce ne sono
 /// nell'inventario), hostname e indirizzi solo con `include_hosts`.
-pub fn sanitized_inventory(inv: &termadv_vault::ServerInventory, include_hosts: bool) -> Value {
+pub fn sanitized_inventory(inv: &opskey_vault::ServerInventory, include_hosts: bool) -> Value {
     let mut v = json!({
         "os": inv.os,
         "components": inv.components.iter().take(100).map(|c| json!({ "id": c.id, "name": c.name, "version": c.version, "kind": c.kind, "ports": c.ports })).collect::<Vec<_>>(),
@@ -134,7 +134,7 @@ fn mask_ports(ports: &str) -> String {
 
 /// Inventario per la revisione di sicurezza: quello della mappa più kernel,
 /// bind delle porte (classificato, l'indirizzo solo con `include_hosts`) e risorse.
-pub fn security_inventory(inv: &termadv_vault::ServerInventory, include_hosts: bool) -> Value {
+pub fn security_inventory(inv: &opskey_vault::ServerInventory, include_hosts: bool) -> Value {
     let mut v = sanitized_inventory(inv, include_hosts);
     v["kernel"] = json!(inv.kernel);
     v["listening_ports"] = json!(
@@ -150,7 +150,7 @@ pub fn security_inventory(inv: &termadv_vault::ServerInventory, include_hosts: b
 
 #[derive(Serialize)]
 pub struct SecurityOutcome {
-    report: termadv_vault::SecurityReport,
+    report: opskey_vault::SecurityReport,
     /// Errore dell'AI: il report contiene comunque gli alert delle regole locali.
     ai_error: Option<String>,
 }
@@ -160,14 +160,14 @@ pub struct SecurityOutcome {
 #[tauri::command]
 pub async fn ai_security(app: AppHandle, state: State<'_, AppState>, item_id: String, include_hosts: bool) -> Res<SecurityOutcome> {
     let inv = with_vault(&state, |v| {
-        v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.as_ref()).map(|s| s.inventory.clone()).ok_or(termadv_vault::Error::Invalid("esegui prima una scansione".into()))
+        v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.as_ref()).map(|s| s.inventory.clone()).ok_or(opskey_vault::Error::Invalid("esegui prima una scansione".into()))
     })?;
-    let mut alerts = termadv_vault::security_rules(&inv);
+    let mut alerts = opskey_vault::security_rules(&inv);
     let known: Vec<String> = inv.components.iter().map(|c| c.id.clone()).chain(inv.containers.iter().map(|c| c.id.clone())).collect();
     let ai = async {
         let cfg = config(&app, &state)?;
-        let found = termadv_llm::security_review(&cfg, &security_inventory(&inv, include_hosts), &known).await.map_err(err)?;
-        let found: Vec<termadv_vault::Alert> = found.into_iter().filter_map(|a| serde_json::from_value(a).ok()).collect();
+        let found = opskey_llm::security_review(&cfg, &security_inventory(&inv, include_hosts), &known).await.map_err(err)?;
+        let found: Vec<opskey_vault::Alert> = found.into_iter().filter_map(|a| serde_json::from_value(a).ok()).collect();
         Ok::<_, String>((format!("{} {}", provider_label(&cfg), cfg.model).trim().to_string(), found))
     };
     let (provider_model, ai_error) = match ai.await {
@@ -178,7 +178,7 @@ pub async fn ai_security(app: AppHandle, state: State<'_, AppState>, item_id: St
         Err(e) => (String::new(), Some(e)),
     };
     let report = with_vault(&state, |v| {
-        v.set_server_security(&item_id, termadv_vault::SecurityReport { analyzed_at: 0, provider_model, alerts })?;
+        v.set_server_security(&item_id, opskey_vault::SecurityReport { analyzed_at: 0, provider_model, alerts })?;
         Ok(v.item(&item_id)?.server.as_ref().and_then(|s| s.security.clone()).unwrap_or_default())
     })?;
     let _ = app.emit("vault-changed", ());
@@ -201,10 +201,10 @@ mod tests {
     #[test]
     fn hosts_stay_out_unless_asked() {
         assert_eq!(mask_ports("10.0.0.5:3306->3306/tcp, 0.0.0.0:80->80/tcp, [::]:80->80/tcp, 127.0.0.1:6379->6379/tcp, 9000/tcp"), "IP:3306->3306/tcp, 0.0.0.0:80->80/tcp, [::]:80->80/tcp, 127.0.0.1:6379->6379/tcp, 9000/tcp");
-        let inv = termadv_vault::ServerInventory {
+        let inv = opskey_vault::ServerInventory {
             hostname: "web1".into(),
-            ports: vec![termadv_vault::ListenPort { port: 5432, addr: "10.0.0.5".into(), process: "postgres".into() }],
-            containers: vec![termadv_vault::Container { id: "ct:db".into(), ports: "10.0.0.5:3306->3306/tcp".into(), ..Default::default() }],
+            ports: vec![opskey_vault::ListenPort { port: 5432, addr: "10.0.0.5".into(), process: "postgres".into() }],
+            containers: vec![opskey_vault::Container { id: "ct:db".into(), ports: "10.0.0.5:3306->3306/tcp".into(), ..Default::default() }],
             ..Default::default()
         };
         let s = security_inventory(&inv, false).to_string();
@@ -216,13 +216,13 @@ mod tests {
 
 /// Chiede al provider la mappa dell'ultima scansione e la salva sulla voce.
 #[tauri::command]
-pub async fn ai_map(app: AppHandle, state: State<'_, AppState>, item_id: String, include_hosts: bool) -> Res<termadv_vault::ServerScan> {
+pub async fn ai_map(app: AppHandle, state: State<'_, AppState>, item_id: String, include_hosts: bool) -> Res<opskey_vault::ServerScan> {
     let cfg = config(&app, &state)?;
     let inv = with_vault(&state, |v| {
-        v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.as_ref()).map(|s| s.inventory.clone()).ok_or(termadv_vault::Error::Invalid("esegui prima una scansione".into()))
+        v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.as_ref()).map(|s| s.inventory.clone()).ok_or(opskey_vault::Error::Invalid("esegui prima una scansione".into()))
     })?;
     let known: Vec<String> = inv.components.iter().map(|c| c.id.clone()).chain(inv.containers.iter().map(|c| c.id.clone())).collect();
-    let (graph, notes) = termadv_llm::map_architecture(&cfg, &sanitized_inventory(&inv, include_hosts), &known).await.map_err(err)?;
+    let (graph, notes) = opskey_llm::map_architecture(&cfg, &sanitized_inventory(&inv, include_hosts), &known).await.map_err(err)?;
     let scan = with_vault(&state, |v| {
         v.set_server_scan_graph(&item_id, graph, notes)?;
         Ok(v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.clone()).unwrap_or_default())
@@ -237,7 +237,7 @@ pub async fn ai_test(app: AppHandle, state: State<'_, AppState>) -> Res<Suggesti
     let cfg = config(&app, &state)?;
     let shell = if cfg!(windows) { "pwsh" } else { "default" };
     let ctx = Context { shell: shell.into(), os: std::env::consts::OS.into(), cwd: None, request: "elenca i file della cartella corrente".into() };
-    termadv_llm::suggest(&cfg, &ctx).await.map_err(err)
+    opskey_llm::suggest(&cfg, &ctx).await.map_err(err)
 }
 
 #[derive(Serialize)]
@@ -259,7 +259,7 @@ pub fn ai_key_set(state: State<AppState>, provider: String, key: String) -> Res<
         let slot = match provider.as_str() {
             "anthropic" => &mut v.data.ai_keys.anthropic,
             "openai" => &mut v.data.ai_keys.openai,
-            _ => return Err(termadv_vault::Error::Invalid("provider senza chiave API".into())),
+            _ => return Err(opskey_vault::Error::Invalid("provider senza chiave API".into())),
         };
         *slot = key.trim().to_owned();
         v.save()

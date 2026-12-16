@@ -47,7 +47,7 @@ async function submit() {
       <div class="flex items-center gap-3">
         <div class="grid size-10 place-items-center rounded-xl bg-lime-soft text-lime"><KeyRound class="size-5" /></div>
         <div>
-          <h1 class="text-lg font-semibold">termAdv</h1>
+          <h1 class="text-lg font-semibold">OpsKey</h1>
           <p class="text-[12px] text-muted-foreground">{{ exists ? "Vault bloccato" : "Crea il vault" }}</p>
         </div>
       </div>

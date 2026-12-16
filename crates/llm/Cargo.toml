@@ -1,5 +1,5 @@
 [package]
-name = "termadv-llm"
+name = "opskey-llm"
 description = "Provider LLM per l'assistente dei comandi: server locale, Anthropic, OpenAI (o compatibile), CLI `claude`"
 version.workspace = true
 edition.workspace = true

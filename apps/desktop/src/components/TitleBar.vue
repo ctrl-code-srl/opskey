@@ -25,7 +25,7 @@ const btn = "grid h-full w-11 place-items-center text-muted-foreground transitio
   <!-- data-tauri-drag-region: trascina e doppio clic per ingrandire; solo sugli elementi che lo hanno -->
   <header class="flex h-9 shrink-0 items-center border-b border-border bg-background select-none" data-tauri-drag-region>
     <img :src="logo" alt="" class="pointer-events-none ml-3 size-4" />
-    <span class="pointer-events-none ml-2 text-[12px] font-medium">termAdv</span>
+    <span class="pointer-events-none ml-2 text-[12px] font-medium">OpsKey</span>
     <span v-if="!app.unlocked" class="pointer-events-none ml-2 flex items-center gap-1 text-[11px] text-muted-foreground"><Lock class="size-3" /> bloccato</span>
     <div class="h-full flex-1" data-tauri-drag-region />
     <button :class="btn" aria-label="Riduci a icona" title="Riduci a icona" @click="win.minimize()"><Minus class="size-4" /></button>

@@ -40,7 +40,7 @@ pub fn valid_cve(s: &str) -> bool {
 }
 
 /// Estrae e valida gli alert; errore se manca un oggetto con `alerts` (una lista vuota è valida).
-/// Gli alert hanno la forma di `termadv_vault::Alert` con `source = "ai"`.
+/// Gli alert hanno la forma di `opskey_vault::Alert` con `source = "ai"`.
 pub fn parse_alerts(answer: &str, known_ids: &[String]) -> Result<Vec<Value>, LlmError> {
     let obj = answer
         .char_indices()

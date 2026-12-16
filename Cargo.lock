@@ -2997,6 +2997,59 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "opskey-desktop"
+version = "0.1.0"
+dependencies = [
+ "opskey-llm",
+ "opskey-vault",
+ "portable-pty",
+ "pulldown-cmark",
+ "rand",
+ "russh",
+ "russh-sftp",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-dialog",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "opskey-llm"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "opskey-vault"
+version = "0.1.0"
+dependencies = [
+ "argon2 0.5.3",
+ "base64 0.22.1",
+ "chacha20poly1305 0.10.1",
+ "ed25519-dalek",
+ "hpke",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4952,59 +5005,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5fed54709c5b3a53d09bb1c113ea4f5ceafd1e772ddcb0030a82e1d56c087b08"
 dependencies = [
  "new_debug_unreachable",
-]
-
-[[package]]
-name = "termadv-desktop"
-version = "0.1.0"
-dependencies = [
- "portable-pty",
- "pulldown-cmark",
- "rand",
- "russh",
- "russh-sftp",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-dialog",
- "termadv-llm",
- "termadv-vault",
- "tokio",
- "zeroize",
-]
-
-[[package]]
-name = "termadv-llm"
-version = "0.1.0"
-dependencies = [
- "regex",
- "reqwest",
- "rustls",
- "rustls-platform-verifier",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "termadv-vault"
-version = "0.1.0"
-dependencies = [
- "argon2 0.5.3",
- "base64 0.22.1",
- "chacha20poly1305 0.10.1",
- "ed25519-dalek",
- "hpke",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "uuid",
- "zeroize",
 ]
 
 [[package]]

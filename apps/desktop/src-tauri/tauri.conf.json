@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "termAdv",
+  "productName": "OpsKey",
   "version": "0.1.0",
-  "identifier": "it.naccio.termadv",
+  "identifier": "dev.opskey.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1430",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "termAdv",
+        "title": "OpsKey",
         "width": 1360,
         "height": 860,
         "minWidth": 900,

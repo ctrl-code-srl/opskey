@@ -34,6 +34,7 @@ pub use crypto::{Key, Keyring, PublicKeys, WrappedKey};
 pub use model::*;
 pub use security::security_rules;
 
+// prefisso storico `termadv/` (nome precedente del prodotto): cambiarlo renderebbe illeggibili i vault esistenti (vale anche per entry/collection/blob)
 const AAD_KEYRING: &[u8] = b"termadv/keyring/v2";
 const HEADER_VERSION: u32 = 2;
 const MIN_PASSWORD_LEN: usize = 10;

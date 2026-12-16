@@ -9,6 +9,7 @@
 
 use super::*;
 
+// prefisso storico `termadv/` (nome precedente del prodotto): cambiarlo renderebbe illeggibili i vault esistenti
 const AAD_DEK: &[u8] = b"termadv/dek/v1";
 const AAD_DATA: &[u8] = b"termadv/data/v1";
 const STAGING: &str = "v2-staging";

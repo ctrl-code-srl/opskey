@@ -63,7 +63,7 @@ jobs:
         with:
           projectPath: apps/desktop
           tagName: ${{ github.ref_name }}
-          releaseName: termAdv ${{ github.ref_name }}
+          releaseName: OpsKey ${{ github.ref_name }}
           releaseBody: Bozza di rilascio. Vedere le note prima di pubblicare.
           releaseDraft: true
           prerelease: false

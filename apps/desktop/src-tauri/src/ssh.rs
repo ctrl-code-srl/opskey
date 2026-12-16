@@ -7,7 +7,7 @@ use std::time::Duration;
 use russh::client;
 use russh::keys::ssh_key::{LineEnding, private::{KeypairData, RsaKeypair}};
 use russh::keys::{Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key};
-use termadv_vault::{Server, ServerOs, SshKey};
+use opskey_vault::{Server, ServerOs, SshKey};
 
 pub struct Handler {
     /// Impronta attesa (vuota = primo collegamento, si accetta e si registra).

@@ -9,12 +9,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use termadv_vault::{Component, Container, Disk, ListenPort, NetAddr, ServerInventory};
+use opskey_vault::{Component, Container, Disk, ListenPort, NetAddr, ServerInventory};
 
-/// Script eseguito sul server. Le sezioni iniziano con `### termadv:<nome>`.
+/// Script eseguito sul server. Le sezioni iniziano con `### opskey:<nome>`.
 pub const SCRIPT: &str = r####"PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 t() { if command -v timeout >/dev/null 2>&1; then timeout 3 "$@"; else "$@"; fi; }
-s() { echo "### termadv:$1"; }
+s() { echo "### opskey:$1"; }
 v() { n=$1; shift; command -v "$1" >/dev/null 2>&1 || return 0; printf '%s\t' "$n"; t "$@" 2>&1 | head -n 2 | tr '\n\t' '  '; echo; }
 s hostname; t hostname 2>/dev/null
 s uname; t uname -srm 2>/dev/null
@@ -157,7 +157,7 @@ fn sections(out: &str) -> BTreeMap<&str, Vec<&str>> {
     let mut map: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut cur = "";
     for line in out.lines() {
-        if let Some(name) = line.trim().strip_prefix("### termadv:") {
+        if let Some(name) = line.trim().strip_prefix("### opskey:") {
             cur = name.trim();
             map.entry(cur).or_default();
         } else if !cur.is_empty() && !line.trim().is_empty() {
@@ -296,40 +296,40 @@ pub fn parse(out: &str) -> ServerInventory {
 mod tests {
     use super::*;
 
-    const SAMPLE: &str = "### termadv:hostname
+    const SAMPLE: &str = "### opskey:hostname
 web1
-### termadv:uname
+### opskey:uname
 Linux 6.1.0-18-amd64 x86_64
-### termadv:os
+### opskey:os
 PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"
-### termadv:uptime
+### opskey:uptime
 up 3 weeks, 2 days
-### termadv:cpu
+### opskey:cpu
 4
-### termadv:cpuinfo
+### opskey:cpuinfo
 Architecture:                       x86_64
 CPU(s):                             4
 Model name:                         Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
 Thread(s) per core:                 2
 Core(s) per socket:                 1
 Socket(s):                          2
-### termadv:load
+### opskey:load
 0.12 0.30 0.25 1/234 5678
-### termadv:virt
+### opskey:virt
 kvm
-### termadv:boot
+### opskey:boot
 2024-01-15 08:30:12
-### termadv:mem
+### opskey:mem
                total        used        free      shared  buff/cache   available
 Mem:            7951        2100        1200          50        4650        5500
 Swap:           1023           0        1023
-### termadv:disk
+### opskey:disk
 Filesystem     Type  Size  Used Avail Use% Mounted on
 /dev/sda1      ext4   78G   21G   53G  29% /
-### termadv:ip
+### opskey:ip
 lo               UNKNOWN        127.0.0.1/8 ::1/128
 eth0             UP             10.0.0.5/24 fe80::1/64
-### termadv:ports
+### opskey:ports
 LISTEN 0      511          0.0.0.0:80        0.0.0.0:*    users:((\"nginx\",pid=812,fd=6),(\"nginx\",pid=811,fd=6))
 LISTEN 0      511             [::]:80           [::]:*    users:((\"nginx\",pid=812,fd=7))
 LISTEN 0      128          0.0.0.0:22        0.0.0.0:*    users:((\"sshd\",pid=600,fd=3))
@@ -338,22 +338,22 @@ LISTEN 0      4096       0.0.0.0:5432      0.0.0.0:*    users:((\"docker-proxy\"
 LISTEN 0      511        127.0.0.1:3000      0.0.0.0:*    users:((\"node\",pid=1500,fd=18))
 LISTEN 0      511        127.0.0.1:8081      0.0.0.0:*    users:((\"myapp\",pid=1600,fd=3))
 LISTEN 0      511        0.0.0.0:6379      0.0.0.0:*
-### termadv:services
+### opskey:services
 nginx.service loaded active running A high performance web server
 php8.2-fpm.service loaded active running The PHP 8.2 FastCGI Process Manager
 docker.service loaded active running Docker Application Container Engine
-### termadv:docker
+### opskey:docker
 shop-db-1\tpostgres:16\t0.0.0.0:5432->5432/tcp\tUp 2 days\tshop
 riga sbagliata
-### termadv:podman
+### opskey:podman
 solo\tredis:7\t\tUp 1 hour\t<no value>
-### termadv:pkg
+### opskey:pkg
 nginx\t1.22.1-9\tii
 php8.2-fpm\t8.2.7-1~deb12u1\tii
 mariadb-server\t1:10.11.4-1~deb12u1\tii
 apache2\t\tun
 openssh-server\t1:9.2p1-2+deb12u1\tii
-### termadv:bin
+### opskey:bin
 nginx\tnginx version: nginx/1.22.1
 node\tv20.11.0
 openssh\tOpenSSH_9.2p1 Debian-2+deb12u1, OpenSSL 3.0.11 19 Sep 2023
@@ -407,15 +407,15 @@ java\tbash: java: comando non trovato
     fn hostile_or_empty_output() {
         assert_eq!(parse(""), ServerInventory::default());
         // senza lscpu: modello da /proc/cpuinfo, architettura da uname
-        let inv = parse("### termadv:uname\nLinux 6.1.0 aarch64\n### termadv:cpuinfo\nmodel name\t: ARM  Cortex-A72\n### termadv:mem\nMem: 100 50\n");
+        let inv = parse("### opskey:uname\nLinux 6.1.0 aarch64\n### opskey:cpuinfo\nmodel name\t: ARM  Cortex-A72\n### opskey:mem\nMem: 100 50\n");
         assert_eq!((inv.cpu_model.as_str(), inv.cpu_cores, inv.arch.as_str(), inv.swap_total_mb), ("ARM Cortex-A72", 0, "aarch64", 0));
         // scansioni salvate prima dei nuovi campi
         let old: ServerInventory = serde_json::from_str(r#"{"hostname":"x","cpus":2,"mem_total_mb":10}"#).unwrap();
         assert_eq!((old.cpus, old.cpu_model.as_str(), old.swap_total_mb), (2, "", 0));
         // senza root: la porta 5432 senza processo è del container, non un PostgreSQL dell'host
-        let inv = parse("### termadv:ports\nLISTEN 0 1 0.0.0.0:5432 0.0.0.0:*\nLISTEN 0 1 0.0.0.0:6379 0.0.0.0:*\n### termadv:docker\ndb\tpostgres:16\t0.0.0.0:5432->5432/tcp, [::]:5432->5432/tcp\tUp\t\n");
+        let inv = parse("### opskey:ports\nLISTEN 0 1 0.0.0.0:5432 0.0.0.0:*\nLISTEN 0 1 0.0.0.0:6379 0.0.0.0:*\n### opskey:docker\ndb\tpostgres:16\t0.0.0.0:5432->5432/tcp, [::]:5432->5432/tcp\tUp\t\n");
         assert_eq!(inv.components.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["redis"]);
-        let inv = parse("### termadv:hostname\nx\u{1b}[31my\n### termadv:bin\nnginx\tnginx/1.2\u{7}\n### termadv:ports\nLISTEN 0 1 0.0.0.0:99999 x\n");
+        let inv = parse("### opskey:hostname\nx\u{1b}[31my\n### opskey:bin\nnginx\tnginx/1.2\u{7}\n### opskey:ports\nLISTEN 0 1 0.0.0.0:99999 x\n");
         assert_eq!(inv.hostname, "x[31my");
         assert!(inv.ports.is_empty(), "porta fuori intervallo scartata");
         assert_eq!(inv.components[0].version, "1.2");

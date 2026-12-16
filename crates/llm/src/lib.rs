@@ -1,4 +1,4 @@
-//! Provider LLM per l'assistente dei comandi di termAdv: una richiesta, una
+//! Provider LLM per l'assistente dei comandi di OpsKey: una richiesta, una
 //! risposta. Portato in forma ridotta da aiProjectIdea `crates/llm`.
 //!
 //! - [`ProviderKind::Local`]: Ollama / LM Studio (API OpenAI-compatible), solo loopback;

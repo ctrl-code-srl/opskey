@@ -2,7 +2,7 @@
 //! connessione accettata, un canale `direct-tcpip` sulla sessione SSH.
 
 use serde::Serialize;
-use termadv_vault::TunnelDef;
+use opskey_vault::TunnelDef;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;

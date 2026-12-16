@@ -12,8 +12,8 @@ license = "GPL-3.0-only"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-termadv-vault = { path = "crates/vault" }
-termadv-llm = { path = "crates/llm" }
+opskey-vault = { path = "crates/vault" }
+opskey-llm = { path = "crates/llm" }
 
 # Argon2 in debug impiega secondi: ottimizzato anche in dev e nei test.
 [profile.dev.package.argon2]

@@ -1,6 +1,6 @@
 # Politica di sicurezza
 
-termAdv gestisce credenziali (vault cifrato, chiavi SSH, token LLM), quindi
+OpsKey gestisce credenziali (vault cifrato, chiavi SSH, token LLM), quindi
 le segnalazioni di sicurezza sono benvenute e prese sul serio.
 
 **Stato onesto del progetto:** codice open source, non ancora sottoposto ad

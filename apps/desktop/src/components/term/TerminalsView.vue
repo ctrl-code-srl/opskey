@@ -21,7 +21,7 @@ onMounted(async () => (profiles.value = (await app.run(api.profiles())) ?? []));
 
 const itemCls = "flex h-8 cursor-default items-center gap-2 rounded-lg px-2 outline-none data-[highlighted]:bg-surface-3";
 const BAR = 36; // altezza in px della barra schede di ogni gruppo
-const DND = "application/x-termadv-tab";
+const DND = "application/x-opskey-tab";
 
 const box = ref<HTMLDivElement>();
 const layoutRects = computed(() => rects(app.layout));

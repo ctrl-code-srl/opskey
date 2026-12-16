@@ -54,7 +54,7 @@ const isCollapsed = (key: string) => collapsed.value.has(`${mode.value}:${key}`)
 
 /** Trascina una voce su un'intestazione di cartella per spostarla. */
 async function dropOnFolder(e: DragEvent, folder: string) {
-  const id = e.dataTransfer?.getData("text/x-termadv-item");
+  const id = e.dataTransfer?.getData("text/x-opskey-item");
   if (!id) return;
   const full = await app.run(api.itemGet(id));
   if (!full || full.folder === folder) return;
@@ -253,7 +253,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
           </div>
           <div
             :draggable="byFolder && app.selected !== it.id"
-            @dragstart="$event.dataTransfer?.setData('text/x-termadv-item', it.id)"
+            @dragstart="$event.dataTransfer?.setData('text/x-opskey-item', it.id)"
             :class="cn('group flex cursor-default items-center gap-3 rounded-lg px-2.5 py-2 hover:bg-surface-2', app.selected === it.id && 'bg-surface-3')"
             role="button"
             tabindex="0"

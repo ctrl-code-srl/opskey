@@ -102,7 +102,7 @@ const dragOver = ref<number | null>(null);
 function onFieldDragStart(e: DragEvent, i: number) {
   dragFrom.value = i;
   e.dataTransfer!.effectAllowed = "move";
-  e.dataTransfer!.setData("text/x-termadv-field", String(i));
+  e.dataTransfer!.setData("text/x-opskey-field", String(i));
   const row = (e.currentTarget as HTMLElement).parentElement;
   if (row) e.dataTransfer!.setDragImage(row, 12, 12);
 }
@@ -142,7 +142,7 @@ async function generateKey() {
   if (!it?.key) return;
   if (it.key.private_key && !(await ask("Sostituire la chiave esistente?", { kind: "warning" }))) return;
   busy.value = true;
-  const k = await app.run(api.keygen(genAlgo.value, it.title || "termadv", it.key.passphrase));
+  const k = await app.run(api.keygen(genAlgo.value, it.title || "opskey", it.key.passphrase));
   busy.value = false;
   if (k) it.key = k;
 }

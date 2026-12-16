@@ -78,6 +78,7 @@ pub fn open(key: &Key, aad: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, 
 }
 
 type Kem = X25519HkdfSha256;
+// prefisso storico `termadv/` (nome precedente del prodotto): cambiarlo renderebbe illeggibili i vault esistenti
 const HPKE_INFO: &[u8] = b"termadv/collection-key/v2";
 const GRANT_CONTEXT: &[u8] = b"termadv/grant/v2\0";
 

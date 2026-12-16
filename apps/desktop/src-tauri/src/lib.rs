@@ -1,4 +1,4 @@
-//! termAdv: vault cifrato locale, terminali (locali e SSH) e SFTP.
+//! OpsKey: vault cifrato locale, terminali (locali e SSH) e SFTP.
 //!
 //! Il vault sbloccato vive solo in memoria (`AppState::vault`); bloccarlo
 //! azzera la chiave e chiude tutte le sessioni.
@@ -18,7 +18,7 @@ use russh_sftp::client::SftpSession;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
-use termadv_vault::{Item, Node, Settings, SshKey, TunnelDef, Vault};
+use opskey_vault::{Item, Node, Settings, SshKey, TunnelDef, Vault};
 
 use term::{Session, SshInput};
 
@@ -45,7 +45,7 @@ fn vault_dir(app: &AppHandle) -> Res<PathBuf> {
     Ok(app.path().app_data_dir().map_err(err)?.join("vault"))
 }
 
-fn with_vault<T>(state: &AppState, f: impl FnOnce(&mut Vault) -> Result<T, termadv_vault::Error>) -> Res<T> {
+fn with_vault<T>(state: &AppState, f: impl FnOnce(&mut Vault) -> Result<T, opskey_vault::Error>) -> Res<T> {
     let mut g = state.vault.lock().unwrap();
     let v = g.as_mut().ok_or("vault bloccato")?;
     f(v).map_err(err)
@@ -61,7 +61,7 @@ struct Status {
 
 #[tauri::command]
 fn vault_status(app: AppHandle, state: State<AppState>) -> Res<Status> {
-    Ok(Status { exists: termadv_vault::exists(&vault_dir(&app)?), unlocked: state.vault.lock().unwrap().is_some() })
+    Ok(Status { exists: opskey_vault::exists(&vault_dir(&app)?), unlocked: state.vault.lock().unwrap().is_some() })
 }
 
 #[tauri::command]
@@ -200,7 +200,7 @@ fn file_export(state: State<AppState>, id: String, path: String) -> Res<()> {
 /// Esporta l'ultima scansione del server in JSON (dialogo di salvataggio).
 #[tauri::command]
 fn scan_export(state: State<AppState>, item_id: String, path: String) -> Res<()> {
-    let scan = with_vault(&state, |v| v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.clone()).ok_or(termadv_vault::Error::NotFound))?;
+    let scan = with_vault(&state, |v| v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.clone()).ok_or(opskey_vault::Error::NotFound))?;
     std::fs::write(path, serde_json::to_vec_pretty(&scan).map_err(err)?).map_err(err)
 }
 
@@ -271,7 +271,7 @@ fn term_open_local(app: AppHandle, state: State<AppState>, profile: String, cols
     if state.vault.lock().unwrap().is_none() {
         return Err("vault bloccato".into());
     }
-    let id = termadv_vault::new_id();
+    let id = opskey_vault::new_id();
     let (app2, id2) = (app.clone(), id.clone());
     let s = term::spawn_local(&profile, cols, rows, on_data, move || remove_term(&app2, &id2))?;
     state.terms.lock().unwrap().insert(id.clone(), s);
@@ -285,10 +285,10 @@ fn ensure_unlocked(state: &AppState) -> Res<()> {
 }
 
 /// Titolo, server e chiave collegata, con i segreti, letti dal vault.
-fn server_creds(state: &AppState, item_id: &str) -> Res<(String, termadv_vault::Server, Option<SshKey>)> {
+fn server_creds(state: &AppState, item_id: &str) -> Res<(String, opskey_vault::Server, Option<SshKey>)> {
     with_vault(state, |v| {
         let it = v.item(item_id)?;
-        let server = it.server.clone().ok_or(termadv_vault::Error::Invalid("la voce non è un server".into()))?;
+        let server = it.server.clone().ok_or(opskey_vault::Error::Invalid("la voce non è un server".into()))?;
         let key = match &server.key_item_id {
             Some(k) => v.item(k)?.key.clone(),
             None => None,
@@ -331,7 +331,7 @@ async fn connect_item(app: &AppHandle, state: &AppState, item_id: &str) -> Res<s
             // nessun altro collegamento ne ha salvata una diversa
             let saved = with_vault(state, |v| {
                 let Some(s) = v.data.items.iter_mut().find(|i| i.id == *id).and_then(|i| i.server.as_mut()) else {
-                    return Err(termadv_vault::Error::Invalid(format!("«{title}» è stato eliminato durante il collegamento")));
+                    return Err(opskey_vault::Error::Invalid(format!("«{title}» è stato eliminato durante il collegamento")));
                 };
                 if !s.host_key.is_empty() {
                     return Ok(s.host_key == c.host_key);
@@ -359,7 +359,7 @@ async fn term_open_ssh(app: AppHandle, state: State<'_, AppState>, item_id: Stri
     ch.request_shell(false).await.map_err(err)?;
     let (mut rd, wr) = ch.split();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SshInput>();
-    let id = termadv_vault::new_id();
+    let id = opskey_vault::new_id();
     {
         let mut terms = state.terms.lock().unwrap();
         ensure_unlocked(&state)?;
@@ -404,7 +404,7 @@ fn scan_script() -> &'static str {
 
 /// Scansione in sola lettura del server (vedi `scan.rs`); la salva sulla voce.
 #[tauri::command]
-async fn server_scan(app: AppHandle, state: State<'_, AppState>, item_id: String) -> Res<termadv_vault::ServerScan> {
+async fn server_scan(app: AppHandle, state: State<'_, AppState>, item_id: String) -> Res<opskey_vault::ServerScan> {
     let handle = connect_item(&app, &state, &item_id).await?;
     let mut ch = handle.channel_open_session().await.map_err(err)?;
     // `sh -s` legge lo script da stdin: niente quoting e funziona anche con login shell non POSIX
@@ -414,7 +414,7 @@ async fn server_scan(app: AppHandle, state: State<'_, AppState>, item_id: String
     if inv.hostname.is_empty() && inv.kernel.is_empty() && inv.components.is_empty() {
         return Err("il server non ha risposto allo script (serve una shell POSIX: Linux/BSD)".into());
     }
-    let os = (!inv.os.is_empty() || !inv.kernel.is_empty()).then(|| termadv_vault::ServerOs { pretty_name: inv.os.clone(), kernel: inv.kernel.clone(), checked_at: 0 });
+    let os = (!inv.os.is_empty() || !inv.kernel.is_empty()).then(|| opskey_vault::ServerOs { pretty_name: inv.os.clone(), kernel: inv.kernel.clone(), checked_at: 0 });
     let scan = with_vault(&state, |v| {
         if let Some(os) = os {
             v.set_server_os(&item_id, os)?;
@@ -466,7 +466,7 @@ async fn sftp_open(app: AppHandle, state: State<'_, AppState>, item_id: String) 
     let ch = handle.channel_open_session().await.map_err(err)?;
     ch.request_subsystem(true, "sftp").await.map_err(err)?;
     let session = SftpSession::new(ch.into_stream()).await.map_err(err)?;
-    let id = termadv_vault::new_id();
+    let id = opskey_vault::new_id();
     let mut sftp = state.sftp.lock().unwrap();
     ensure_unlocked(&state)?;
     sftp.insert(id.clone(), Arc::new(Sftp { session, _handle: handle }));
@@ -557,7 +557,7 @@ async fn tunnel_start(app: AppHandle, state: State<'_, AppState>, item_id: Strin
     let title = with_vault(&state, |v| v.item(&item_id).map(|i| i.title.clone()))?;
     let conn = connect_item(&app, &state, &item_id).await?;
     let info = tunnel::TunnelInfo {
-        id: termadv_vault::new_id(),
+        id: opskey_vault::new_id(),
         item_id,
         title,
         local_port: def.local_port,
@@ -652,7 +652,7 @@ pub fn run() {
             ai::ollama_pull,
         ])
         .build(tauri::generate_context!())
-        .expect("errore all'avvio di termAdv")
+        .expect("errore all'avvio di OpsKey")
         .run(|app, ev| {
             if let RunEvent::Exit = ev {
                 // chiude ascolti e sessioni dei tunnel prima di uscire

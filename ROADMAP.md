@@ -1,6 +1,6 @@
 # Roadmap
 
-termAdv diventa un prodotto da vendere, con un criterio: deve costare meno usarlo che rifarselo. Il lavoro in locale resta gratuito e completo; si paga il servizio (sync, condivisione, avvisi, monitoring).
+OpsKey diventa un prodotto da vendere, con un criterio: deve costare meno usarlo che rifarselo. Il lavoro in locale resta gratuito e completo; si paga il servizio (sync, condivisione, avvisi, monitoring).
 
 ## Decisioni prese
 
@@ -35,7 +35,7 @@ Con prezzi così bassi la commissione del rivenditore (Paddle, Lemon Squeezy) pe
 - [ ] **Hardening**: nessun segreto nel contesto mandato agli LLM (`crates/llm/src/security.rs`), CSP e permessi Tauri, segreti nella webview, fuzzing del parser del vault.
 - [ ] **Documenti pubblici**: whitepaper e threat model, `SECURITY.md`, `security.txt`. La comunicazione dice "open source, non ancora sottoposto ad audit esterno".
 - [x] **Licenza** GPL-3.0-only applicata (`LICENSE`, campo `license` in `Cargo.toml`).
-- [ ] Nome del prodotto e marchio verificato.
+- [x] Nome del prodotto: OpsKey (prima termAdv). Domini `opskey.dev` e forse `opskey.net`. Marchio da verificare.
 
 ## Fase 1: account, sync e backup (piano Pro)
 
@@ -75,7 +75,7 @@ Con prezzi così bassi la commissione del rivenditore (Paddle, Lemon Squeezy) pe
 - Registrazione delle sessioni come prova per NIS2.
 - Runbook e snippet condivisi con variabili dal vault.
 - Scadenzario: certificati, domini, licenze, password vecchie o compromesse.
-- CLI per iniettare segreti in script e CI (`termadv run -- …`).
+- CLI per iniettare segreti in script e CI (`opskey run -- …`).
 - Crediti AI ospitati per chi non vuole gestire chiavi proprie.
 - White-label per MSP.
 - Server self-hosted con licenza enterprise.

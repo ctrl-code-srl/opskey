@@ -1,6 +1,6 @@
 # Formato del vault (v2)
 
-Questo documento descrive come termAdv salva il vault su disco: file, chiavi,
+Questo documento descrive come OpsKey salva il vault su disco: file, chiavi,
 cosa resta in chiaro e come si passa dal formato v1. Il codice di riferimento è
 in `src/lib.rs`, `src/crypto.rs` e `src/migrate.rs`.
 
@@ -152,6 +152,8 @@ dell'albero (genitori), radice delle collezioni, impostazioni.
 
 Ogni blocco è legato al suo ruolo e alla sua posizione: spostato, copiato sotto
 un altro id o con i metadati in chiaro modificati, non si decifra.
+
+Le etichette di dominio mantengono il prefisso storico `termadv/` (nome precedente del prodotto, ora OpsKey): cambiarle renderebbe illeggibili i vault esistenti.
 
 | Blocco | AAD |
 |---|---|
