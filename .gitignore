@@ -29,3 +29,6 @@ Thumbs.db
 # graphify
 graphify-out/
 materiali
+
+# Worktree dei subagent
+.claude/worktrees/
