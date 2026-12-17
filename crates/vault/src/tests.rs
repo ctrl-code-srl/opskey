@@ -972,7 +972,7 @@ fn corrupted_v1_files_give_errors_not_panics() {
 }
 
 /// Header alterati: solo parsing e validazione, mai Argon2 (un `m_kib` enorme
-/// userebbe GB: il tetto ai parametri è un altro lavoro).
+/// userebbe GB anche entro i limiti di `derive_key`).
 #[test]
 fn malformed_headers_and_records_do_not_panic() {
     let dir = tempfile::tempdir().unwrap();
@@ -1006,4 +1006,41 @@ fn malformed_headers_and_records_do_not_panic() {
     assert!(crypto::derive_key("x", &bad).is_err());
     // lunghezza dei campi cifrati inferiore al nonce
     assert!(crypto::open(&crypto::random_key(), b"", &[0; 23]).is_err());
+}
+
+// --- limiti Argon2id e segreti in memoria ---
+
+/// Riscrive i parametri Argon2id di `vault.json` come farebbe un file alterato.
+fn tamper_kdf(dir: &Path, m_kib: u32, t: u32, p: u32) {
+    let path = dir.join("vault.json");
+    let mut h: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    h["kdf"]["m_kib"] = m_kib.into();
+    h["kdf"]["t"] = t.into();
+    h["kdf"]["p"] = p.into();
+    fs::write(&path, serde_json::to_vec(&h).unwrap()).unwrap();
+}
+
+#[test]
+fn tampered_kdf_params_are_rejected_before_deriving() {
+    let dir = tempfile::tempdir().unwrap();
+    Vault::create(dir.path(), PW).unwrap();
+    // eccessivi: con u32::MAX KiB Argon2 proverebbe ad allocare ~4 TiB, quindi
+    // se il test finisce in fretta la validazione è avvenuta prima
+    for (m, t, p) in [(u32::MAX, 3, 1), (64 * 1024, u32::MAX, 1), (64 * 1024, 3, 1 << 20), (8, 1, 1), (64 * 1024, 1, 1)] {
+        tamper_kdf(dir.path(), m, t, p);
+        let e = Vault::unlock(dir.path(), PW).err().expect("parametri fuori dai limiti accettati");
+        assert!(matches!(&e, Error::Invalid(msg) if msg.contains("Argon2id")), "{m} {t} {p}: {e}");
+    }
+    // i valori scritti dall'app restano validi
+    tamper_kdf(dir.path(), 64 * 1024, 3, 1);
+    assert!(Vault::unlock(dir.path(), PW).is_ok());
+}
+
+#[test]
+fn tampered_kdf_params_are_rejected_in_v1_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    write_v1(dir.path(), PW, &VaultData::default(), &[]);
+    tamper_kdf(dir.path(), u32::MAX, 3, 1);
+    assert!(matches!(Vault::unlock(dir.path(), PW), Err(Error::Invalid(_))));
+    assert!(!dir.path().join("v2-staging").exists() || fs::read_dir(dir.path().join("v2-staging")).unwrap().next().is_none());
 }

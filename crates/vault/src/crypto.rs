@@ -45,7 +45,29 @@ pub fn random_key() -> Key {
     Zeroizing::new(random::<32>())
 }
 
+/// Limiti ai parametri letti da `vault.json` (vedi `FORMAT.md`): l'header non è
+/// autenticato prima della derivazione, quindi un file alterato non deve poter
+/// chiedere memoria o tempo enormi (blocco o crash prima della verifica della
+/// password) né parametri più deboli di quanto l'app abbia mai scritto.
+const M_KIB_RANGE: std::ops::RangeInclusive<u32> = 19 * 1024..=1024 * 1024;
+const T_RANGE: std::ops::RangeInclusive<u32> = 2..=10;
+const P_RANGE: std::ops::RangeInclusive<u32> = 1..=16;
+
+impl KdfParams {
+    fn check(&self) -> Result<(), Error> {
+        if M_KIB_RANGE.contains(&self.m_kib) && T_RANGE.contains(&self.t) && P_RANGE.contains(&self.p) {
+            return Ok(());
+        }
+        Err(Error::Invalid(format!(
+            "parametri Argon2id del vault fuori dai limiti (memoria {} KiB, passate {}, parallelismo {}): file vault.json alterato o corrotto",
+            self.m_kib, self.t, self.p
+        )))
+    }
+}
+
+/// Deriva la chiave dalla password; rifiuta parametri fuori dai limiti prima di allocare.
 pub fn derive_key(password: &str, kdf: &KdfParams) -> Result<Key, Error> {
+    kdf.check()?;
     let salt = crate::unb64(&kdf.salt)?;
     let params = Params::new(kdf.m_kib, kdf.t, kdf.p, Some(32)).map_err(|e| Error::Crypto(e.to_string()))?;
     let mut out = Zeroizing::new([0u8; 32]);
