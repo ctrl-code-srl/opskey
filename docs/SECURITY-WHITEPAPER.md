@@ -20,8 +20,10 @@ vault contiene credenziali, server, chiavi SSH, kubeconfig, documenti e file.
 - I dati a riposo: chi ruba il disco, il backup o la cartella del vault senza
   la password principale non legge né i segreti né i nomi, i titoli, i tag e la
   struttura (tutto sta in blocchi XChaCha20-Poly1305).
-- La password è trasformata con Argon2id (64 MiB, 3 passate); non è
-  recuperabile e non esiste una chiave di ripristino.
+- La password è trasformata con Argon2id (64 MiB, 3 passate); parametri
+  alterati nel file fuori dai limiti (19 MiB–1 GiB, 2–10 passate) sono
+  rifiutati prima di derivare. Non è recuperabile e non esiste una chiave
+  di ripristino.
 - I segreti restano nel processo Rust: elenchi e ricerca non li contengono, e
   l'interfaccia li riceve solo quando si apre la voce.
 - Le connessioni SSH verificano l'impronta dell'host, a ogni salto.
@@ -83,10 +85,13 @@ Password minima: 10 caratteri. Non c'è altro requisito sulla complessità: la
 forza reale dipende dalla scelta dell'utente.
 
 I segreti in memoria (chiavi, portachiavi, plaintext decifrato dal vault, file
-letti) usano `Zeroizing`. **Limite:** i valori delle voci che il backend
-tiene decifrate in memoria e invia all'interfaccia (`Item` con password, chiavi
-private, kubeconfig) sono `String` ordinarie e non vengono azzerate in modo
-garantito; sono comunque presenti solo con il vault sbloccato.
+letti) usano `Zeroizing`; i valori segreti delle voci (password, chiavi
+private e passphrase, kubeconfig, testo, chiavi API) si azzerano quando escono
+di scena. **Limite:** restano non azzerate le copie inviate all'interfaccia e
+quelle interne a serde/IPC, le vecchie allocazioni di una stringa che cresce e
+le copie passate a librerie esterne (password a `russh`, chiave API al client
+HTTP); dettaglio in `crates/vault/FORMAT.md`. Sono comunque presenti solo con
+il vault sbloccato.
 
 ### Gerarchia delle chiavi
 
@@ -314,8 +319,9 @@ Progetto (Fasi 1–2 di `ROADMAP.md`):
 - **Eliminazioni:** tolgono il file; senza lapidi non sono propagabili a un
   futuro sync.
 - **Malware nello stesso utente / vault sbloccato:** nessuna difesa (sezione 2).
-- **Segreti in memoria:** lato backend la chiave e i dati sono azzerati per
-  `Zeroizing` solo in parte (vedi sezione 3); lato webview nessuna garanzia.
+- **Segreti in memoria:** lato backend chiavi, buffer e valori delle voci si
+  azzerano al rilascio, con le eccezioni della sezione 3 (copie per
+  l'interfaccia, serde/IPC, librerie esterne); lato webview nessuna garanzia.
 - **Appunti:** svuotati a tempo, ma con le riserve della sezione 4.
 - **Windows:** i kubeconfig temporanei si affidano alle ACL del profilo, nessuna
   ACL aggiuntiva; nessuna sovrascrittura prima della cancellazione.

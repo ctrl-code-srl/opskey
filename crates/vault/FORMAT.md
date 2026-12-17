@@ -98,6 +98,23 @@ non è mai arrivato su disco) e la creazione successiva li cancella.
 All'apertura si verifica che le pubbliche ricavate dalle private coincidano con
 quelle scritte.
 
+`kdf` non è autenticato prima della derivazione, quindi a ogni lettura (anche
+dell'header v1 in migrazione) i parametri si controllano **prima** di chiamare
+Argon2id; fuori da questi limiti lo sblocco fallisce con un errore, senza
+allocare:
+
+| Parametro | Minimo | Massimo |
+|---|---|---|
+| `m_kib` | 19456 (19 MiB) | 1048576 (1 GiB) |
+| `t` | 2 | 10 |
+| `p` | 1 | 16 |
+
+L'app ha sempre scritto 65536/3/1 (v1 e v2), che resta dentro i limiti. I
+massimi impediscono a un `vault.json` alterato di chiedere memoria o tempo tali
+da bloccare o abbattere l'app prima che la password sia verificata; i minimi
+(quelli raccomandati da OWASP per Argon2id) rifiutano parametri ridicolmente
+deboli imposti da chi riscrive il file.
+
 ### `collections/<id>.json`
 
 ```json
@@ -132,6 +149,23 @@ Ogni salvataggio riscrive solo le voci cambiate e ne incrementa `rev`.
 
 Il contenuto di un file allegato, sigillato con la chiave della collezione della
 sua voce. Nome, dimensione e tipo stanno nella voce, cifrati.
+
+## Segreti in memoria
+
+Nel backend i valori segreti delle voci (`Field::value`, chiave privata e
+passphrase SSH, password del server, kubeconfig, testo `content`, chiavi API)
+sono del tipo `Secret`, che si azzera al drop; in JSON è una stringa normale.
+I buffer di decifratura e di serializzazione del vault sono `Zeroizing`.
+
+Restano copie non azzerate, per scelta di proporzione:
+
+- quelle che vanno alla webview (risposta IPC di `item_get` e i valori che
+  l'interfaccia rimanda per salvare o copiare) e quelle interne di serde/IPC
+  (buffer di scrittura del JSON, stringhe con escape);
+- le vecchie allocazioni lasciate da una `String` che cresce (riallocazione);
+- le copie passate a librerie esterne: password SSH a `russh`, chiave API al
+  client HTTP dell'assistente, YAML dei kubeconfig a `serde_yaml`;
+- ciò che il sistema operativo scrive su disco (swap, file di ibernazione).
 
 ## Cosa resta in chiaro
 
