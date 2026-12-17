@@ -186,15 +186,25 @@ spostamento fra collezioni lo ricifra nella nuova.
 
 All'apertura:
 
+- file nascosti (`.DS_Store`) e senza estensione `.json` (`desktop.ini`) in
+  `entries/`, `tombstones/` e `tombstones/<collezione>/` si ignorano in silenzio;
 - un file di `entries/` (o di `tombstones/<collezione>/`) il cui nome non è un
   id valido si ignora e si segnala: sono le "copie in conflitto" di Dropbox
-  (`<id> (copia in conflitto ….).json`) e Syncthing (`<id>.sync-conflict-….json`);
+  (`<id> (copia in conflitto ….).json`) e Syncthing (`<id>.sync-conflict-….json`).
+  Lo stesso per `<id><suffisso>.json` che contiene la busta di `<id>` (OneDrive:
+  `<id>-NOMEPC.json`), anche se il nome passerebbe come id;
 - una busta di `entries/` o `tombstones/` illeggibile (JSON rovinato, nome che
   non coincide con l'id, collezione sconosciuta, autenticazione fallita) si
-  salta e si segnala; il file non si riscrive né si cancella mai, neanche se è
-  `settings` (le modifiche alle impostazioni restano allora solo in memoria).
-  Finché c'è una voce illeggibile nessuna voce cambia collezione: un nodo
-  mancante staccherebbe i figli dalla loro radice;
+  salta e si segnala con il solo tipo di errore (mai il messaggio del parser,
+  che potrebbe citare dati decifrati); il file non si riscrive né si cancella
+  mai. Se è `settings` valgono le impostazioni predefinite e ogni tentativo di
+  salvare impostazioni o chiavi API fallisce con un errore esplicito
+  (`check_settings_writable`). Finché c'è una voce illeggibile nessuna voce
+  esistente cambia collezione (un nodo mancante staccherebbe i figli dalla loro
+  radice): `create_collection` e gli spostamenti verso un'altra collezione
+  falliscono con un errore esplicito;
+- una lapide con `rev` minore di una voce viva nella stessa collezione è
+  superata (scrittura interrotta prima di toglierla) e si cancella;
 - spazi, tabulazioni e a capo in coda a qualsiasi JSON si accettano (il
   riempimento previsto dal sync per arrotondare le dimensioni).
 
@@ -275,10 +285,17 @@ orfano, mai una voce senza il suo.
 Il v3 ha lo stesso header e le stesse buste del v2, più `tombstones/`. Al primo
 sblocco di un v2, con la password giusta: si prende `migrate.lock` (come sotto),
 si rilegge la versione, si verifica la password sul portachiavi (sbagliata: si
-esce senza toccare file), si crea `tombstones/` e si riscrive l'header con
-`version: 3` in modo atomico. Voci, collezioni e blob non si toccano. Prima
-della riscrittura il vault è un v2 valido (una cartella vuota in più, che il v2
-ignora) e il prossimo sblocco rifà il passo; dopo è un v3.
+esce senza toccare file) e si riscrive l'header con `version: 3` in modo
+atomico. Voci, collezioni e blob non si toccano; `tombstones/` nasce con la
+prima lapide. Prima della riscrittura il vault è un v2 valido e il prossimo
+sblocco rifà il passo; dopo è un v3. Se la cartella non è scrivibile (supporto
+in sola lettura) il v2 si apre com'è, con un avviso, e si migra al prossimo
+sblocco.
+
+`migrate.lock` più vecchio di 10 minuti si considera di un processo morto e si
+ignora: una migrazione che durasse di più (v1 con molti allegati su disco
+lentissimo) potrebbe in teoria correre con una seconda istanza. La v2→v3 è una
+sola scrittura atomica e non ne risente.
 
 Un'app che conosce solo il v2 rifiuta un v3 con `versione del vault non
 supportata: 3`, senza toccare file. Questa versione rifiuta allo stesso modo
@@ -337,8 +354,10 @@ Il parser di ciò che si legge dal disco si fuzza con cargo-fuzz: istruzioni in 
 
 ## Limiti noti
 
-- Le eliminazioni tolgono il file della voce: per il sync serviranno lapidi
-  (tombstone) con revisione.
+- Le lapidi (dal v3) non scadono e non c'è ancora una pulizia: va decisa con il
+  sync.
+- Una lapide illeggibile si salta: la `rev` della prossima scrittura di quella
+  voce non ne tiene conto e potrebbe non superarla.
 - `rev` è un contatore locale: per unire modifiche da più dispositivi servirà
   un orologio per dispositivo o vettoriale.
 - La protezione dal rollback di una singola voce a una sua versione precedente

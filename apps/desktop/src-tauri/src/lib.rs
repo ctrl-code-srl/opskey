@@ -246,6 +246,7 @@ fn folder_delete(state: State<AppState>, node_id: String, name: String) -> Res<(
 #[tauri::command]
 fn settings_save(state: State<AppState>, settings: Settings) -> Res<()> {
     with_vault(&state, |v| {
+        v.check_settings_writable()?;
         v.data.settings = settings;
         v.save()
     })

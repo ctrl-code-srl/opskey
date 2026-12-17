@@ -256,6 +256,7 @@ pub fn ai_keys_status(state: State<AppState>) -> Res<AiKeysStatus> {
 #[tauri::command]
 pub fn ai_key_set(state: State<AppState>, provider: String, key: String) -> Res<()> {
     with_vault(&state, |v| {
+        v.check_settings_writable()?;
         let slot = match provider.as_str() {
             "anthropic" => &mut v.data.ai_keys.anthropic,
             "openai" => &mut v.data.ai_keys.openai,

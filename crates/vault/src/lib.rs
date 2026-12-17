@@ -245,7 +245,7 @@ fn read_records(dir: &Path, ext: &str, warnings: &mut Vec<String>) -> Result<Vec
         }
         match path.file_stem().and_then(|s| s.to_str()).filter(|id| check_id(id).is_ok()) {
             Some(id) => out.push((id.to_string(), fs::read(&path)?)),
-            None => warnings.push(format!("File estraneo ignorato: {} (forse una copia in conflitto creata da un servizio di sincronizzazione).", rel(&path))),
+            None => warnings.push(format!("File estraneo ignorato: {} {CONFLICT_NOTE}.", rel(&path))),
         }
     }
     Ok(out)
@@ -257,17 +257,50 @@ fn rel(path: &Path) -> String {
     format!("{}/{}", name(path.parent()), name(Some(path)))
 }
 
-/// Legge una busta: nome del file e id coincidono, collezione nota, AAD valida.
-fn open_envelope(collections: &HashMap<String, Collection>, id: &str, raw: &[u8]) -> Result<(Envelope, Zeroizing<Vec<u8>>, Body)> {
-    let env: Envelope = serde_json::from_slice(raw)?;
-    if env.id != id {
-        return Err(Error::Corrupt);
+/// Perché una busta non si è letta. Negli avvisi va solo questo, mai il
+/// messaggio di serde: potrebbe citare valori decifrati.
+#[derive(Debug)]
+enum Unreadable {
+    /// JSON della busta o del contenuto decifrato non valido.
+    Format,
+    /// L'id nella busta (qui) non coincide col nome del file.
+    IdMismatch(String),
+    UnknownCollection,
+    /// Autenticazione fallita: file alterato, spostato o con metadati cambiati.
+    Decrypt,
+}
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Unreadable::Format => "formato non valido",
+            Unreadable::IdMismatch(_) => "l'id nel file non coincide col nome",
+            Unreadable::UnknownCollection => "collezione sconosciuta",
+            Unreadable::Decrypt => "decifratura non riuscita",
+        })
     }
-    let key = &collections.get(&env.collection).ok_or(Error::Corrupt)?.key;
-    let plain = crypto::open(key, &env.aad(), &unb64(&env.ct)?)?;
-    let body = serde_json::from_slice::<Body>(&plain)?;
+}
+
+/// Legge una busta: nome del file e id coincidono, collezione nota, AAD valida.
+fn open_envelope(collections: &HashMap<String, Collection>, id: &str, raw: &[u8]) -> std::result::Result<(Envelope, Zeroizing<Vec<u8>>, Body), Unreadable> {
+    let env: Envelope = serde_json::from_slice(raw).map_err(|_| Unreadable::Format)?;
+    if env.id != id {
+        return Err(Unreadable::IdMismatch(env.id));
+    }
+    let key = &collections.get(&env.collection).ok_or(Unreadable::UnknownCollection)?.key;
+    let ct = unb64(&env.ct).map_err(|_| Unreadable::Format)?;
+    let plain = crypto::open(key, &env.aad(), &ct).map_err(|_| Unreadable::Decrypt)?;
+    let body = serde_json::from_slice::<Body>(&plain).map_err(|_| Unreadable::Format)?;
     Ok((env, plain, body))
 }
+
+/// Copia in conflitto di OneDrive e simili: nome `<id><suffisso>` con dentro
+/// la busta di `<id>`. Il nome passa `check_id` ma non è un id del vault.
+fn is_conflict_copy(name: &str, reason: &Unreadable) -> bool {
+    matches!(reason, Unreadable::IdMismatch(inner) if name.len() > inner.len() && name.starts_with(inner.as_str()) && check_id(inner).is_ok())
+}
+
+const CONFLICT_NOTE: &str = "(forse una copia in conflitto creata da un servizio di sincronizzazione)";
 
 /// `tombstones/<collezione>/<id>.json` → id → collezione → `rev`. Come per le
 /// voci, una lapide illeggibile o fuori posto si salta e si segnala.
@@ -282,7 +315,12 @@ fn read_tombstones(dir: &Path, collections: &HashMap<String, Collection>, warnin
     for e in subdirs {
         let e = e?;
         let cid = e.file_name().to_string_lossy().into_owned();
-        if !e.file_type()?.is_dir() || !collections.contains_key(&cid) {
+        let is_dir = e.file_type()?.is_dir();
+        // come in entries/: file nascosti (.DS_Store) e non .json (desktop.ini) si ignorano in silenzio
+        if cid.starts_with('.') || (!is_dir && Path::new(&cid).extension().and_then(|x| x.to_str()) != Some("json")) {
+            continue;
+        }
+        if !is_dir || !collections.contains_key(&cid) {
             warnings.push(format!("Elemento estraneo ignorato: tombstones/{cid}."));
             continue;
         }
@@ -292,11 +330,20 @@ fn read_tombstones(dir: &Path, collections: &HashMap<String, Collection>, warnin
                     out.entry(id).or_default().insert(cid.clone(), env.rev);
                 }
                 Ok(_) => warnings.push(format!("Lapide illeggibile ignorata: tombstones/{cid}/{id}.json (contenuto inatteso).")),
-                Err(e) => warnings.push(format!("Lapide illeggibile ignorata: tombstones/{cid}/{id}.json ({e}).")),
+                Err(r) if is_conflict_copy(&id, &r) => warnings.push(format!("File estraneo ignorato: tombstones/{cid}/{id}.json {CONFLICT_NOTE}.")),
+                Err(r) => warnings.push(format!("Lapide illeggibile ignorata: tombstones/{cid}/{id}.json ({r}).")),
             }
         }
     }
     Ok(out)
+}
+
+fn cannot_move() -> Error {
+    Error::Invalid("nel vault ci sono voci illeggibili: finché non vengono ripristinate non si può spostare nulla in un'altra collezione".into())
+}
+
+fn settings_unreadable() -> Error {
+    Error::Invalid("le impostazioni salvate nel vault sono illeggibili: impostazioni e chiavi API non si possono salvare finché il file non viene ripristinato".into())
 }
 
 /// Errore per un header di versione sconosciuta (anche più recente di questa app).
@@ -432,18 +479,40 @@ impl Vault {
                     Body::Node(n) if n.id == id => data.nodes.push(n),
                     Body::Item(i) if i.id == id => data.items.push(*i),
                     Body::Settings(s) if id == SETTINGS_ID => (data.settings, data.ai_keys) = (s.settings, s.ai_keys),
-                    _ => return Err(Error::Corrupt),
+                    _ => return Err(Unreadable::Format),
                 }
                 written.insert(id.clone(), Written { collection: env.collection, rev: env.rev, plain });
                 Ok(())
             });
-            // la voce sparisce dalla vista ma il file resta: niente si perde
-            if let Err(e) = res {
-                warnings.push(format!("Voce illeggibile lasciata com'è: entries/{id}.json ({e}). Il file non viene modificato né cancellato."));
-                unreadable.insert(id);
+            match res {
+                Ok(()) => {}
+                // `<id>-PC.json` di OneDrive: un file estraneo, non una voce del vault
+                Err(r) if is_conflict_copy(&id, &r) => warnings.push(format!("File estraneo ignorato: entries/{id}.json {CONFLICT_NOTE}.")),
+                Err(_) if id == SETTINGS_ID => {
+                    warnings.push(format!(
+                        "Impostazioni illeggibili: entries/{SETTINGS_ID}.json non si è decifrato. Valgono le impostazioni predefinite e non si possono salvare impostazioni né chiavi API finché il file non viene ripristinato (non viene modificato né cancellato)."
+                    ));
+                    unreadable.insert(id);
+                }
+                // la voce sparisce dalla vista ma il file resta: niente si perde
+                Err(r) => {
+                    warnings.push(format!("Voce illeggibile lasciata com'è: entries/{id}.json ({r}). Il file non viene modificato né cancellato."));
+                    unreadable.insert(id);
+                }
             }
         }
-        let tombs = read_tombstones(dir, &collections, &mut warnings)?;
+        let mut tombs = read_tombstones(dir, &collections, &mut warnings)?;
+        // lapide con `rev` minore della voce viva nella stessa collezione: la voce
+        // è stata riscritta e ci si è interrotti prima di togliere la lapide.
+        // È superata: si toglie (al meglio, anche su supporto in sola lettura).
+        for (id, w) in &written {
+            if let Some(t) = tombs.get_mut(id) {
+                if t.get(&w.collection).is_some_and(|&r| r < w.rev) {
+                    t.remove(&w.collection);
+                    let _ = remove_if_exists(&dir.join("tombstones").join(&w.collection).join(format!("{id}.json")));
+                }
+            }
+        }
         // lapide con `rev` maggiore nella stessa collezione di una voce viva:
         // eliminazione o spostamento interrotti a metà. La voce resta (niente si
         // cancella da solo) e il prossimo `save` la riscrive con `rev` più alta.
@@ -501,6 +570,9 @@ impl Vault {
             // il file illeggibile non si sovrascrive mai (anche `settings`: le
             // modifiche alle impostazioni restano in memoria, l'avviso lo dice)
             if self.unreadable.contains(&id) {
+                if id == SETTINGS_ID && plain != ser(&BodyRef::Settings { settings: &Settings::default(), ai_keys: &AiKeys::default() })? {
+                    return Err(settings_unreadable());
+                }
                 continue;
             }
             let prev = self.written.get(&id);
@@ -631,6 +703,35 @@ impl Vault {
         &self.warnings
     }
 
+    /// Errore se le impostazioni su disco sono illeggibili: chi modifica
+    /// `data.settings` o `data.ai_keys` lo chiama prima, così la modifica non
+    /// resta solo in memoria (e `save` non fallisce poi per sempre).
+    pub fn check_settings_writable(&self) -> Result<()> {
+        match self.unreadable.contains(SETTINGS_ID) {
+            true => Err(settings_unreadable()),
+            false => Ok(()),
+        }
+    }
+
+    /// Con voci illeggibili `save` non sposta nulla fra collezioni (l'albero può
+    /// essere incompleto): uno spostamento chiesto ora si rifiuta invece di
+    /// restare a metà. Le collezioni si leggono da ciò che è su disco, non
+    /// dall'albero in memoria che può mancare di qualche nodo.
+    fn check_move(&self, id: &str, to: Option<&str>) -> Result<()> {
+        if self.unreadable.is_empty() {
+            return Ok(());
+        }
+        let on_disk = |id: &str| self.written.get(id).map(|w| w.collection.clone());
+        let target = match to {
+            Some(parent) => on_disk(parent),
+            None => Some(self.personal()),
+        };
+        match on_disk(id).is_some() && on_disk(id) == target {
+            true => Ok(()),
+            false => Err(cannot_move()),
+        }
+    }
+
     /// Collezione in cui è scritta una voce (nodo, voce o `settings`).
     pub fn collection_of(&self, id: &str) -> Option<&str> {
         self.written.get(id).map(|w| w.collection.as_str())
@@ -657,6 +758,9 @@ impl Vault {
         self.node(node_id)?;
         if self.collections.values().any(|c| c.root.as_deref() == Some(node_id)) {
             return Err(Error::Invalid("il nodo è già la radice di una collezione".into()));
+        }
+        if !self.unreadable.is_empty() {
+            return Err(cannot_move());
         }
         let id = self.add_collection(Some(node_id.to_string()))?;
         self.save()?;
@@ -695,6 +799,14 @@ impl Vault {
         }
         if !node.kind.is_container() && self.data.nodes.iter().any(|n| n.parent_id.as_deref() == Some(node.id.as_str())) {
             return Err(Error::Invalid("un elemento con figli non può diventare progetto".into()));
+        }
+        // la radice di una collezione resta nella sua anche se cambia genitore
+        if !self.collections.values().any(|c| c.root.as_deref() == Some(node.id.as_str())) {
+            if let Some(old) = self.data.nodes.iter().find(|n| n.id == node.id) {
+                if old.parent_id != node.parent_id {
+                    self.check_move(&node.id, node.parent_id.as_deref())?;
+                }
+            }
         }
         if node.id.is_empty() {
             node.id = new_id();
@@ -777,6 +889,11 @@ impl Vault {
         }
         if let Some(n) = &item.node_id {
             self.node(n)?;
+        }
+        if let Some(old) = self.data.items.iter().find(|i| i.id == item.id) {
+            if old.node_id != item.node_id {
+                self.check_move(&item.id, item.node_id.as_deref())?;
+            }
         }
         item.tags = normalize_tags(&item.tags);
         item.folder = item.folder.trim().to_string();

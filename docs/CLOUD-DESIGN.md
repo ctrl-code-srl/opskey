@@ -680,6 +680,11 @@ una lapide la sostituisce: per ogni `(collezione, id)` su disco c'è una voce o
 una lapide. Le lapidi non hanno scadenza (questo documento non ne fissa una).
 La riga 6 è scritta in `FORMAT.md` come invariante.
 
+Aperto per P3: una lapide illeggibile si salta all'apertura, quindi
+`next_rev` non la conta e la prossima `rev` di quella voce può non superarla.
+Il sync deve usare anche la `rev` remota nota (sezione 2.2) e, se serve,
+rifiutare di sincronizzare una collezione con lapidi illeggibili.
+
 L'AAD della busta (`id`, collezione, `rev`, `modified`) non lega dati locali e
 va bene com'è; gli id sono UUID casuali e quindi globali.
 

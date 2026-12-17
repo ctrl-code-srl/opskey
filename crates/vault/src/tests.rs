@@ -71,9 +71,20 @@ fn assert_unreadable(dir: &Path, id: &str) {
     let mut v = Vault::unlock(dir, PW).unwrap();
     assert!(v.item(id).is_err() && !v.data.nodes.iter().any(|n| n.id == id), "{id} caricata");
     assert!(v.open_warnings().iter().any(|w| w.contains(id)), "{:?}", v.open_warnings());
+    // l'avviso dice il tipo di errore, mai il messaggio di serde
+    assert!(v.open_warnings().iter().all(|w| !w.contains("line") && !w.contains("column")), "{:?}", v.open_warnings());
     v.save_item(item(ItemKind::Document, "altro")).unwrap();
     v.data.settings.auto_lock_minutes += 1;
-    v.save().unwrap();
+    if id == SETTINGS_ID {
+        // impostazioni illeggibili: salvarle è un errore esplicito, non un Ok muto
+        assert!(v.check_settings_writable().is_err());
+        assert!(matches!(v.save(), Err(Error::Invalid(m)) if m.contains("illeggibili")));
+        v.data.settings.auto_lock_minutes -= 1;
+        v.save().unwrap();
+    } else {
+        v.check_settings_writable().unwrap();
+        v.save().unwrap();
+    }
     assert_eq!(fs::read(&path).unwrap(), raw);
 }
 
@@ -1124,7 +1135,7 @@ fn v2_vault_becomes_v3_without_touching_entries() {
     assert_eq!(v.read_file(&f.id).unwrap().as_slice(), b"allegato");
     drop(v);
     assert_eq!(header_version(dir.path()), 3);
-    assert!(dir.path().join("tombstones").is_dir());
+    // tombstones/ nasce con la prima lapide
     // cambia solo la versione nell'header: voci, collezioni e blob identici
     let after = snapshot(dir.path());
     for (p, bytes) in &before {
@@ -1348,6 +1359,8 @@ fn truncated_entries_and_tombstones_are_reported_not_fatal() {
     let settings = dir.path().join("entries").join(format!("{SETTINGS_ID}.json"));
     fs::write(&settings, b"{").unwrap();
     assert_unreadable(dir.path(), SETTINGS_ID);
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.open_warnings().iter().any(|w| w.starts_with("Impostazioni illeggibili")), "{:?}", v.open_warnings());
 }
 
 #[test]
@@ -1369,4 +1382,115 @@ fn unreadable_node_does_not_move_its_children() {
     v.save().unwrap();
     assert_eq!(v.written[&it.id].collection, c);
     assert!(!v.tombstone_file(&c, &it.id).exists());
+}
+
+#[test]
+fn moves_are_refused_while_entries_are_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let a = v.save_node(node(None, NodeKind::Client, "a")).unwrap();
+    let b = v.save_node(node(None, NodeKind::Client, "b")).unwrap();
+    let sub = v.save_node(node(Some(&a.id), NodeKind::Group, "sub")).unwrap();
+    let mut it = item(ItemKind::Document, "d");
+    it.node_id = Some(a.id.clone());
+    let it = v.save_item(it).unwrap();
+    v.create_collection(&b.id).unwrap();
+    let broken = v.save_item(item(ItemKind::Document, "rotta")).unwrap();
+    drop(v);
+    fs::write(dir.path().join("entries").join(format!("{}.json", broken.id)), b"").unwrap();
+
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    let refused = |r: Result<()>| matches!(r, Err(Error::Invalid(m)) if m.contains("spostare"));
+    assert!(refused(v.create_collection(&a.id).map(|_| ())));
+    let mut n = v.data.nodes.iter().find(|n| n.id == sub.id).unwrap().clone();
+    n.parent_id = Some(b.id.clone());
+    assert!(refused(v.save_node(n.clone()).map(|_| ())));
+    let mut i = v.item(&it.id).unwrap().clone();
+    i.node_id = Some(b.id.clone());
+    assert!(refused(v.save_item(i.clone()).map(|_| ())));
+    // modifiche senza cambio di collezione: permesse
+    n.parent_id = Some(a.id.clone());
+    n.name = "sub2".into();
+    v.save_node(n).unwrap();
+    i.node_id = None;
+    v.save_item(i).unwrap();
+}
+
+#[test]
+fn onedrive_conflict_copy_is_ignored_not_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let g = v.save_node(node(None, NodeKind::Client, "c")).unwrap();
+    drop(v);
+    let e = dir.path().join("entries");
+    let copy = format!("{}-PORTATILE", g.id);
+    fs::copy(e.join(format!("{}.json", g.id)), e.join(format!("{copy}.json"))).unwrap();
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    assert_eq!(v.open_warnings().len(), 1);
+    assert!(v.open_warnings()[0].starts_with("File estraneo") && v.open_warnings()[0].contains(&copy));
+    // non blocca gli spostamenti
+    v.create_collection(&g.id).unwrap();
+    assert!(e.join(format!("{copy}.json")).exists());
+}
+
+#[test]
+fn superseded_tombstone_is_removed_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let personal = v.personal();
+    let it = v.save_item(item(ItemKind::Document, "d")).unwrap();
+    let entry = dir.path().join("entries").join(format!("{}.json", it.id));
+    let raw = fs::read(&entry).unwrap();
+    v.delete_item(&it.id).unwrap();
+    let tomb = v.tombstone_file(&personal, &it.id);
+    let tomb_raw = fs::read(&tomb).unwrap();
+    drop(v);
+    fs::write(&entry, raw).unwrap();
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    v.save().unwrap(); // voce riscritta con rev 3, lapide (rev 2) tolta
+    drop(v);
+    // interruzione fra la scrittura della voce e la rimozione della lapide
+    fs::write(&tomb, tomb_raw).unwrap();
+
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(!tomb.exists());
+    assert!(v.tombs.get(&it.id).is_none_or(|t| t.is_empty()));
+    assert_eq!(v.written[&it.id].rev, 3);
+    assert!(v.open_warnings().is_empty());
+}
+
+#[test]
+fn hidden_and_non_json_files_in_tombstones_are_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let personal = v.personal();
+    let it = v.save_item(item(ItemKind::Document, "d")).unwrap();
+    v.delete_item(&it.id).unwrap();
+    drop(v);
+    let t = dir.path().join("tombstones");
+    fs::write(t.join(".DS_Store"), b"x").unwrap();
+    fs::write(t.join("desktop.ini"), b"x").unwrap();
+    fs::create_dir(t.join(".stfolder")).unwrap();
+    fs::write(t.join(&personal).join(".DS_Store"), b"x").unwrap();
+    fs::write(dir.path().join("entries").join("desktop.ini"), b"x").unwrap();
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.open_warnings().is_empty(), "{:?}", v.open_warnings());
+    assert_eq!(v.tombs[&it.id][&personal], 2);
+}
+
+#[test]
+fn read_only_v2_opens_without_migrating() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = v2_fixture(dir.path());
+    migrate::FAIL_AT.with(|f| f.set(13));
+    let v = Vault::unlock(dir.path(), PW);
+    migrate::FAIL_AT.with(|f| f.set(0));
+    let v = v.unwrap();
+    same_data(&v.data, &data);
+    assert!(v.open_warnings().iter().any(|w| w.contains("non è scrivibile")));
+    drop(v);
+    assert_eq!(header_version(dir.path()), 2);
+    assert!(!dir.path().join("migrate.lock").exists());
+    Vault::unlock(dir.path(), PW).unwrap();
+    assert_eq!(header_version(dir.path()), 3);
 }

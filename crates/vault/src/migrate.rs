@@ -1,9 +1,10 @@
 //! Migrazioni dai formati precedenti al v3.
 //!
-//! **v2 → v3** (`from_v2`): il v3 aggiunge solo `tombstones/`. Si crea la
-//! cartella e si riscrive l'header con `version: 3`; voci, collezioni e blob
-//! non si toccano. Ripetibile: un'interruzione lascia un v2 valido (al più con
-//! una cartella vuota che il v2 ignora) e allo sblocco successivo si rifà.
+//! **v2 → v3** (`from_v2`): il v3 aggiunge solo `tombstones/`, che nasce con
+//! la prima lapide. Si riscrive l'header con `version: 3`; voci, collezioni e
+//! blob non si toccano. Ripetibile: un'interruzione lascia un v2 valido e allo
+//! sblocco successivo si rifà. In una cartella non scrivibile il v2 si apre
+//! senza migrarlo.
 //!
 //! **v1 → v3** (`from_v1`): dal formato v1 (un solo `data.enc` cifrato con la
 //! DEK) si passa direttamente al formato corrente (nel testo sotto "v2" indica
@@ -156,24 +157,40 @@ pub(crate) fn from_v1(dir: &Path, password: &str) -> Result<Vault> {
 }
 
 pub(crate) fn from_v2(dir: &Path, password: &str) -> Result<Vault> {
-    let _lock = MigrationLock::acquire(dir)?;
-    // un'altra istanza può aver concluso la migrazione prima che avessimo il lock
-    if serde_json::from_slice::<HeaderVersion>(&fs::read(dir.join("vault.json"))?)?.version == 2 {
-        // password errata: si esce prima di toccare qualsiasi file
-        open_keyring(dir, password)?;
-        fs::create_dir_all(dir.join("tombstones"))?;
-        sync_dir(dir)?;
-        failpoint(11)?;
-        // punto di non ritorno: stesso header, solo la versione cambia
-        let mut header: Header = serde_json::from_slice(&fs::read(dir.join("vault.json"))?)?;
-        header.version = HEADER_VERSION;
-        write_atomic(&dir.join("vault.json"), &serde_json::to_vec_pretty(&header)?)?;
-        failpoint(12)?;
+    // password errata: si esce prima di toccare qualsiasi file
+    open_keyring(dir, password)?;
+    match upgrade_v2_header(dir) {
+        Ok(()) => {}
+        // cartella non scrivibile (supporto in sola lettura): si apre il v2 com'è,
+        // il formato è lo stesso; la migrazione si rifà al prossimo sblocco
+        Err(Error::Io(_)) => {
+            let mut v = Vault::open(dir, password)?;
+            v.warnings.push("Vault aperto senza aggiornarlo al formato v3: la cartella non è scrivibile. Si aggiornerà al prossimo sblocco.".into());
+            return Ok(v);
+        }
+        Err(e) => return Err(e),
     }
     let v = Vault::open(dir, password)?;
     // v2 nato da una migrazione v1 interrotta dopo il punto di non ritorno
     let _ = archive_v1_leftovers(dir);
     Ok(v)
+}
+
+/// Riscrive l'header v2 con `version: 3`. `tombstones/` non serve per aprire:
+/// nasce con la prima lapide.
+fn upgrade_v2_header(dir: &Path) -> Result<()> {
+    let _lock = MigrationLock::acquire(dir)?;
+    // un'altra istanza può aver concluso la migrazione prima che avessimo il lock
+    let mut header: Header = serde_json::from_slice(&fs::read(dir.join("vault.json"))?)?;
+    if header.version == 2 {
+        failpoint(11)?;
+        failpoint(13)?;
+        // punto di non ritorno: stesso header, solo la versione cambia
+        header.version = HEADER_VERSION;
+        write_atomic(&dir.join("vault.json"), &serde_json::to_vec_pretty(&header)?)?;
+        failpoint(12)?;
+    }
+    Ok(())
 }
 
 /// Solo con header v1: toglie cartella di appoggio e parti v2 di un tentativo interrotto.
@@ -248,13 +265,17 @@ fn wipe_dir(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 thread_local! {
-    /// Passo a cui `from_v1` (1-6) o `from_v2` (11-12) si interrompe nei test (0 = mai).
+    /// Passo a cui `from_v1` (1-6) o `from_v2` (11-12; 13 = errore di I/O) si interrompe nei test (0 = mai).
     pub(crate) static FAIL_AT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 fn failpoint(step: u8) -> Result<()> {
     #[cfg(test)]
     if FAIL_AT.with(|f| f.get()) == step {
+        if step == 13 {
+            // scrittura impossibile, come su un supporto in sola lettura
+            return Err(Error::Io(std::io::ErrorKind::PermissionDenied.into()));
+        }
         return Err(Error::Invalid(format!("interruzione simulata al passo {step}")));
     }
     let _ = step;
