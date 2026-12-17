@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "kdf": {
+    "salt": "91eE1Qb6iDo7jCnZf+YqMg==",
+    "m_kib": 65536,
+    "t": 3,
+    "p": 1
+  },
+  "keyring": {
+    "x25519": "yujcVjIVeW3+4XPRSVpES3qLdzQXMd4w0X5yp0e5Oz4=",
+    "ed25519": "XeTQbN9AShkYt/qdmdKW0kM5CY0Tz/VCrh3D79KAD24=",
+    "sealed": "U1Rng+EOatl/gg/+/uTGueLJvCYqjjK/PTQfF9mnB2UdYFcaxgG3ZoH1rP1/a2Zo6V9auDV88mILuAtOQkOpD6KTnLDjhLGbb88vaNW8khKyAFLYp0ou9EhfTHzvXss9oPWrf89yVVs="
+  }
+}

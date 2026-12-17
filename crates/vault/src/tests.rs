@@ -1494,3 +1494,43 @@ fn read_only_v2_opens_without_migrating() {
     Vault::unlock(dir.path(), PW).unwrap();
     assert_eq!(header_version(dir.path()), 3);
 }
+
+/// Vault v2 scritto dal codice di `master` prima del v3 (dati finti, password
+/// nota): non da `v2_fixture`, che usa il codice corrente.
+#[test]
+fn real_v2_fixture_migrates_to_v3() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/v2");
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir(&src, dir.path());
+    let before = snapshot(dir.path());
+    assert_eq!(header_version(dir.path()), 2);
+
+    let mut v = Vault::unlock(dir.path(), "fixture-v2-password").unwrap();
+    assert!(v.open_warnings().is_empty(), "{:?}", v.open_warnings());
+    assert_eq!(header_version(dir.path()), 3);
+    let after = snapshot(dir.path());
+    for (p, bytes) in &before {
+        if p != Path::new("vault.json") {
+            assert_eq!(after.get(p), Some(bytes), "{p:?}");
+        }
+    }
+    let names: Vec<&str> = v.data.nodes.iter().map(|n| n.name.as_str()).collect();
+    assert!(names.contains(&"Cliente finto") && names.contains(&"Produzione"), "{names:?}");
+    let cred = v.data.items.iter().find(|i| i.title == "Database finto").unwrap();
+    assert_eq!(cred.fields[0].value.as_str(), "segreto-finto-123");
+    assert!(v.data.items.iter().any(|i| i.title == "Nota personale"));
+    assert!(!v.data.items.iter().any(|i| i.title == "Da eliminare"));
+    let f = v.data.items.iter().find(|i| i.file.is_some()).unwrap().clone();
+    assert_eq!(v.read_file(&f.id).unwrap().as_slice(), b"contenuto del file finto");
+    assert_eq!(v.data.ai_keys.anthropic.as_str(), "chiave-api-finta");
+    assert_eq!(v.collections.len(), 2);
+
+    // dopo la migrazione si scrive ed elimina come in un v3 nato tale
+    let id = cred.id.clone();
+    let rev = v.written[&id].rev;
+    v.delete_item(&id).unwrap();
+    assert_eq!(read_tomb(&v, &v.written[&f.id].collection.clone(), &id).0, rev + 1);
+    drop(v);
+    let v = Vault::unlock(dir.path(), "fixture-v2-password").unwrap();
+    assert!(v.open_warnings().is_empty() && v.item(&id).is_err());
+}

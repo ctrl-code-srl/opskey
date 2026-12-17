@@ -1,0 +1,13 @@
+{
+  "id": "9a478bd0-07fb-425c-af3c-bb9bc34c74cf",
+  "grants": [
+    {
+      "recipient": "yujcVjIVeW3+4XPRSVpES3qLdzQXMd4w0X5yp0e5Oz4=",
+      "enc": "C4337ICQ4ptDPvqBWqF2TzrWbJWwzAxLMuOAAzSy/jc=",
+      "ct": "VCWrqtb+VtHs3kBHBtgUBbg4DivDUIAG7dNXcIwgvYqIW2GkMXLh+Mkzv33HPBmb",
+      "signer": "XeTQbN9AShkYt/qdmdKW0kM5CY0Tz/VCrh3D79KAD24=",
+      "sig": "vCaSDxbU/X/3h4rDvhRvnOcfxZTR7pGYbLLsydFeoFapyULJxfncCdBUww8fjVsZEtXat2+V2kNHwogkaxluBA=="
+    }
+  ],
+  "meta": "mcyWVDtGbHvjkfxatMkI1WOfChROjRI5SkkSl8nzicH3ic4ZMef9slU1llPBebKM1tTwg73+segh9j3rOleCeeublnLVr+2qK2+LDCoDftRNTVJikI6E"
+}
