@@ -102,11 +102,7 @@ export const useApp = defineStore("app", () => {
     await api.lock();
     unlocked.value = false;
     notice.value = "";
-    tunnels.value = []; // il backend li chiude al blocco
-    tabs.value = [];
-    chats.value = {};
-    layout.value = null;
-    focusedGroup.value = null;
+    // schede, layout, chat e tunnel restano: le sessioni sopravvivono al blocco
     selected.value = null;
     snap.value = { nodes: [], items: [], settings: snap.value.settings };
   }

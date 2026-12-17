@@ -133,12 +133,8 @@ async fn vault_unlock(app: AppHandle, state: State<'_, AppState>, password: Stri
 #[tauri::command]
 fn vault_lock(app: AppHandle, state: State<AppState>) {
     clear_clipboard(&app, None);
+    // terminali, SFTP e tunnel restano aperti: sono già autenticati e non leggono più il vault
     state.vault.lock().unwrap().take();
-    for (_, s) in state.terms.lock().unwrap().drain() {
-        s.close();
-    }
-    state.sftp.lock().unwrap().clear();
-    state.tunnels.lock().unwrap().clear();
 }
 
 #[tauri::command]

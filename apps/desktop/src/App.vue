@@ -51,7 +51,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
   <div class="flex h-screen flex-col bg-background text-foreground">
   <TitleBar />
   <LockScreen v-if="!app.unlocked" class="min-h-0 flex-1" />
-  <div v-else class="flex min-h-0 flex-1">
+  <!-- v-show + inert: da bloccato le sessioni restano montate ma nascoste e non raggiungibili -->
+  <div v-show="app.unlocked" :inert="!app.unlocked" class="flex min-h-0 flex-1">
     <nav class="flex w-14 shrink-0 flex-col items-center gap-2 border-r border-border py-3" aria-label="Sezioni">
       <button
         v-for="n in nav"

@@ -29,7 +29,7 @@ pnpm build      # installer NSIS
 - I segreti restano nel backend: elenco e ricerca non li contengono, né il testo dei documenti (la ricerca nel testo la fa il backend e restituisce solo gli id). Le credenziali arrivano al frontend solo quando apri la voce.
 - Gli appunti si svuotano dopo N secondi se contengono ancora il segreto copiato.
 - SSH: alla prima connessione viene salvata l'impronta dell'host (TOFU). Se poi cambia, la connessione viene rifiutata. Con i jump host la verifica vale per ogni salto.
-- I tunnel locali ascoltano solo su 127.0.0.1 e si chiudono al blocco del vault e all'uscita; il frontend li avvia con l'id della voce, senza ricevere credenziali.
+- I tunnel locali ascoltano solo su 127.0.0.1 e si chiudono all'uscita (restano aperti, come i terminali, quando il vault si blocca); il frontend li avvia con l'id della voce, senza ricevere credenziali.
 - Kubeconfig: "Apri terminale kubectl" apre una shell locale con `KUBECONFIG` su un file scritto dal backend (nome casuale, prefisso `kubeconfig-` in una cartella `opskey-kube`): `0600` in una cartella `0700` su Unix (su Linux in `XDG_RUNTIME_DIR` se c'è), su Windows nella cartella temporanea del profilo utente, senza ACL aggiuntive. Il file si cancella alla chiusura della scheda, al blocco del vault e all'uscita; all'avvio si tolgono quelli rimasti.
 - Descrizione completa delle garanzie, del threat model e dei limiti noti: [`docs/SECURITY-WHITEPAPER.md`](docs/SECURITY-WHITEPAPER.md).
 - La password principale non si può recuperare.

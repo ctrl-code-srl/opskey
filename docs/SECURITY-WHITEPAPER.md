@@ -193,8 +193,12 @@ navigazione potrebbe mostrare una falsa schermata di sblocco.
 
 **Blocco automatico.** L'app parte bloccata. Si blocca con Ctrl+L e dopo N
 minuti senza input (predefinito 10, configurabile; l'interfaccia lo controlla).
-Il blocco elimina il vault dalla memoria del backend e chiude terminali, sessioni
-SFTP e tunnel; i kubeconfig temporanei vengono cancellati con le sessioni.
+Il blocco elimina il vault dalla memoria del backend e copre l'interfaccia con la
+schermata di sblocco. Terminali, sessioni SFTP e tunnel già aperti restano attivi
+(sono autenticati e non leggono più il vault) e tornano visibili allo sblocco;
+nel frattempo la loro interfaccia è nascosta e non riceve input. Chi ha accesso
+alla macchina non li vede né li usa senza password, ma le sessioni continuano a
+girare: per chiuderle si chiudono le schede o l'app.
 
 **Appunti.** Copiare un segreto lo scrive negli appunti di sistema e li svuota
 dopo N secondi (predefinito 30), solo se contengono ancora quel valore. Copia,
@@ -215,7 +219,7 @@ ha la sua voce e la sua impronta. La stessa verifica vale per SFTP, scansioni e
 tunnel (usano lo stesso collegamento). I jump host in ciclo sono rifiutati.
 
 **Tunnel.** Gli inoltri di porta locali ascoltano solo su `127.0.0.1` e si
-chiudono con la sessione SSH o con il blocco del vault. Un altro utente della stessa macchina può comunque
+chiudono con la sessione SSH, a mano o all'uscita; il blocco del vault non li chiude. Un altro utente della stessa macchina può comunque
 connettersi a una porta in ascolto su loopback.
 
 **Kubeconfig.** "Apri terminale kubectl" scrive il kubeconfig in un file

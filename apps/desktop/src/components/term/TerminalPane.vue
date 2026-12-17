@@ -61,6 +61,7 @@ onMounted(async () => {
       return false;
     }
     if (e.code === "KeyV") {
+      e.preventDefault(); // senza, segue anche l'evento paste nativo e il testo arriva due volte
       readText()
         .then((t) => t && term!.paste(t))
         .catch(() => {});
