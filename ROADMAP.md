@@ -39,6 +39,8 @@ Con prezzi così bassi la commissione del rivenditore (Paddle, Lemon Squeezy) pe
 
 ## Fase 1: account, sync e backup (piano Pro)
 
+Progetto tecnico: [`docs/CLOUD-DESIGN.md`](docs/CLOUD-DESIGN.md) (protocollo, chiavi, API, costi, piano a passi).
+
 - [ ] Registrazione e login con Cognito.
 - [ ] Sync cifrato voce per voce, con risoluzione dei conflitti per voce.
 - [ ] Backup su S3 con versioni e Object Lock.
