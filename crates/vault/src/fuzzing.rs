@@ -28,7 +28,9 @@ pub fn header(data: &[u8]) {
 
 fn kdf_params(k: &KdfParams) {
     let _ = unb64(&k.salt);
-    let _ = argon2::Params::new(k.m_kib, k.t, k.p, Some(32));
+    if k.check().is_ok() {
+        let _ = argon2::Params::new(k.m_kib, k.t, k.p, Some(32));
+    }
 }
 
 /// Blocco cifrato (`nonce || ct+tag`): il primo byte dà la lunghezza dell'AAD.

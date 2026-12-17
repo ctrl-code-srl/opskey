@@ -685,7 +685,7 @@ impl Vault {
             return vec![];
         }
         let hit = |i: &&Item| {
-            let c = i.content.to_lowercase();
+            let c = zeroize::Zeroizing::new(i.content.to_lowercase());
             terms.iter().all(|t| c.contains(t))
         };
         self.data.items.iter().filter(hit).map(|i| i.id.clone()).collect()

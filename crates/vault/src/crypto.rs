@@ -54,7 +54,7 @@ const T_RANGE: std::ops::RangeInclusive<u32> = 2..=10;
 const P_RANGE: std::ops::RangeInclusive<u32> = 1..=16;
 
 impl KdfParams {
-    fn check(&self) -> Result<(), Error> {
+    pub(crate) fn check(&self) -> Result<(), Error> {
         if M_KIB_RANGE.contains(&self.m_kib) && T_RANGE.contains(&self.t) && P_RANGE.contains(&self.p) {
             return Ok(());
         }

@@ -150,7 +150,7 @@ pub fn inspect_key(private_key: &str, passphrase: &str) -> Result<SshKey, String
     Ok(SshKey {
         algorithm: key.algorithm().to_string(),
         public_key: key.public_key().to_openssh().map_err(|e| e.to_string())?,
-        private_key: (private_key.trim().to_string() + "\n").into(),
+        private_key: format!("{}\n", private_key.trim()).into(),
         passphrase: passphrase.into(),
         fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
     })
