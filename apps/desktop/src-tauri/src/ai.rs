@@ -26,8 +26,8 @@ fn config(app: &AppHandle, state: &AppState) -> Res<ProviderConfig> {
         let kind = ProviderKind::from_id(&ai.provider)
             .ok_or_else(|| opskey_vault::Error::Invalid("assistente AI non configurato (Impostazioni)".into()))?;
         let api_key = match kind {
-            ProviderKind::Anthropic => Some(v.data.ai_keys.anthropic.clone()),
-            ProviderKind::OpenAi => Some(v.data.ai_keys.openai.clone()).filter(|k| !k.is_empty()),
+            ProviderKind::Anthropic => Some(v.data.ai_keys.anthropic.to_string()),
+            ProviderKind::OpenAi => Some(v.data.ai_keys.openai.to_string()).filter(|k| !k.is_empty()),
             _ => None,
         };
         Ok(ProviderConfig {
@@ -261,7 +261,7 @@ pub fn ai_key_set(state: State<AppState>, provider: String, key: String) -> Res<
             "openai" => &mut v.data.ai_keys.openai,
             _ => return Err(opskey_vault::Error::Invalid("provider senza chiave API".into())),
         };
-        *slot = key.trim().to_owned();
+        *slot = key.trim().into();
         v.save()
     })
 }

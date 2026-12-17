@@ -15,7 +15,7 @@ fn item(kind: ItemKind, title: &str) -> Item {
         fields: vec![],
         key: None,
         server: None,
-        content: String::new(),
+        content: Secret::default(),
         file: None,
         updated_at: 0,
         secret_changed_at: 0,
@@ -1043,4 +1043,16 @@ fn tampered_kdf_params_are_rejected_in_v1_migration() {
     tamper_kdf(dir.path(), u32::MAX, 3, 1);
     assert!(matches!(Vault::unlock(dir.path(), PW), Err(Error::Invalid(_))));
     assert!(!dir.path().join("v2-staging").exists() || fs::read_dir(dir.path().join("v2-staging")).unwrap().next().is_none());
+}
+
+#[test]
+fn secrets_keep_plain_json_and_hide_in_debug() {
+    let mut it = item(ItemKind::Credential, "c");
+    it.fields.push(Field { name: "password".into(), value: "s3cr3t".into(), secret: true });
+    it.content = "nota".into();
+    let json = serde_json::to_value(&it).unwrap();
+    assert_eq!((json["fields"][0]["value"].as_str(), json["content"].as_str()), (Some("s3cr3t"), Some("nota")));
+    let back: Item = serde_json::from_value(json).unwrap();
+    assert_eq!(back.fields[0].value, "s3cr3t");
+    assert!(!format!("{it:?}").contains("s3cr3t"));
 }

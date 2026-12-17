@@ -1,6 +1,58 @@
 //! Contenuto del vault: albero libero (gruppo, cliente, brand, progetto) e voci.
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
+
+/// Valore segreto in chiaro (password, chiave privata, kubeconfig, testo): si
+/// azzera quando esce di scena, così il buffer liberato non lo conserva. In JSON
+/// è una stringa normale; `Debug` non lo mostra. Le copie fatte fuori da questo
+/// tipo (riallocazioni, serde, IPC verso la webview) restano: vedi `FORMAT.md`.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl std::ops::Deref for Secret {
+    type Target = String;
+    fn deref(&self) -> &String {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Secret {
+    fn deref_mut(&mut self) -> &mut String {
+        &mut self.0
+    }
+}
+
+impl From<String> for Secret {
+    fn from(s: String) -> Self {
+        Secret(s)
+    }
+}
+
+impl From<&str> for Secret {
+    fn from(s: &str) -> Self {
+        Secret(s.to_string())
+    }
+}
+
+impl PartialEq<&str> for Secret {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() { "\"\"" } else { "<segreto>" })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,7 +200,7 @@ pub struct Container {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Field {
     pub name: String,
-    pub value: String,
+    pub value: Secret,
     #[serde(default)]
     pub secret: bool,
 }
@@ -159,8 +211,8 @@ pub struct SshKey {
     pub algorithm: String,
     pub public_key: String,
     /// Formato OpenSSH; cifrata con `passphrase` se questa non è vuota.
-    pub private_key: String,
-    pub passphrase: String,
+    pub private_key: Secret,
+    pub passphrase: Secret,
     pub fingerprint: String,
 }
 
@@ -170,7 +222,7 @@ pub struct Server {
     pub host: String,
     pub port: u16,
     pub username: String,
-    pub password: String,
+    pub password: Secret,
     /// Voce `ssh_key` da usare al posto (o prima) della password.
     pub key_item_id: Option<String>,
     /// Impronta SHA256 della chiave host accettata al primo collegamento (TOFU).
@@ -196,7 +248,7 @@ impl Default for Server {
             host: String::new(),
             port: 22,
             username: String::new(),
-            password: String::new(),
+            password: Secret::default(),
             key_item_id: None,
             host_key: String::new(),
             os: None,
@@ -213,7 +265,7 @@ impl Default for Server {
 #[serde(default)]
 pub struct Kubeconfig {
     /// YAML completo: segreto (token e certificati client).
-    pub config: String,
+    pub config: Secret,
     /// Contesto da usare quando non se ne sceglie uno; `None` = `current-context` del file.
     pub default_context: Option<String>,
     /// Nomi dei contesti, ricavati dal backend a ogni salvataggio: non segreti.
@@ -322,7 +374,7 @@ pub struct Item {
     pub kube: Option<Kubeconfig>,
     /// Testo markdown (documenti) o note libere.
     #[serde(default)]
-    pub content: String,
+    pub content: Secret,
     /// Il contenuto del file sta cifrato in `blobs/<id>.enc`.
     #[serde(default)]
     pub file: Option<FileMeta>,
@@ -403,8 +455,8 @@ pub struct AiSettings {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiKeys {
-    pub anthropic: String,
-    pub openai: String,
+    pub anthropic: Secret,
+    pub openai: Secret,
 }
 
 impl std::fmt::Debug for AiKeys {

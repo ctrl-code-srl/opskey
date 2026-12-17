@@ -120,7 +120,7 @@ pub async fn connect(server: &Server, key: Option<&SshKey>, via: Option<&Handle>
             .success();
     }
     if !authed && !server.password.is_empty() {
-        authed = handle.authenticate_password(user, server.password.clone()).await.map_err(|e| e.to_string())?.success();
+        authed = handle.authenticate_password(user, server.password.to_string()).await.map_err(|e| e.to_string())?.success();
     }
     if !authed {
         return Err("autenticazione rifiutata dal server".into());
@@ -150,8 +150,8 @@ pub fn inspect_key(private_key: &str, passphrase: &str) -> Result<SshKey, String
     Ok(SshKey {
         algorithm: key.algorithm().to_string(),
         public_key: key.public_key().to_openssh().map_err(|e| e.to_string())?,
-        private_key: private_key.trim().to_string() + "\n",
-        passphrase: passphrase.to_string(),
+        private_key: (private_key.trim().to_string() + "\n").into(),
+        passphrase: passphrase.into(),
         fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
     })
 }
@@ -163,8 +163,8 @@ fn describe(key: &PrivateKey, algorithm: &str, passphrase: &str, rng: &mut rand:
     Ok(SshKey {
         algorithm: algorithm.to_string(),
         public_key,
-        private_key: stored.to_openssh(LineEnding::LF).map_err(|e| e.to_string())?.to_string(),
-        passphrase: passphrase.to_string(),
+        private_key: stored.to_openssh(LineEnding::LF).map_err(|e| e.to_string())?.as_str().into(),
+        passphrase: passphrase.into(),
         fingerprint,
     })
 }

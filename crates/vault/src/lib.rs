@@ -799,7 +799,7 @@ impl Vault {
             fields: vec![],
             key: None,
             server: None,
-            content: String::new(),
+            content: Secret::default(),
             file: Some(FileMeta { name, size: bytes.len() as u64 }),
             updated_at: now(),
             secret_changed_at: 0,

@@ -55,7 +55,7 @@ fn clear_clipboard(app: &AppHandle, only_gen: Option<u64>) {
         return;
     }
     clip.last = None;
-    if app.clipboard().read_text().is_ok_and(|t| clip.hasher.hash_one(&t) == hash) {
+    if app.clipboard().read_text().map(zeroize::Zeroizing::new).is_ok_and(|t| clip.hasher.hash_one(&*t) == hash) {
         let _ = app.clipboard().write_text("");
     }
 }
@@ -64,11 +64,12 @@ fn clear_clipboard(app: &AppHandle, only_gen: Option<u64>) {
 #[tauri::command]
 fn clipboard_copy(app: AppHandle, state: State<AppState>, text: String, clear_after: u64) -> Res<()> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
+    let text = zeroize::Zeroizing::new(text);
     app.clipboard().write_text(text.as_str()).map_err(err)?;
     let mut clip = state.clip.lock().unwrap();
     clip.seq += 1;
     let seq = clip.seq;
-    let hash = clip.hasher.hash_one(&text);
+    let hash = clip.hasher.hash_one(&*text);
     clip.last = (clear_after > 0).then_some((seq, hash));
     drop(clip);
     if clear_after > 0 {
@@ -343,7 +344,7 @@ struct KubeTarget {
 fn kube_file(state: &AppState, t: &KubeTarget) -> Res<kube::KubeFile> {
     let config = with_vault(state, |v| {
         let it = v.item(&t.item_id)?;
-        it.kube.as_ref().map(|k| zeroize::Zeroizing::new(k.config.clone())).ok_or(opskey_vault::Error::Invalid(format!("«{}» non è un kubeconfig", it.title)))
+        it.kube.as_ref().map(|k| k.config.clone()).ok_or(opskey_vault::Error::Invalid(format!("«{}» non è un kubeconfig", it.title)))
     })?;
     let content = zeroize::Zeroizing::new(kube::with_context(&config, t.context.as_deref())?);
     kube::write(&kube::dir(), &content).map_err(|e| format!("file temporaneo del kubeconfig: {e}"))

@@ -108,7 +108,9 @@ pub(crate) fn from_v1(dir: &Path, password: &str) -> Result<Vault> {
     // 2. verifica: si riapre con la password e contiene esattamente i dati v1
     let check = Vault::open(&staging, password)?;
     let mismatch = || Error::Invalid("migrazione al formato v2 non verificata: il vault v1 resta in uso".into());
-    if serde_json::to_value(&check.data)? != serde_json::to_value(&data)? {
+    // confronto sui byte JSON (ordine dei campi deterministico) in buffer azzerati al drop
+    let json = |d: &VaultData| -> Result<Zeroizing<Vec<u8>>> { Ok(Zeroizing::new(serde_json::to_vec(d)?)) };
+    if json(&check.data)? != json(&data)? {
         return Err(mismatch());
     }
     for id in files.iter().filter(|id| !skipped.contains(id)) {
