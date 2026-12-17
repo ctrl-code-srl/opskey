@@ -30,10 +30,9 @@ async function submit() {
   busy.value = true;
   try {
     if (exists.value) {
-      const skipped = await api.unlock(password.value);
-      if (skipped.length) {
-        app.notice = `Migrazione del vault: ${skipped.length === 1 ? "il contenuto di questo allegato non è stato migrato" : "il contenuto di questi allegati non è stato migrato"} (file mancante o illeggibile): ${skipped.join(", ")}. Gli originali restano nella cartella v1-backup del vault.`;
-      }
+      // avvisi già scritti dal backend (allegati non migrati, file del vault ignorati)
+      const notices = await api.unlock(password.value);
+      if (notices.length) app.notice = notices.join(" ");
     } else await api.create(password.value);
     password.value = confirm.value = "";
     await app.afterUnlock();

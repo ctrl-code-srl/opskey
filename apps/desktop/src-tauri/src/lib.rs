@@ -121,14 +121,24 @@ async fn vault_create(app: AppHandle, state: State<'_, AppState>, password: Stri
     Ok(())
 }
 
-/// Titoli delle voci file migrate dal v1 senza contenuto (la lista vale solo per lo sblocco che ha migrato).
+/// Avvisi per l'utente dopo lo sblocco: allegati non migrati dal v1 (solo per lo
+/// sblocco che ha migrato) e file del vault ignorati perché estranei o illeggibili.
 #[tauri::command]
 async fn vault_unlock(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<Vec<String>> {
     let dir = vault_dir(&app)?;
     let v = tauri::async_runtime::spawn_blocking(move || Vault::unlock(&dir, &password)).await.map_err(err)?.map_err(err)?;
-    let skipped = v.migration_skipped_files().iter().map(|id| v.item(id).map(|i| i.title.clone()).unwrap_or_else(|_| id.clone())).collect();
+    let skipped: Vec<String> = v.migration_skipped_files().iter().map(|id| v.item(id).map(|i| i.title.clone()).unwrap_or_else(|_| id.clone())).collect();
+    let mut notices = Vec::new();
+    if !skipped.is_empty() {
+        let what = if skipped.len() == 1 { "il contenuto di questo allegato non è stato migrato" } else { "il contenuto di questi allegati non è stato migrato" };
+        notices.push(format!(
+            "Migrazione del vault: {what} (file mancante o illeggibile): {}. Gli originali restano nella cartella v1-backup del vault.",
+            skipped.join(", ")
+        ));
+    }
+    notices.extend(v.open_warnings().iter().cloned());
     *state.vault.lock().unwrap() = Some(v);
-    Ok(skipped)
+    Ok(notices)
 }
 
 #[tauri::command]
