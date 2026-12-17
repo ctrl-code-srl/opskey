@@ -49,9 +49,9 @@ impl Drop for MigrationLock {
 }
 
 #[derive(Deserialize)]
-struct HeaderV1 {
-    kdf: KdfParams,
-    wrapped_dek: String,
+pub(crate) struct HeaderV1 {
+    pub(crate) kdf: KdfParams,
+    pub(crate) wrapped_dek: String,
 }
 
 /// Dati e DEK di un vault v1 (la DEK serve per i blob).

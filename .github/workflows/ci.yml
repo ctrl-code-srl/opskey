@@ -41,6 +41,29 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
 
+  fuzz:
+    name: fuzz vault (60 s per target)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # `+nightly` ha la precedenza su rust-toolchain.toml (stable)
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/vault/fuzz
+      - run: cargo install cargo-fuzz --locked
+      - name: Esegue ogni target
+        working-directory: crates/vault
+        run: |
+          for t in header sealed_block grant keyring_bytes records; do
+            cargo +nightly fuzz run "$t" -- -max_total_time=60 -rss_limit_mb=2048
+          done
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: crates/vault/fuzz/artifacts
+
   deny:
     name: cargo deny
     runs-on: ubuntu-latest

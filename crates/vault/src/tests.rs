@@ -879,3 +879,131 @@ fn kubeconfig_is_redacted_and_old_items_still_load() {
     let old: Item = serde_json::from_str(r#"{"id":"a","node_id":null,"kind":"credential","title":"t"}"#).unwrap();
     assert!(old.kube.is_none());
 }
+
+// --- robustezza su input non fidati (vedi `fuzzing.rs` e `fuzz/`) ---
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dest = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &dest);
+        } else {
+            fs::copy(e.path(), dest).unwrap();
+        }
+    }
+}
+
+fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            files_under(&p, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+/// Versioni alterate di `orig`: troncamenti e byte invertiti in punti sparsi.
+fn mutations(orig: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = vec![vec![], orig[..orig.len() / 2].to_vec(), orig[..orig.len() - 1].to_vec()];
+    for k in 0..5 {
+        let mut m = orig.to_vec();
+        let i = orig.len() * k / 5 + k;
+        m[i.min(orig.len() - 1)] ^= 0x55;
+        out.push(m);
+    }
+    out
+}
+
+#[test]
+fn corrupted_v2_files_give_errors_not_panics() {
+    let base = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(base.path(), PW).unwrap();
+    let mut it = item(ItemKind::Credential, "x");
+    it.fields.push(Field { name: "p".into(), value: "s".into(), secret: true });
+    v.save_item(it).unwrap();
+    v.import_file(None, "a.bin".into(), b"contenuto").unwrap();
+    drop(v);
+
+    let mut files = vec![];
+    for sub in ["collections", "entries", "blobs"] {
+        files_under(&base.path().join(sub), &mut files);
+    }
+    assert!(files.len() >= 4);
+    for f in files {
+        let rel = f.strip_prefix(base.path()).unwrap().to_path_buf();
+        let orig = fs::read(&f).unwrap();
+        for (n, m) in mutations(&orig).into_iter().enumerate() {
+            let work = tempfile::tempdir().unwrap();
+            copy_dir(base.path(), work.path());
+            fs::write(work.path().join(&rel), &m).unwrap();
+            let opened = Vault::unlock(work.path(), PW);
+            if rel.starts_with("blobs") {
+                let v = opened.unwrap();
+                let id = v.data.items.iter().find(|i| i.file.is_some()).unwrap().id.clone();
+                assert!(v.read_file(&id).is_err(), "{rel:?} mutazione {n}");
+            } else if n < 3 {
+                // JSON troncato: errore, mai Ok
+                assert!(opened.is_err(), "{rel:?} mutazione {n}");
+            }
+        }
+    }
+}
+
+#[test]
+fn corrupted_v1_files_give_errors_not_panics() {
+    let base = tempfile::tempdir().unwrap();
+    v1_fixture(base.path());
+    for name in ["data.enc", "blobs/i-file.enc"] {
+        let orig = fs::read(base.path().join(name)).unwrap();
+        for m in mutations(&orig) {
+            let work = tempfile::tempdir().unwrap();
+            copy_dir(base.path(), work.path());
+            fs::write(work.path().join(name), &m).unwrap();
+            let r = Vault::unlock(work.path(), PW);
+            if name == "data.enc" {
+                assert!(r.is_err());
+            }
+        }
+    }
+}
+
+/// Header alterati: solo parsing e validazione, mai Argon2 (un `m_kib` enorme
+/// userebbe GB: il tetto ai parametri è un altro lavoro).
+#[test]
+fn malformed_headers_and_records_do_not_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    Vault::create(dir.path(), PW).unwrap();
+    let real = fs::read(dir.path().join("vault.json")).unwrap();
+    for m in mutations(&real) {
+        fuzzing::header(&m);
+        fuzzing::records(&m);
+    }
+    let cases: &[&[u8]] = &[
+        b"", b"{", b"null", b"[]", b"\xff\xfe", b"{\"version\":2}", b"{\"version\":99999999999999999999}",
+        br#"{"version":2,"kdf":{"salt":"!!","m_kib":4294967295,"t":4294967295,"p":0},"keyring":{"x25519":"","ed25519":"","sealed":"="}}"#,
+        br#"{"version":1,"kdf":{"salt":"","m_kib":0,"t":0,"p":0},"wrapped_dek":"AAAA"}"#,
+        br#"{"id":"../x","grants":[{"recipient":"","enc":"","ct":"","signer":"","sig":""}],"meta":"AA=="}"#,
+        br#"{"id":"a","collection":"b","rev":18446744073709551615,"modified":1,"ct":"/////w=="}"#,
+        br#"{"t":"item","v":{}}"#, br#"{"t":"zzz"}"#,
+    ];
+    for c in cases {
+        fuzzing::header(c);
+        fuzzing::grant(c);
+        fuzzing::records(c);
+        fuzzing::keyring_bytes(c);
+        fuzzing::sealed_block(c);
+    }
+    // lunghezze assurde: nessun blocco cifrato lungo quanto dichiarato
+    fuzzing::sealed_block(&[255; 8]);
+    fuzzing::keyring_bytes(&[0; 63]);
+    fuzzing::keyring_bytes(&[0; 65]);
+    // un header con salt non base64 non arriva a derivare chiavi
+    let bad = KdfParams { salt: "***".into(), m_kib: 8, t: 1, p: 1 };
+    assert!(crypto::derive_key("x", &bad).is_err());
+    // lunghezza dei campi cifrati inferiore al nonce
+    assert!(crypto::open(&crypto::random_key(), b"", &[0; 23]).is_err());
+}

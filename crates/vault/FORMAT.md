@@ -223,6 +223,10 @@ sovrascrive ogni file con zeri, lo porta su disco e lo rimuove, poi rimuove le
 cartelle; su SSD e file system copy-on-write la sovrascrittura non garantisce
 che i blocchi vecchi spariscano dal supporto.
 
+## Fuzzing
+
+Il parser di ciò che si legge dal disco si fuzza con cargo-fuzz: istruzioni in `fuzz/README.md`.
+
 ## Limiti noti
 
 - Le eliminazioni tolgono il file della voce: per il sync serviranno lapidi

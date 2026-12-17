@@ -18,6 +18,8 @@ mod crypto;
 mod migrate;
 pub mod model;
 pub mod security;
+#[doc(hidden)]
+pub mod fuzzing;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;

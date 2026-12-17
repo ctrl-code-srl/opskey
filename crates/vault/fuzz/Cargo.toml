@@ -1,0 +1,54 @@
+[package]
+name = "opskey-vault-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# crate fuori dal workspace principale: cargo-fuzz richiede nightly
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libFuzzer: unico motore di fuzzing; non entra in nessuna build dell'app
+libfuzzer-sys = "0.4"
+opskey-vault = { path = ".." }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "header"
+path = "fuzz_targets/header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sealed_block"
+path = "fuzz_targets/sealed_block.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "grant"
+path = "fuzz_targets/grant.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keyring_bytes"
+path = "fuzz_targets/keyring_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "records"
+path = "fuzz_targets/records.rs"
+test = false
+doc = false
+bench = false
