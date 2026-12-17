@@ -60,7 +60,21 @@ fn weak_password_and_tampered_data_are_rejected() {
         ct[last] ^= 1;
         env.ct = b64(&ct);
     });
-    assert!(matches!(Vault::unlock(dir.path(), PW), Err(Error::Decrypt)));
+    assert_unreadable(dir.path(), &doc.id);
+}
+
+/// La voce alterata non si carica, si segnala e il suo file resta identico
+/// anche dopo un salvataggio.
+fn assert_unreadable(dir: &Path, id: &str) {
+    let path = dir.join("entries").join(format!("{id}.json"));
+    let raw = fs::read(&path).unwrap();
+    let mut v = Vault::unlock(dir, PW).unwrap();
+    assert!(v.item(id).is_err() && !v.data.nodes.iter().any(|n| n.id == id), "{id} caricata");
+    assert!(v.open_warnings().iter().any(|w| w.contains(id)), "{:?}", v.open_warnings());
+    v.save_item(item(ItemKind::Document, "altro")).unwrap();
+    v.data.settings.auto_lock_minutes += 1;
+    v.save().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), raw);
 }
 
 #[test]
@@ -479,7 +493,7 @@ fn v2_roundtrip_one_file_per_entry() {
     drop(v);
 
     let header: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
-    assert_eq!(header["version"], 2);
+    assert_eq!(header["version"], 3);
     // una voce per file: due voci, un nodo, le impostazioni
     assert_eq!(fs::read_dir(dir.path().join("entries")).unwrap().count(), 4);
     for needle in [&b"gruppo-segreto"[..], b"pw-del-db", b"nota.txt", b"contenuto riservato", b"SEGRETA"] {
@@ -520,7 +534,7 @@ fn tampered_or_swapped_blocks_fail() {
 
     // metadati in chiaro alterati: la revisione è nell'AAD
     tamper_entry(dir.path(), &a.id, |env| env.rev += 1);
-    assert!(matches!(Vault::unlock(dir.path(), PW), Err(Error::Decrypt)));
+    assert_unreadable(dir.path(), &a.id);
     restore();
 
     // il contenuto di una voce copiato sotto un'altra
@@ -528,10 +542,10 @@ fn tampered_or_swapped_blocks_fail() {
     let eb = dir.path().join("entries").join(format!("{}.json", b.id));
     let ct_a: Envelope = serde_json::from_slice(&fs::read(&ea).unwrap()).unwrap();
     tamper_entry(dir.path(), &b.id, |env| env.ct = ct_a.ct.clone());
-    assert!(Vault::unlock(dir.path(), PW).is_err());
+    assert_unreadable(dir.path(), &b.id);
     restore();
     fs::copy(&ea, &eb).unwrap(); // file intero: l'id nel file non coincide col nome
-    assert!(matches!(Vault::unlock(dir.path(), PW), Err(Error::Corrupt)));
+    assert_unreadable(dir.path(), &b.id);
     restore();
 
     // blob alterato: la voce si apre, il file no
@@ -698,7 +712,7 @@ fn v1_vault_is_migrated_on_unlock() {
     drop(v);
 
     let header: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
-    assert_eq!(header["version"], 2);
+    assert_eq!(header["version"], 3);
     // v1 archiviato, non più in uso; niente cartella di appoggio
     assert!(!dir.path().join("data.enc").exists());
     assert!(!dir.path().join("blobs").join("i-file.enc").exists());
@@ -723,7 +737,7 @@ fn interrupted_migration_loses_nothing() {
         assert!(Vault::unlock(dir.path(), PW).is_err(), "passo {step}");
         migrate::FAIL_AT.with(|f| f.set(0));
         let header: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
-        assert_eq!(header["version"], if step < 6 { 1 } else { 2 }, "passo {step}");
+        assert_eq!(header["version"], if step < 6 { 1 } else { 3 }, "passo {step}");
 
         let v = Vault::unlock(dir.path(), PW).unwrap();
         same_data(&v.data, &data);
@@ -945,8 +959,11 @@ fn corrupted_v2_files_give_errors_not_panics() {
                 let v = opened.unwrap();
                 let id = v.data.items.iter().find(|i| i.file.is_some()).unwrap().id.clone();
                 assert!(v.read_file(&id).is_err(), "{rel:?} mutazione {n}");
+            } else if rel.starts_with("entries") {
+                // voce rovinata: il vault si apre, la voce si segnala
+                assert!(!opened.unwrap().open_warnings().is_empty(), "{rel:?} mutazione {n}");
             } else if n < 3 {
-                // JSON troncato: errore, mai Ok
+                // collezione troncata: errore, mai Ok
                 assert!(opened.is_err(), "{rel:?} mutazione {n}");
             }
         }
@@ -1055,4 +1072,301 @@ fn secrets_keep_plain_json_and_hide_in_debug() {
     let back: Item = serde_json::from_value(json).unwrap();
     assert_eq!(back.fields[0].value, "s3cr3t");
     assert!(!format!("{it:?}").contains("s3cr3t"));
+}
+
+// --- v3: lapidi, migrazione v2→v3, lettura tollerante ---
+
+fn header_version(dir: &Path) -> serde_json::Value {
+    serde_json::from_slice::<serde_json::Value>(&fs::read(dir.join("vault.json")).unwrap()).unwrap()["version"].clone()
+}
+
+/// Vault v2: stessa struttura del v3 senza `tombstones/` e con `version: 2`.
+fn v2_fixture(dir: &Path) -> VaultData {
+    let mut v = Vault::create(dir, PW).unwrap();
+    let g = v.save_node(node(None, NodeKind::Client, "cliente")).unwrap();
+    let mut it = item(ItemKind::Credential, "db");
+    it.node_id = Some(g.id.clone());
+    it.fields.push(Field { name: "password".into(), value: "pw".into(), secret: true });
+    v.save_item(it).unwrap();
+    v.import_file(Some(g.id.clone()), "a.txt".into(), b"allegato").unwrap();
+    v.create_collection(&g.id).unwrap();
+    let data = v.data.clone();
+    drop(v);
+    fs::remove_dir_all(dir.join("tombstones")).unwrap();
+    let mut h: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("vault.json")).unwrap()).unwrap();
+    h["version"] = 2.into();
+    fs::write(dir.join("vault.json"), serde_json::to_vec_pretty(&h).unwrap()).unwrap();
+    data
+}
+
+/// Lapide decifrata dal disco: `(rev, contenuto)`.
+fn read_tomb(v: &Vault, collection: &str, id: &str) -> (u64, serde_json::Value) {
+    let raw = fs::read(v.tombstone_file(collection, id)).unwrap();
+    let (env, plain, body) = open_envelope(&v.collections, id, &raw).unwrap();
+    assert!(matches!(body, Body::Deleted));
+    assert_eq!(env.collection, collection);
+    (env.rev, serde_json::from_slice(&plain).unwrap())
+}
+
+#[test]
+fn v2_vault_becomes_v3_without_touching_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = v2_fixture(dir.path());
+    let before = snapshot(dir.path());
+
+    // password errata: nessun file toccato
+    assert!(matches!(Vault::unlock(dir.path(), "wrong password!"), Err(Error::WrongPassword)));
+    assert_eq!(snapshot(dir.path()), before);
+
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    same_data(&v.data, &data);
+    let f = data.items.iter().find(|i| i.file.is_some()).unwrap();
+    assert_eq!(v.read_file(&f.id).unwrap().as_slice(), b"allegato");
+    drop(v);
+    assert_eq!(header_version(dir.path()), 3);
+    assert!(dir.path().join("tombstones").is_dir());
+    // cambia solo la versione nell'header: voci, collezioni e blob identici
+    let after = snapshot(dir.path());
+    for (p, bytes) in &before {
+        if p != Path::new("vault.json") {
+            assert_eq!(after.get(p), Some(bytes), "{p:?}");
+        }
+    }
+    let (mut hb, mut ha): (serde_json::Value, serde_json::Value) =
+        (serde_json::from_slice(&before[Path::new("vault.json")]).unwrap(), serde_json::from_slice(&after[Path::new("vault.json")]).unwrap());
+    hb["version"] = 3.into();
+    ha["version"] = 3.into();
+    assert_eq!(ha, hb);
+    // idempotente: il secondo sblocco non cambia nulla
+    let again = snapshot(dir.path());
+    same_data(&Vault::unlock(dir.path(), PW).unwrap().data, &data);
+    assert_eq!(snapshot(dir.path()), again);
+}
+
+#[test]
+fn interrupted_v2_migration_loses_nothing() {
+    for step in [11, 12] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = v2_fixture(dir.path());
+        migrate::FAIL_AT.with(|f| f.set(step));
+        assert!(Vault::unlock(dir.path(), PW).is_err(), "passo {step}");
+        migrate::FAIL_AT.with(|f| f.set(0));
+        assert_eq!(header_version(dir.path()), if step == 11 { 2 } else { 3 }, "passo {step}");
+        let v = Vault::unlock(dir.path(), PW).unwrap();
+        same_data(&v.data, &data);
+        assert!(v.open_warnings().is_empty(), "passo {step}");
+        assert_eq!(header_version(dir.path()), 3, "passo {step}");
+        assert!(!dir.path().join("migrate.lock").exists(), "passo {step}");
+    }
+}
+
+#[test]
+fn unknown_newer_version_is_refused_clearly() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Vault::create(dir.path(), PW).unwrap());
+    let before = snapshot(dir.path());
+    let mut h: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
+    h["version"] = 4.into();
+    fs::write(dir.path().join("vault.json"), serde_json::to_vec_pretty(&h).unwrap()).unwrap();
+    match Vault::unlock(dir.path(), PW) {
+        Err(Error::Invalid(m)) => assert!(m.contains("non supportata: 4") && m.contains("aggiorna"), "{m}"),
+        other => panic!("{:?}", other.err()),
+    }
+    // nessun file toccato oltre all'header alterato dal test
+    let after = snapshot(dir.path());
+    assert_eq!(after.len(), before.len());
+}
+
+#[test]
+fn delete_leaves_a_tombstone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let personal = v.personal();
+    let g = v.save_node(node(None, NodeKind::Group, "gruppo-eliminato")).unwrap();
+    let it = v.save_item(item(ItemKind::Document, "voce-eliminata")).unwrap();
+    let f = v.import_file(None, "f.bin".into(), b"x").unwrap();
+    let rev_it = v.written[&it.id].rev;
+    v.delete_item(&it.id).unwrap();
+    v.delete_item(&f.id).unwrap();
+    v.delete_node(&g.id).unwrap();
+
+    for id in [&it.id, &f.id, &g.id] {
+        assert!(!dir.path().join("entries").join(format!("{id}.json")).exists());
+        let (_, body) = read_tomb(&v, &personal, id);
+        assert_eq!(body, serde_json::json!({ "t": "deleted" }));
+    }
+    assert_eq!(read_tomb(&v, &personal, &it.id).0, rev_it + 1);
+    assert!(!v.blob_file(&personal, &f.id).exists());
+    // nulla in chiaro oltre a id e collezione
+    assert!(!disk_contains(dir.path(), b"voce-eliminata") && !disk_contains(dir.path(), b"gruppo-eliminato"));
+    drop(v);
+
+    // la lapide si rilegge allo sblocco
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.open_warnings().is_empty(), "{:?}", v.open_warnings());
+    assert_eq!(v.tombs[&it.id][&personal], rev_it + 1);
+    assert!(v.item(&it.id).is_err());
+}
+
+#[test]
+fn move_between_collections_leaves_tombstone_and_rev_grows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let personal = v.personal();
+    let g = v.save_node(node(None, NodeKind::Client, "c")).unwrap();
+    let mut it = item(ItemKind::Document, "d");
+    it.node_id = Some(g.id.clone());
+    let it = v.save_item(it).unwrap();
+    let f = v.import_file(Some(g.id.clone()), "f.bin".into(), b"bytes").unwrap();
+    assert_eq!(v.written[&it.id].rev, 1);
+
+    // il nodo diventa radice di una collezione: voce e file si spostano
+    let c = v.create_collection(&g.id).unwrap();
+    assert_eq!(v.written[&it.id].collection, c);
+    assert_eq!(v.written[&it.id].rev, 2);
+    assert_eq!(read_tomb(&v, &personal, &it.id).0, 2);
+    assert_eq!(read_tomb(&v, &personal, &f.id).0, 2);
+    assert_eq!(read_tomb(&v, &personal, &g.id).0, 2);
+    assert_eq!(v.read_file(&f.id).unwrap().as_slice(), b"bytes");
+
+    // di nuovo nella collezione personale: rev oltre la lapide, la lapide lì sparisce
+    let mut back = v.item(&it.id).unwrap().clone();
+    back.node_id = None;
+    v.save_item(back).unwrap();
+    assert_eq!(v.written[&it.id].collection, personal);
+    assert_eq!(v.written[&it.id].rev, 3);
+    assert!(!v.tombstone_file(&personal, &it.id).exists());
+    assert_eq!(read_tomb(&v, &c, &it.id).0, 3);
+
+    // eliminazione: rev oltre ogni lapide nota
+    v.delete_item(&it.id).unwrap();
+    assert_eq!(read_tomb(&v, &personal, &it.id).0, 4);
+    drop(v);
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    assert_eq!(v.tombs[&it.id], HashMap::from([(personal, 4), (c, 3)]));
+    assert_eq!(v.read_file(&f.id).unwrap().as_slice(), b"bytes");
+}
+
+#[test]
+fn interrupted_delete_keeps_the_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let personal = v.personal();
+    let it = v.save_item(item(ItemKind::Document, "d")).unwrap();
+    let entry = dir.path().join("entries").join(format!("{}.json", it.id));
+    let raw = fs::read(&entry).unwrap();
+    v.delete_item(&it.id).unwrap();
+    drop(v);
+    // interruzione fra la lapide e la rimozione della voce
+    fs::write(&entry, raw).unwrap();
+
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.item(&it.id).is_ok());
+    v.save().unwrap();
+    // riscritta oltre la lapide, che non serve più
+    assert_eq!(v.written[&it.id].rev, 3);
+    assert!(!v.tombstone_file(&personal, &it.id).exists());
+    drop(v);
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.item(&it.id).is_ok() && v.tombs.get(&it.id).is_none_or(|t| t.is_empty()));
+}
+
+#[test]
+fn conflict_copies_are_ignored_and_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let it = v.save_item(item(ItemKind::Document, "d")).unwrap();
+    let data = v.data.clone();
+    drop(v);
+    let entries = dir.path().join("entries");
+    let src = entries.join(format!("{}.json", it.id));
+    let copies = [format!("{} (copia in conflitto di pc 2026-12-17).json", it.id), format!("{}.sync-conflict-20261217-120000-ABCDEFG.json", it.id)];
+    for c in &copies {
+        fs::copy(&src, entries.join(c)).unwrap();
+    }
+    let before = snapshot(dir.path());
+
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    same_data(&v.data, &data);
+    assert_eq!(v.open_warnings().len(), 2, "{:?}", v.open_warnings());
+    for c in &copies {
+        assert!(v.open_warnings().iter().any(|w| w.contains(c.as_str())), "{c}");
+    }
+    // i file estranei non si toccano
+    v.save_item(item(ItemKind::Document, "altro")).unwrap();
+    let after = snapshot(dir.path());
+    for c in &copies {
+        let p = Path::new("entries").join(c);
+        assert_eq!(after.get(&p), before.get(&p));
+    }
+}
+
+#[test]
+fn trailing_padding_is_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let it = v.save_item(item(ItemKind::Document, "d")).unwrap();
+    let e = v.save_item(item(ItemKind::Document, "e")).unwrap();
+    v.delete_item(&e.id).unwrap();
+    let data = v.data.clone();
+    drop(v);
+    let mut files = vec![];
+    for sub in ["entries", "collections", "tombstones"] {
+        files_under(&dir.path().join(sub), &mut files);
+    }
+    files.push(dir.path().join("vault.json"));
+    for f in files {
+        let mut raw = fs::read(&f).unwrap();
+        raw.extend_from_slice(b"   \n\t  \r\n        ");
+        fs::write(&f, raw).unwrap();
+    }
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.open_warnings().is_empty(), "{:?}", v.open_warnings());
+    same_data(&v.data, &data);
+    assert!(v.item(&it.id).is_ok());
+}
+
+#[test]
+fn truncated_entries_and_tombstones_are_reported_not_fatal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let personal = v.personal();
+    let it = v.save_item(item(ItemKind::Document, "d")).unwrap();
+    let gone = v.save_item(item(ItemKind::Document, "e")).unwrap();
+    v.delete_item(&gone.id).unwrap();
+    drop(v);
+    for p in [dir.path().join("entries").join(format!("{}.json", it.id)), dir.path().join("tombstones").join(&personal).join(format!("{}.json", gone.id))] {
+        let raw = fs::read(&p).unwrap();
+        fs::write(&p, &raw[..raw.len() / 2]).unwrap();
+    }
+    assert_unreadable(dir.path(), &it.id);
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    assert_eq!(v.open_warnings().len(), 2, "{:?}", v.open_warnings());
+    assert!(v.open_warnings().iter().any(|w| w.contains(&gone.id)));
+
+    // impostazioni illeggibili: il file non si sovrascrive
+    let settings = dir.path().join("entries").join(format!("{SETTINGS_ID}.json"));
+    fs::write(&settings, b"{").unwrap();
+    assert_unreadable(dir.path(), SETTINGS_ID);
+}
+
+#[test]
+fn unreadable_node_does_not_move_its_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let g = v.save_node(node(None, NodeKind::Client, "c")).unwrap();
+    let mut it = item(ItemKind::Document, "d");
+    it.node_id = Some(g.id.clone());
+    let it = v.save_item(it).unwrap();
+    let c = v.create_collection(&g.id).unwrap();
+    drop(v);
+    fs::write(dir.path().join("entries").join(format!("{}.json", g.id)), b"").unwrap();
+
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.item(&it.id).is_ok());
+    // il figlio non trova più la radice: senza il blocco andrebbe nella collezione personale
+    v.written.get_mut(&it.id).unwrap().plain = Zeroizing::new(vec![]);
+    v.save().unwrap();
+    assert_eq!(v.written[&it.id].collection, c);
+    assert!(!v.tombstone_file(&c, &it.id).exists());
 }

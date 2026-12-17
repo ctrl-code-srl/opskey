@@ -13,7 +13,7 @@ fn test_keyring() -> Keyring {
     Keyring::from_secret_bytes(&[7u8; 64]).expect("64 byte")
 }
 
-/// `vault.json` v2 e v1: versione, parametri KDF, campi base64, sigillo.
+/// `vault.json` v3/v2 (stessa struttura) e v1: versione, parametri KDF, campi base64, sigillo.
 pub fn header(data: &[u8]) {
     let _ = serde_json::from_slice::<HeaderVersion>(data);
     if let Ok(h) = serde_json::from_slice::<Header>(data) {
@@ -54,7 +54,8 @@ pub fn keyring_bytes(data: &[u8]) {
 }
 
 /// Tutto ciò che si deserializza da JSON letto dal disco o uscito da una
-/// decifratura: file di collezione, envelope, corpo di voce, dati v1; più id.
+/// decifratura: file di collezione, envelope (anche delle lapidi, stesso
+/// formato), corpo di voce (anche `{"t":"deleted"}`), dati v1; più id.
 pub fn records(data: &[u8]) {
     let _ = serde_json::from_slice::<CollectionFile>(data);
     let _ = serde_json::from_slice::<CollectionMeta>(data);

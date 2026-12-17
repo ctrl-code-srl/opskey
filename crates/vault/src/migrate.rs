@@ -1,6 +1,13 @@
-//! Migrazione dal formato v1 (un solo `data.enc` cifrato con la DEK) al v2.
+//! Migrazioni dai formati precedenti al v3.
 //!
-//! Il vault v2 si costruisce in `v2-staging/`, si riapre e si confronta coi
+//! **v2 → v3** (`from_v2`): il v3 aggiunge solo `tombstones/`. Si crea la
+//! cartella e si riscrive l'header con `version: 3`; voci, collezioni e blob
+//! non si toccano. Ripetibile: un'interruzione lascia un v2 valido (al più con
+//! una cartella vuota che il v2 ignora) e allo sblocco successivo si rifà.
+//!
+//! **v1 → v3** (`from_v1`): dal formato v1 (un solo `data.enc` cifrato con la
+//! DEK) si passa direttamente al formato corrente (nel testo sotto "v2" indica
+//! le parti per voce, comuni a v2 e v3). Il vault nuovo si costruisce in `v2-staging/`, si riapre e si confronta coi
 //! dati v1; solo dopo le sue parti si spostano accanto a quelle v1 (nomi
 //! diversi) e la rinomina atomica dell'header v2 su `vault.json` fa da punto di
 //! non ritorno. Prima di quel punto l'header è v1 e i dati v1 sono intatti:
@@ -107,7 +114,7 @@ pub(crate) fn from_v1(dir: &Path, password: &str) -> Result<Vault> {
 
     // 2. verifica: si riapre con la password e contiene esattamente i dati v1
     let check = Vault::open(&staging, password)?;
-    let mismatch = || Error::Invalid("migrazione al formato v2 non verificata: il vault v1 resta in uso".into());
+    let mismatch = || Error::Invalid("migrazione al nuovo formato non verificata: il vault v1 resta in uso".into());
     // confronto sui byte JSON (ordine dei campi deterministico) in buffer azzerati al drop
     let json = |d: &VaultData| -> Result<Zeroizing<Vec<u8>>> { Ok(Zeroizing::new(serde_json::to_vec(d)?)) };
     if json(&check.data)? != json(&data)? {
@@ -148,9 +155,30 @@ pub(crate) fn from_v1(dir: &Path, password: &str) -> Result<Vault> {
     Ok(v)
 }
 
+pub(crate) fn from_v2(dir: &Path, password: &str) -> Result<Vault> {
+    let _lock = MigrationLock::acquire(dir)?;
+    // un'altra istanza può aver concluso la migrazione prima che avessimo il lock
+    if serde_json::from_slice::<HeaderVersion>(&fs::read(dir.join("vault.json"))?)?.version == 2 {
+        // password errata: si esce prima di toccare qualsiasi file
+        open_keyring(dir, password)?;
+        fs::create_dir_all(dir.join("tombstones"))?;
+        sync_dir(dir)?;
+        failpoint(11)?;
+        // punto di non ritorno: stesso header, solo la versione cambia
+        let mut header: Header = serde_json::from_slice(&fs::read(dir.join("vault.json"))?)?;
+        header.version = HEADER_VERSION;
+        write_atomic(&dir.join("vault.json"), &serde_json::to_vec_pretty(&header)?)?;
+        failpoint(12)?;
+    }
+    let v = Vault::open(dir, password)?;
+    // v2 nato da una migrazione v1 interrotta dopo il punto di non ritorno
+    let _ = archive_v1_leftovers(dir);
+    Ok(v)
+}
+
 /// Solo con header v1: toglie cartella di appoggio e parti v2 di un tentativo interrotto.
 fn remove_v2_leftovers(dir: &Path) -> Result<()> {
-    for sub in [STAGING, "entries", "collections"] {
+    for sub in [STAGING, "entries", "collections", "tombstones"] {
         remove_dir_if_exists(&dir.join(sub))?;
     }
     // i blob v2 stanno in sottocartelle per collezione, quelli v1 sono file
@@ -165,7 +193,7 @@ fn remove_v2_leftovers(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Con header v2: sposta in `v1-backup/` i dati v1 rimasti (migrazione appena
+/// Con header v2 o v3: sposta in `v1-backup/` i dati v1 rimasti (migrazione appena
 /// conclusa o interrotta dopo il punto di non ritorno). Non fa nulla se non ce ne sono.
 pub(crate) fn archive_v1_leftovers(dir: &Path) -> Result<()> {
     let backup = dir.join(BACKUP);
@@ -220,7 +248,7 @@ fn wipe_dir(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 thread_local! {
-    /// Passo a cui `from_v1` si interrompe nei test (0 = mai).
+    /// Passo a cui `from_v1` (1-6) o `from_v2` (11-12) si interrompe nei test (0 = mai).
     pub(crate) static FAIL_AT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 

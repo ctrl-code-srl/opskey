@@ -664,11 +664,21 @@ rilasciare subito.
 | 1 | **Nessuna lapide.** `save` elimina il file della voce; un'eliminazione non si distingue da un file mancante e non si propaga. | **v3**: all'eliminazione e allo spostamento fra collezioni si scrive `tombstones/<collezione>/<id>.json`, una busta normale con contenuto `{"t":"deleted"}` e `rev + 1`. `entries/` continua a contenere solo voci vive. Migrazione v2→v3: si riscrive l'header con `version: 3` e si crea la cartella; le voci non si toccano. |
 | 2 | **`rev` è un contatore locale** (`precedente + 1`): due dispositivi producono la stessa `rev` con contenuti diversi, entrambi validi. | Nessun cambio di formato. Una versione si identifica con `(rev, SHA-256(ct))`; la nuova `rev` è `max(locale, remota) + 1`. Serve il crate `sha2` come dipendenza diretta (RustCrypto, già presente in modo transitivo tramite `hpke`). |
 | 3 | **Un file estraneo in `entries/` rende il vault inapribile.** `open` restituisce `Corrupt` se il nome del file non coincide con l'id contenuto: è ciò che producono le "copie in conflitto" di Dropbox e Syncthing. Riguarda già oggi il sync a cartella promesso dal piano Free. | Solo lettore: il file si mette da parte, si segnala, e con il motore di fusione si tratta come versione remota. |
-| 4 | **Una sola busta illeggibile blocca l'intero vault.** Con il sync, uno scaricamento difettoso lo renderebbe inapribile. | Nessun cambio di formato: il sync decifra e verifica prima di scrivere su disco. |
+| 4 | **Una sola busta illeggibile blocca l'intero vault.** Con il sync, uno scaricamento difettoso lo renderebbe inapribile. | Nessun cambio di formato: il sync decifra e verifica prima di scrivere su disco. Dal v3 (P2) anche il lettore è tollerante: una busta illeggibile in `entries/` o `tombstones/` si salta e si segnala, il file non si tocca e finché c'è nessuna voce cambia collezione; una collezione illeggibile blocca ancora l'apertura. |
 | 5 | **L'id `settings` non è globale.** | Nessun cambio: sul server la chiave è `(collezione, id)`. Le impostazioni si sincronizzano come una voce sola, chiavi API dell'assistente comprese; in caso di conflitto vince il remoto. |
 | 6 | **I blob non hanno revisione** (AAD: id e collezione). | Nessun cambio, purché resti vero che un blob si scrive una volta sola per voce (oggi `import_file` crea sempre una voce nuova). Va scritto in `FORMAT.md` come invariante. Uno spostamento fra collezioni ricifra e ricarica il file. |
 | 7 | **L'header non ha un identificativo del vault** e non va sincronizzato. | Nessun cambio: il legame con l'account sta nello stato locale del sync e nelle chiavi pubbliche. |
 | 8 | **Firmatario fidato solo sé stessi; nessuna epoca della chiave; `parent_id` della radice dentro la collezione.** | Nulla nella Fase 1. Sono i cambi di formato della Fase 2 (sezione 5). |
+
+**Stato dopo P1 e P2** (`crates/vault/FORMAT.md`): righe 1 e 3 fatte come
+previsto, con queste precisazioni. La lapide nella vecchia collezione si scrive
+prima della voce nella nuova (ordine su disco; quello dei due push della sezione 2.5 non cambia):
+un'interruzione lascia la voce viva con `rev` minore della lapide nella stessa
+collezione, e il primo salvataggio la riscrive con `rev` maggiore togliendo la
+lapide; nulla si cancella da solo. Una voce che torna in una collezione dove ha
+una lapide la sostituisce: per ogni `(collezione, id)` su disco c'è una voce o
+una lapide. Le lapidi non hanno scadenza (questo documento non ne fissa una).
+La riga 6 è scritta in `FORMAT.md` come invariante.
 
 L'AAD della busta (`id`, collezione, `rev`, `modified`) non lega dati locali e
 va bene com'è; gli id sono UUID casuali e quindi globali.

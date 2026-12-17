@@ -1,4 +1,4 @@
-//! Vault locale cifrato, formato v2 (descritto in `FORMAT.md`).
+//! Vault locale cifrato, formato v3 (descritto in `FORMAT.md`).
 //!
 //! Su disco (cartella del vault):
 //! - `vault.json`: header in chiaro: versione, parametri Argon2id, chiavi pubbliche
@@ -9,8 +9,11 @@
 //! - `entries/<id>.json`: ogni nodo, voce e le impostazioni, cifrati uno per uno
 //!   con la chiave della loro collezione.
 //! - `blobs/<collezione>/<id>.enc`: contenuto dei file.
+//! - `tombstones/<collezione>/<id>.json`: lapidi di voci eliminate o spostate
+//!   in un'altra collezione (servono al sync).
 //!
-//! Un vault v1 (un solo `data.enc`) si migra al primo sblocco: vedi `migrate.rs`.
+//! Un vault v1 (un solo `data.enc`) o v2 (senza lapidi) si migra al primo
+//! sblocco: vedi `migrate.rs`.
 //! Ogni scrittura passa da un file temporaneo e un rename: un crash non lascia
 //! un file a metà.
 
@@ -38,7 +41,7 @@ pub use security::security_rules;
 
 // prefisso storico `termadv/` (nome precedente del prodotto): cambiarlo renderebbe illeggibili i vault esistenti (vale anche per entry/collection/blob)
 const AAD_KEYRING: &[u8] = b"termadv/keyring/v2";
-const HEADER_VERSION: u32 = 2;
+const HEADER_VERSION: u32 = 3;
 const MIN_PASSWORD_LEN: usize = 10;
 /// Id della voce che contiene impostazioni e chiavi API.
 const SETTINGS_ID: &str = "settings";
@@ -111,7 +114,7 @@ pub fn exists(dir: &Path) -> bool {
     dir.join("vault.json").is_file()
 }
 
-/// Header v2 (`vault.json`).
+/// Header v2 e v3 (`vault.json`): cambia solo `version`.
 #[derive(Serialize, Deserialize)]
 struct Header {
     version: u32,
@@ -177,6 +180,8 @@ enum Body {
     Node(Node),
     Item(Box<Item>),
     Settings(SettingsBody),
+    /// Lapide: solo in `tombstones/`.
+    Deleted,
 }
 
 #[derive(Default, Deserialize)]
@@ -193,6 +198,7 @@ enum BodyRef<'a> {
     Node(&'a Node),
     Item(&'a Item),
     Settings { settings: &'a Settings, ai_keys: &'a AiKeys },
+    Deleted,
 }
 
 /// Ultimo stato scritto di una voce: `save` riscrive solo ciò che è cambiato.
@@ -223,7 +229,9 @@ fn check_id(id: &str) -> Result<()> {
 }
 
 /// `(id, contenuto)` dei file `<id>.<ext>` di una cartella (assente = vuota).
-fn read_records(dir: &Path, ext: &str) -> Result<Vec<(String, Vec<u8>)>> {
+/// Un file il cui nome non è un id (es. "<id> (copia in conflitto).json" di
+/// Dropbox o "<id>.sync-conflict-….json" di Syncthing) si ignora e si segnala.
+fn read_records(dir: &Path, ext: &str, warnings: &mut Vec<String>) -> Result<Vec<(String, Vec<u8>)>> {
     let mut out = Vec::new();
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
@@ -235,11 +243,67 @@ fn read_records(dir: &Path, ext: &str) -> Result<Vec<(String, Vec<u8>)>> {
         if path.extension().and_then(|x| x.to_str()) != Some(ext) {
             continue; // `.tmp` di una scrittura interrotta
         }
-        let id = path.file_stem().and_then(|s| s.to_str()).ok_or(Error::Corrupt)?.to_string();
-        check_id(&id)?;
-        out.push((id, fs::read(&path)?));
+        match path.file_stem().and_then(|s| s.to_str()).filter(|id| check_id(id).is_ok()) {
+            Some(id) => out.push((id.to_string(), fs::read(&path)?)),
+            None => warnings.push(format!("File estraneo ignorato: {} (forse una copia in conflitto creata da un servizio di sincronizzazione).", rel(&path))),
+        }
     }
     Ok(out)
+}
+
+/// Percorso da mostrare negli avvisi: cartella e nome del file.
+fn rel(path: &Path) -> String {
+    let name = |p: Option<&Path>| p.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    format!("{}/{}", name(path.parent()), name(Some(path)))
+}
+
+/// Legge una busta: nome del file e id coincidono, collezione nota, AAD valida.
+fn open_envelope(collections: &HashMap<String, Collection>, id: &str, raw: &[u8]) -> Result<(Envelope, Zeroizing<Vec<u8>>, Body)> {
+    let env: Envelope = serde_json::from_slice(raw)?;
+    if env.id != id {
+        return Err(Error::Corrupt);
+    }
+    let key = &collections.get(&env.collection).ok_or(Error::Corrupt)?.key;
+    let plain = crypto::open(key, &env.aad(), &unb64(&env.ct)?)?;
+    let body = serde_json::from_slice::<Body>(&plain)?;
+    Ok((env, plain, body))
+}
+
+/// `tombstones/<collezione>/<id>.json` → id → collezione → `rev`. Come per le
+/// voci, una lapide illeggibile o fuori posto si salta e si segnala.
+fn read_tombstones(dir: &Path, collections: &HashMap<String, Collection>, warnings: &mut Vec<String>) -> Result<HashMap<String, HashMap<String, u64>>> {
+    let mut out: HashMap<String, HashMap<String, u64>> = HashMap::new();
+    let root = dir.join("tombstones");
+    let subdirs = match fs::read_dir(&root) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e.into()),
+    };
+    for e in subdirs {
+        let e = e?;
+        let cid = e.file_name().to_string_lossy().into_owned();
+        if !e.file_type()?.is_dir() || !collections.contains_key(&cid) {
+            warnings.push(format!("Elemento estraneo ignorato: tombstones/{cid}."));
+            continue;
+        }
+        for (id, raw) in read_records(&e.path(), "json", warnings)? {
+            match open_envelope(collections, &id, &raw) {
+                Ok((env, _, Body::Deleted)) if env.collection == cid => {
+                    out.entry(id).or_default().insert(cid.clone(), env.rev);
+                }
+                Ok(_) => warnings.push(format!("Lapide illeggibile ignorata: tombstones/{cid}/{id}.json (contenuto inatteso).")),
+                Err(e) => warnings.push(format!("Lapide illeggibile ignorata: tombstones/{cid}/{id}.json ({e}).")),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Errore per un header di versione sconosciuta (anche più recente di questa app).
+fn unsupported(version: u32) -> Error {
+    Error::Invalid(format!(
+        "versione del vault non supportata: {version}. Se il vault è stato aperto con una versione più recente di OpsKey, aggiorna l'app."
+    ))
 }
 
 fn remove_dir_if_exists(path: &Path) -> Result<()> {
@@ -265,6 +329,12 @@ pub struct Vault {
     written: HashMap<String, Written>,
     /// Voci file migrate dal v1 senza contenuto (blob v1 mancante o illeggibile).
     skipped_files: Vec<String>,
+    /// Revisione delle lapidi: id → collezione → `rev`.
+    tombs: HashMap<String, HashMap<String, u64>>,
+    /// Id i cui file in `entries/` non si sono letti: `save` non li tocca mai.
+    unreadable: HashSet<String>,
+    /// Avvisi dell'apertura (file estranei o illeggibili), per l'utente.
+    warnings: Vec<String>,
     pub data: VaultData,
 }
 
@@ -278,7 +348,7 @@ impl Vault {
         }
         // senza header ciò che resta di un create interrotto è indecifrabile
         // (il portachiavi stava nell'header mai scritto): si riparte da zero
-        for sub in ["entries", "collections", "blobs"] {
+        for sub in ["entries", "collections", "blobs", "tombstones"] {
             remove_dir_if_exists(&dir.join(sub))?;
         }
         let v = Vault::init(dir, VaultData::default())?;
@@ -289,10 +359,20 @@ impl Vault {
 
     /// Tutto tranne l'header: cartelle, portachiavi nuovo, collezione personale, voci.
     fn init(dir: &Path, data: VaultData) -> Result<Self> {
-        for sub in ["entries", "collections", "blobs"] {
+        for sub in ["entries", "collections", "blobs", "tombstones"] {
             fs::create_dir_all(dir.join(sub))?;
         }
-        let mut v = Vault { dir: dir.to_path_buf(), keyring: Keyring::generate(), collections: HashMap::new(), written: HashMap::new(), skipped_files: vec![], data };
+        let mut v = Vault {
+            dir: dir.to_path_buf(),
+            keyring: Keyring::generate(),
+            collections: HashMap::new(),
+            written: HashMap::new(),
+            skipped_files: vec![],
+            tombs: HashMap::new(),
+            unreadable: HashSet::new(),
+            warnings: vec![],
+            data,
+        };
         v.add_collection(None)?;
         v.save()?;
         Ok(v)
@@ -305,13 +385,14 @@ impl Vault {
         let header: HeaderVersion = serde_json::from_slice(&fs::read(dir.join("vault.json"))?)?;
         let mut v = match header.version {
             1 => migrate::from_v1(dir, password)?,
+            2 => migrate::from_v2(dir, password)?,
             HEADER_VERSION => {
                 let v = Vault::open(dir, password)?;
                 // riordino: se fallisce il vault v2 è comunque integro, si riprova al prossimo sblocco
                 let _ = migrate::archive_v1_leftovers(dir);
                 v
             }
-            n => return Err(Error::Invalid(format!("versione del vault non supportata: {n}"))),
+            n => return Err(unsupported(n)),
         };
         // voci precedenti a `secret_changed_at`: la data migliore che si ha è l'ultima modifica
         // (sottostima l'età); resta in memoria e si scrive al primo salvataggio
@@ -321,13 +402,15 @@ impl Vault {
         Ok(v)
     }
 
-    /// Apre un vault v2: portachiavi, collezioni, poi ogni voce. Un solo blocco
-    /// alterato fa fallire l'apertura.
-    fn open(dir: &Path, password: &str) -> Result<Self> {
+    /// Apre un vault v2 o v3 (stessa struttura; il v2 non ha lapidi): portachiavi,
+    /// collezioni, voci, lapidi. Una collezione alterata fa fallire l'apertura;
+    /// una voce o una lapide illeggibile si salta e si segnala in `warnings`.
+    pub(crate) fn open(dir: &Path, password: &str) -> Result<Self> {
         let keyring = open_keyring(dir, password)?;
         let me = keyring.public();
+        let mut warnings = Vec::new();
         let mut collections = HashMap::new();
-        for (id, raw) in read_records(&dir.join("collections"), "json")? {
+        for (id, raw) in read_records(&dir.join("collections"), "json", &mut warnings)? {
             let file: CollectionFile = serde_json::from_slice(&raw)?;
             if file.id != id {
                 return Err(Error::Corrupt);
@@ -342,25 +425,38 @@ impl Vault {
         }
         let mut data = VaultData::default();
         let mut written = HashMap::new();
-        for (id, raw) in read_records(&dir.join("entries"), "json")? {
-            let env: Envelope = serde_json::from_slice(&raw)?;
-            if env.id != id {
-                return Err(Error::Corrupt);
+        let mut unreadable = HashSet::new();
+        for (id, raw) in read_records(&dir.join("entries"), "json", &mut warnings)? {
+            let res = open_envelope(&collections, &id, &raw).and_then(|(env, plain, body)| {
+                match body {
+                    Body::Node(n) if n.id == id => data.nodes.push(n),
+                    Body::Item(i) if i.id == id => data.items.push(*i),
+                    Body::Settings(s) if id == SETTINGS_ID => (data.settings, data.ai_keys) = (s.settings, s.ai_keys),
+                    _ => return Err(Error::Corrupt),
+                }
+                written.insert(id.clone(), Written { collection: env.collection, rev: env.rev, plain });
+                Ok(())
+            });
+            // la voce sparisce dalla vista ma il file resta: niente si perde
+            if let Err(e) = res {
+                warnings.push(format!("Voce illeggibile lasciata com'è: entries/{id}.json ({e}). Il file non viene modificato né cancellato."));
+                unreadable.insert(id);
             }
-            let key = &collections.get(&env.collection).ok_or(Error::Corrupt)?.key;
-            let plain = crypto::open(key, &env.aad(), &unb64(&env.ct)?)?;
-            match serde_json::from_slice::<Body>(&plain)? {
-                Body::Node(n) if n.id == id => data.nodes.push(n),
-                Body::Item(i) if i.id == id => data.items.push(*i),
-                Body::Settings(s) if id == SETTINGS_ID => (data.settings, data.ai_keys) = (s.settings, s.ai_keys),
-                _ => return Err(Error::Corrupt),
+        }
+        let tombs = read_tombstones(dir, &collections, &mut warnings)?;
+        // lapide con `rev` maggiore nella stessa collezione di una voce viva:
+        // eliminazione o spostamento interrotti a metà. La voce resta (niente si
+        // cancella da solo) e il prossimo `save` la riscrive con `rev` più alta.
+        for (id, w) in written.iter_mut() {
+            if tombs.get(id).and_then(|t| t.get(&w.collection)).is_some_and(|&t| t >= w.rev) {
+                w.plain = Zeroizing::new(vec![]);
             }
-            written.insert(id, Written { collection: env.collection, rev: env.rev, plain });
         }
         // l'ordine di read_dir dipende dal filesystem: si fissa per id
         data.nodes.sort_by(|a, b| a.id.cmp(&b.id));
         data.items.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(Vault { dir: dir.to_path_buf(), keyring, collections, written, skipped_files: vec![], data })
+        warnings.sort();
+        Ok(Vault { dir: dir.to_path_buf(), keyring, collections, written, skipped_files: vec![], tombs, unreadable, warnings, data })
     }
 
     /// Verifica la password attuale e risigilla il portachiavi con la nuova:
@@ -402,11 +498,22 @@ impl Vault {
 
         let live: HashSet<String> = want.iter().map(|w| w.0.clone()).collect();
         for (id, collection, plain, has_file) in want {
+            // il file illeggibile non si sovrascrive mai (anche `settings`: le
+            // modifiche alle impostazioni restano in memoria, l'avviso lo dice)
+            if self.unreadable.contains(&id) {
+                continue;
+            }
             let prev = self.written.get(&id);
+            // con voci illeggibili l'albero può essere incompleto (un nodo mancante
+            // stacca i figli dalla loro radice): nessuno spostamento fra collezioni
+            let collection = match prev {
+                Some(p) if !self.unreadable.is_empty() => p.collection.clone(),
+                _ => collection,
+            };
             if prev.is_some_and(|p| p.collection == collection && p.plain == plain) {
                 continue;
             }
-            let rev = prev.map_or(1, |p| p.rev + 1);
+            let rev = self.next_rev(&id);
             // un blob assente (file non migrato dal v1) non si sposta: la voce sì
             let moved_blob = prev
                 .filter(|p| has_file && p.collection != collection && self.blob_file(&p.collection, &id).exists())
@@ -417,7 +524,18 @@ impl Vault {
                 let bytes = self.open_blob(old, &id)?;
                 self.write_blob(&collection, &id, &bytes)?;
             }
+            // spostamento: lapide nella vecchia collezione prima della voce nella
+            // nuova. Se ci si interrompe qui la voce resta nella vecchia con `rev`
+            // minore della lapide, e `open` la fa riscrivere (vedi `open`).
+            if let Some(old) = prev.filter(|p| p.collection != collection).map(|p| p.collection.clone()) {
+                self.write_tombstone(&id, &old, rev)?;
+            }
             self.write_entry(&id, &collection, rev, &plain)?;
+            // la voce viva in questa collezione sostituisce una lapide precedente
+            // (stessa chiave `(collezione, id)` per il sync, `rev` maggiore)
+            if self.tombs.get_mut(&id).and_then(|t| t.remove(&collection)).is_some() {
+                remove_if_exists(&self.tombstone_file(&collection, &id))?;
+            }
             if let Some(old) = &moved_blob {
                 remove_if_exists(&self.blob_file(old, &id))?;
             }
@@ -425,19 +543,44 @@ impl Vault {
         }
         let gone: Vec<String> = self.written.keys().filter(|id| !live.contains(*id)).cloned().collect();
         for id in gone {
+            // prima la lapide: un'interruzione lascia la voce viva, mai un'eliminazione muta
+            let collection = self.written[&id].collection.clone();
+            self.write_tombstone(&id, &collection, self.next_rev(&id))?;
             remove_if_exists(&self.dir.join("entries").join(format!("{id}.json")))?;
-            if let Some(w) = self.written.remove(&id) {
-                remove_if_exists(&self.blob_file(&w.collection, &id))?;
-            }
+            self.written.remove(&id);
+            remove_if_exists(&self.blob_file(&collection, &id))?;
         }
         Ok(())
     }
 
-    fn write_entry(&self, id: &str, collection: &str, rev: u64, plain: &[u8]) -> Result<()> {
+    /// `rev` della prossima scrittura di `id`: oltre l'ultima voce e ogni lapide note.
+    fn next_rev(&self, id: &str) -> u64 {
+        let tomb = self.tombs.get(id).and_then(|t| t.values().max().copied()).unwrap_or(0);
+        self.written.get(id).map_or(0, |w| w.rev).max(tomb) + 1
+    }
+
+    fn seal_envelope(&self, id: &str, collection: &str, rev: u64, plain: &[u8]) -> Result<Vec<u8>> {
         let key = &self.collections.get(collection).ok_or(Error::NotFound)?.key;
         let mut env = Envelope { id: id.into(), collection: collection.into(), rev, modified: now(), ct: String::new() };
         env.ct = b64(&crypto::seal(key, &env.aad(), plain)?);
-        write_atomic(&self.dir.join("entries").join(format!("{id}.json")), &serde_json::to_vec(&env)?)
+        Ok(serde_json::to_vec(&env)?)
+    }
+
+    fn write_entry(&self, id: &str, collection: &str, rev: u64, plain: &[u8]) -> Result<()> {
+        write_atomic(&self.dir.join("entries").join(format!("{id}.json")), &self.seal_envelope(id, collection, rev, plain)?)
+    }
+
+    fn tombstone_file(&self, collection: &str, id: &str) -> PathBuf {
+        self.dir.join("tombstones").join(collection).join(format!("{id}.json"))
+    }
+
+    /// Lapide: busta come quelle di `entries/`, contenuto cifrato `{"t":"deleted"}`.
+    fn write_tombstone(&mut self, id: &str, collection: &str, rev: u64) -> Result<()> {
+        let path = self.tombstone_file(collection, id);
+        fs::create_dir_all(path.parent().ok_or(Error::Corrupt)?)?;
+        write_atomic(&path, &self.seal_envelope(id, collection, rev, &serde_json::to_vec(&BodyRef::Deleted)?)?)?;
+        self.tombs.entry(id.to_string()).or_default().insert(collection.to_string(), rev);
+        Ok(())
     }
 
     // --- collezioni ---
@@ -479,6 +622,13 @@ impl Vault {
     /// o non si decifrava (resta in `v1-backup/`). Vuoto se non c'è stata migrazione.
     pub fn migration_skipped_files(&self) -> &[String] {
         &self.skipped_files
+    }
+
+    /// Avvisi dell'apertura, in italiano e pronti per l'utente: file estranei in
+    /// `entries/` (es. copie in conflitto di un servizio di sincronizzazione),
+    /// voci o lapidi illeggibili lasciate com'erano. Vuoto se è tutto in ordine.
+    pub fn open_warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// Collezione in cui è scritta una voce (nodo, voce o `settings`).
@@ -834,8 +984,9 @@ fn write_header(dir: &Path, password: &str, keyring: &Keyring) -> Result<()> {
 /// Deriva la chiave dalla password e apre il portachiavi dell'header v2.
 fn open_keyring(dir: &Path, password: &str) -> Result<Keyring> {
     let h: Header = serde_json::from_slice(&fs::read(dir.join("vault.json"))?)?;
-    if h.version != HEADER_VERSION {
-        return Err(Error::Invalid(format!("versione del vault non supportata: {}", h.version)));
+    // il v2 ha lo stesso header: lo si apre per migrarlo (vedi `migrate::from_v2`)
+    if h.version != HEADER_VERSION && h.version != 2 {
+        return Err(unsupported(h.version));
     }
     let kek = crypto::derive_key(password, &h.kdf)?;
     let (x, ed) = (unb64(&h.keyring.x25519)?, unb64(&h.keyring.ed25519)?);

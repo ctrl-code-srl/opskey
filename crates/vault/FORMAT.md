@@ -1,7 +1,7 @@
-# Formato del vault (v2)
+# Formato del vault (v3)
 
 Questo documento descrive come OpsKey salva il vault su disco: file, chiavi,
-cosa resta in chiaro e come si passa dal formato v1. Il codice di riferimento è
+cosa resta in chiaro e come si passa dai formati v1 e v2. Il codice di riferimento è
 in `src/lib.rs`, `src/crypto.rs` e `src/migrate.rs`.
 
 ## Obiettivi
@@ -70,6 +70,7 @@ non dipendono dalla password e quindi non vanno ridistribuite agli altri membri.
   collections/<id>.json         una per collezione
   entries/<id>.json             uno per nodo, voce, e "settings"
   blobs/<collezione>/<id>.enc   contenuto dei file allegati
+  tombstones/<collezione>/<id>.json  lapidi di voci eliminate o spostate (dal v3)
   v1-backup/                    solo dopo una migrazione dal v1 (vedi sotto)
 ```
 
@@ -85,7 +86,7 @@ non è mai arrivato su disco) e la creazione successiva li cancella.
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "kdf": { "salt": "<b64>", "m_kib": 65536, "t": 3, "p": 1 },
   "keyring": {
     "x25519": "<b64, chiave pubblica>",
@@ -143,7 +144,63 @@ Il testo cifrato è JSON `{"t": "node" | "item" | "settings", "v": ...}` con il
 nodo, la voce o impostazioni e chiavi API dell'assistente. All'apertura l'id
 dentro al contenuto deve coincidere con quello della busta e col nome del file.
 
-Ogni salvataggio riscrive solo le voci cambiate e ne incrementa `rev`.
+Ogni salvataggio riscrive solo le voci cambiate. La nuova `rev` è
+`max(rev della voce, rev di ogni sua lapide) + 1`: cresce sempre, anche quando
+una voce torna in una collezione da cui era stata spostata.
+
+### `tombstones/<collezione>/<id>.json` (dal v3)
+
+Eliminare un nodo o una voce, o spostarla in un'altra collezione, lascia nella
+collezione di partenza una lapide: una busta identica a quelle di `entries/`
+(stessi campi in chiaro, stessa chiave e stessa AAD `termadv/entry/v2`) con
+contenuto cifrato `{"t":"deleted"}` e `rev` calcolata come sopra. In chiaro ci
+sono solo id, collezione, `rev` e `modified`, come per ogni busta. Il sync
+distingue così "eliminato" da "mai visto", e nessuno può inventare
+un'eliminazione senza la chiave della collezione.
+
+`entries/` contiene solo voci vive; per ogni `(collezione, id)` c'è al più una
+voce o una lapide. Ordine delle scritture:
+
+- eliminazione: lapide, poi rimozione della voce, poi del blob;
+- spostamento: blob nella nuova collezione, lapide nella vecchia, voce nella
+  nuova, rimozione del blob vecchio;
+- voce scritta in una collezione dove c'era una sua lapide: la voce, poi via la
+  lapide (la voce ha `rev` maggiore).
+
+Un'interruzione dopo la lapide lascia una voce viva con `rev` minore della
+lapide nella stessa collezione. All'apertura la voce resta (nulla si cancella
+da solo) e il primo salvataggio la riscrive con `rev` maggiore, togliendo la
+lapide: per il sync vince la modifica, come nella tabella dei conflitti.
+
+Le lapidi non scadono: `docs/CLOUD-DESIGN.md` non fissa una durata minima, e
+una lapide pesa poche centinaia di byte. Un'eventuale pulizia va decisa con il
+sync (deve sopravvivere a ogni dispositivo che non l'ha ancora vista).
+
+### Invariante dei blob
+
+Un blob si scrive una volta sola per `(collezione, id)`: `import_file` crea
+sempre una voce nuova, e l'AAD del blob non contiene la revisione. Uno
+spostamento fra collezioni lo ricifra nella nuova.
+
+### Lettura tollerante
+
+All'apertura:
+
+- un file di `entries/` (o di `tombstones/<collezione>/`) il cui nome non è un
+  id valido si ignora e si segnala: sono le "copie in conflitto" di Dropbox
+  (`<id> (copia in conflitto ….).json`) e Syncthing (`<id>.sync-conflict-….json`);
+- una busta di `entries/` o `tombstones/` illeggibile (JSON rovinato, nome che
+  non coincide con l'id, collezione sconosciuta, autenticazione fallita) si
+  salta e si segnala; il file non si riscrive né si cancella mai, neanche se è
+  `settings` (le modifiche alle impostazioni restano allora solo in memoria).
+  Finché c'è una voce illeggibile nessuna voce cambia collezione: un nodo
+  mancante staccherebbe i figli dalla loro radice;
+- spazi, tabulazioni e a capo in coda a qualsiasi JSON si accettano (il
+  riempimento previsto dal sync per arrotondare le dimensioni).
+
+Gli avvisi, in italiano, si leggono con `open_warnings()`; l'app li mostra dopo
+lo sblocco. Un file di `collections/` illeggibile invece blocca ancora
+l'apertura: senza la chiave nessuna voce di quella collezione si leggerebbe.
 
 ### `blobs/<collezione>/<id>.enc`
 
@@ -213,7 +270,24 @@ ricifra il sottoalbero. Per un file l'ordine è: blob nella nuova collezione,
 voce, eliminazione del blob vecchio; un'interruzione lascia al più un blob
 orfano, mai una voce senza il suo.
 
+## Migrazione dal v2
+
+Il v3 ha lo stesso header e le stesse buste del v2, più `tombstones/`. Al primo
+sblocco di un v2, con la password giusta: si prende `migrate.lock` (come sotto),
+si rilegge la versione, si verifica la password sul portachiavi (sbagliata: si
+esce senza toccare file), si crea `tombstones/` e si riscrive l'header con
+`version: 3` in modo atomico. Voci, collezioni e blob non si toccano. Prima
+della riscrittura il vault è un v2 valido (una cartella vuota in più, che il v2
+ignora) e il prossimo sblocco rifà il passo; dopo è un v3.
+
+Un'app che conosce solo il v2 rifiuta un v3 con `versione del vault non
+supportata: 3`, senza toccare file. Questa versione rifiuta allo stesso modo
+le versioni successive alla 3, con l'invito ad aggiornare l'app.
+
 ## Migrazione dal v1
+
+Un v1 si migra direttamente al formato corrente (v3): nei passi sotto "v2"
+indica le parti per voce comuni a v2 e v3.
 
 Il v1 aveva `vault.json` (`version: 1`, parametri Argon2id, chiave dati DEK
 sigillata con la KEK, AAD `termadv/dek/v1`), `data.enc` con tutti i dati
