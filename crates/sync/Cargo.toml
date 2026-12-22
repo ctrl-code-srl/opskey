@@ -1,0 +1,14 @@
+[package]
+name = "opskey-sync"
+description = "Sync del vault: per ora il motore di fusione, puro (senza I/O, rete né crittografia)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+# Solo test: tre repliche e un server simulati con operazioni casuali.
+[dev-dependencies]
+proptest = "1"

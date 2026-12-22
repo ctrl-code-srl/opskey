@@ -3121,6 +3121,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "opskey-sync"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "opskey-vault"
 version = "0.1.0"
 dependencies = [
