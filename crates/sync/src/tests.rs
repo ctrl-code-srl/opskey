@@ -712,3 +712,165 @@ fn modifica_in_conflitto_sopravvive_a_un_giro_fermato() {
     assert_converged(&[&s.a, &s.b]);
     assert!(s.b.titles().iter().any(|t| t.starts_with("modifica di B")));
 }
+
+#[test]
+fn lo_stato_di_un_altro_dispositivo_si_rifiuta_e_quello_mancante_avvisa() {
+    let (mut a, mut server) = first();
+    a.add(None, "x");
+    a.ok(&mut server);
+    let mut b = join(&a, &mut server);
+    b.ok(&mut server);
+    let (pa, pb) = (a.state_path(), b.state_path());
+    // stessa chiave, altro dispositivo: lo stato di B messo al posto di quello di A
+    let mine = fs::read(&pa).unwrap();
+    fs::copy(&pb, &pa).unwrap();
+    assert!(Syncer::open(&mut a.vault, &pa).is_err());
+    // senza il file dell'id: rifiutato anche così
+    fs::write(&pa, &mine).unwrap();
+    let id = fs::read(state::device_path(&pa)).unwrap();
+    fs::remove_file(state::device_path(&pa)).unwrap();
+    assert!(Syncer::open(&mut a.vault, &pa).is_err());
+    fs::write(state::device_path(&pa), &id).unwrap();
+    let s = Syncer::open(&mut a.vault, &pa).unwrap();
+    assert!(s.warning().is_none());
+    // stato sparito, id presente: si riparte con un avviso
+    fs::remove_file(&pa).unwrap();
+    let s = Syncer::open(&mut a.vault, &pa).unwrap();
+    assert!(s.warning().is_some() && s.state().collections.is_empty());
+    // entrambi spariti: dispositivo nuovo, in silenzio (rischio residuo)
+    fs::remove_file(state::device_path(&pa)).unwrap();
+    assert!(Syncer::open(&mut a.vault, &pa).unwrap().warning().is_none());
+}
+
+/// Limite documentato: una copia più vecchia dello stato dello stesso
+/// dispositivo ha una firma valida. Riportata indietro, un rollback del server
+/// a quel punto passa. Questo test fissa il limite.
+#[test]
+fn stato_vecchio_dello_stesso_dispositivo_si_accetta() {
+    let mut s = scene();
+    s.b.ok(&mut s.server);
+    let old = fs::read(s.b.state_path()).unwrap();
+    s.a.add(None, "dopo");
+    s.a.ok(&mut s.server);
+    s.b.ok(&mut s.server);
+    let n = s.server.collections[&s.p].manifest.seq;
+    fs::write(s.b.state_path(), &old).unwrap();
+    s.b.reopen();
+    let old_seq = s.b.sync.state().highest(&s.p).unwrap().0;
+    assert!(old_seq < n);
+    let attack = Attack::Rollback { collection: s.p.clone(), seq: old_seq };
+    assert!(s.b.round(&mut Malicious { inner: &mut s.server, attack }).is_ok());
+}
+
+/// Il `seq` verificato si ricorda anche se il giro si ferma dopo il pull:
+/// il server serve N con un blob scambiato, poi N-1.
+#[test]
+fn rollback_dopo_un_giro_fermato_si_rifiuta() {
+    let mut s = scene();
+    let f2 = s.a.vault.import_file(None, "g.txt".into(), b"secondo file").unwrap().id;
+    s.a.ok(&mut s.server);
+    let n = s.server.collections[&s.p].manifest.seq;
+    assert!(n - 1 >= s.seq_before);
+    let attack = Attack::SwapBlob { collection: s.p.clone(), id: f2, raw: s.server.blobs[&(s.p.clone(), s.file.clone())].clone() };
+    assert!(s.b.round(&mut Malicious { inner: &mut s.server, attack }).is_err());
+    s.b.reopen();
+    let attack = Attack::Rollback { collection: s.p.clone(), seq: n - 1 };
+    let res = s.b.round(&mut Malicious { inner: &mut s.server, attack });
+    assert!(matches!(res, Err(SyncError::Refused(ref m)) if m.contains("indietro")), "{res:?}");
+    settle(&mut [&mut s.a, &mut s.b], &mut s.server);
+    assert_converged(&[&s.a, &s.b]);
+}
+
+/// Due dispositivi fanno la stessa modifica (come la stessa riparazione
+/// dell'albero, senza toccare `updated_at`): nessuna copia in conflitto.
+#[test]
+fn stesso_contenuto_da_due_dispositivi_non_fa_copie() {
+    let (mut a, mut server) = first();
+    let n = a.add_node(None, "n");
+    let x = a.add(Some(&n), "x");
+    a.ok(&mut server);
+    let mut b = join(&a, &mut server);
+    let mut c = join(&a, &mut server);
+    settle(&mut [&mut a, &mut b, &mut c], &mut server);
+    for d in [&mut b, &mut c] {
+        d.vault.data.items.iter_mut().find(|i| i.id == x).unwrap().node_id = None;
+        d.vault.save().unwrap();
+    }
+    let rb = b.ok(&mut server);
+    let rc = c.ok(&mut server);
+    assert_eq!((rb.conflict_copies, rc.conflict_copies), (0, 0));
+    settle(&mut [&mut a, &mut b, &mut c], &mut server);
+    assert_converged(&[&a, &b, &c]);
+    assert_eq!(a.vault.data.items.len(), 1);
+    assert_eq!(a.item(&x).unwrap().node_id, None);
+}
+
+/// Un giro fermato dopo aver ricevuto una collezione nuova (prima delle sue
+/// voci) non fa spostare nulla al `save` seguente: niente copie in conflitto.
+#[test]
+fn un_giro_fermato_non_fa_spostare_voci_al_save() {
+    let (mut a, mut server) = first();
+    let t = a.add_node(None, "team");
+    let it = a.add(Some(&t), "voce");
+    let f = a.vault.import_file(Some(t.clone()), "f.bin".into(), b"dati").unwrap().id;
+    let other = a.vault.import_file(None, "o.bin".into(), b"altro").unwrap().id;
+    a.ok(&mut server);
+    let mut b = join(&a, &mut server);
+    b.ok(&mut server);
+    let p = a.personal();
+    let c = a.vault.create_collection(&t).unwrap();
+    a.ok(&mut server);
+    // il blob della voce spostata arriva scambiato: il giro si ferma dopo aver scritto la collezione
+    let raw = server.blobs[&(p.clone(), other.clone())].clone();
+    let attack = Attack::SwapBlob { collection: c.clone(), id: f.clone(), raw };
+    assert!(b.round(&mut Malicious { inner: &mut server, attack }).is_err());
+    b.vault.save().unwrap();
+    assert_eq!(b.vault.collection_of(&it), Some(p.as_str()));
+    let r = b.ok(&mut server);
+    assert_eq!(r.conflict_copies, 0);
+    settle(&mut [&mut a, &mut b], &mut server);
+    assert_converged(&[&a, &b]);
+    assert_eq!(b.vault.collection_of(&it), Some(c.as_str()));
+}
+
+#[test]
+fn una_voce_troppo_grande_resta_locale() {
+    let (mut a, mut server) = first();
+    let x = a.add(None, "grande");
+    let mut it = a.item(&x).unwrap().clone();
+    it.content = "x".repeat(opskey_vault::MAX_REMOTE_CT).into();
+    a.vault.save_item(it).unwrap();
+    let r = a.ok(&mut server);
+    assert_eq!(r.too_large, vec![x.clone()]);
+    let b = join(&a, &mut server);
+    assert!(b.item(&x).is_none());
+}
+
+/// Tre dispositivi: B e C eliminano lo stesso nodo vuoto mentre A ci aggiunge
+/// una voce; B e C riattaccano la voce orfana ognuno per conto suo (C prima di
+/// vedere la push di B). Stessa riparazione, nessuna copia in conflitto.
+#[test]
+fn stessi_orfani_riattaccati_da_due_dispositivi_senza_copie() {
+    let (mut a, mut server) = first();
+    let p = a.add_node(None, "progetto");
+    a.ok(&mut server);
+    let mut b = join(&a, &mut server);
+    let mut c = join(&a, &mut server);
+    settle(&mut [&mut a, &mut b, &mut c], &mut server);
+    b.vault.delete_node(&p).unwrap();
+    c.vault.delete_node(&p).unwrap();
+    let x = a.add(Some(&p), "voce");
+    a.ok(&mut server);
+    // C ripara e salva, ma la sua push trova il server cambiato
+    let mut busy = Busy { inner: &mut server, busy: true, pushes: vec![] };
+    let r = c.sync.round(&mut c.vault, &mut busy).unwrap();
+    assert!(r.retry && r.reattached >= 1);
+    let rb = b.ok(&mut server);
+    assert!(rb.reattached >= 1);
+    let rc = c.ok(&mut server);
+    assert_eq!((rb.conflict_copies, rc.conflict_copies, rc.overwritten), (0, 0, 0));
+    settle(&mut [&mut a, &mut b, &mut c], &mut server);
+    assert_converged(&[&a, &b, &c]);
+    assert_eq!(a.vault.data.items.len(), 1);
+    assert_eq!(a.item(&x).unwrap().node_id, None);
+}

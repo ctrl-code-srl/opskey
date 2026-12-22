@@ -135,7 +135,9 @@ personale.
 cinque campi, non il testo JSON. Il client di riferimento scrive su disco una
 busta ricevuta con i byte ricevuti, dopo averla verificata, e la reinvia così;
 quelle che scrive lui sono JSON compatto con i soli cinque campi. Un client
-NON DEVE aggiungere campi propri alla busta.
+NON DEVE aggiungere campi propri alla busta: una busta remota con altri campi
+DEVE essere rifiutata, come una busta oltre 360 KiB (spazi compresi) o con `ct`
+decodificato oltre 256 KiB (sezione 10).
 
 - `rev`: intero, `0 ≤ rev ≤ 2^53`. Oltre si rifiuta.
 - `modified`: orologio del dispositivo, solo da mostrare; nessuna decisione
@@ -243,7 +245,8 @@ il dispositivo che ha spostato completa la lapide alla ripresa.
 Il server non è fidato. Prima di scrivere qualsiasi cosa, per ogni busta o
 lapide ricevuta per la collezione `C`:
 
-1. il JSON ha i cinque campi con il tipo giusto; l'id è valido;
+1. il JSON ha i cinque campi con il tipo giusto e nessun altro, rispetta i
+   limiti di dimensione (4.1); l'id è valido;
 2. `collection == C` e `C` è una collezione già verificata (sezione 3);
 3. `rev ≤ 2^53`;
 4. `ct` si decifra con la chiave di `C` e l'AAD ricostruita dalla busta;
@@ -303,6 +306,9 @@ Il client DEVE rifiutare lo stato se:
    **richiesta** e con il `meta` **ricevuto**, non è valida;
 4. `seq` è minore dell'ultimo verificato;
 5. `seq` è uguale all'ultimo verificato ma il digest è diverso.
+
+"Ultimo verificato" è il più alto stato che ha passato le regole 1-3, anche in
+un giro che poi si è fermato prima di fondere: il client lo ricorda subito.
 
 Vettori: [`vectors/manifest.json`](vectors/manifest.json).
 
@@ -368,8 +374,12 @@ Il client di riferimento (`crates/sync`, `Syncer::round`) fa un giro così:
    accettata lo stato locale si aggiorna. Un 409 chiude il giro con la
    richiesta di farne un altro.
 
-Un controllo fallito ferma l'intero giro, non solo la collezione (più semplice,
-e il vault resta com'era).
+Un controllo fallito ferma l'intero giro, non solo la collezione. Se succede
+nella verifica non si è scritta nessuna voce; dopo, le versioni remote già
+applicate (autenticate) restano e il client non sposta voci fra collezioni
+finché un giro non finisce. Due versioni con `h` diverso e contenuto decifrato
+uguale non fanno copia in conflitto né avviso. Una voce locale oltre i limiti
+di 4.1 non si invia: resta solo sul dispositivo e l'app lo segnala.
 
 ### 9.3 Conflitti
 
@@ -431,6 +441,7 @@ decifrato. Errori: `{code, message}`, con `stale_seq`, `plan_required`,
 | Limite | Valore |
 |---|---|
 | `ct` di una busta (decodificato) | 256 KiB |
+| Busta intera (JSON, spazi compresi) | 360 KiB |
 | Push | 25 voci e 3 MiB |
 | Pagina di `changes` | 3 MiB |
 | Blob | 100 MiB |

@@ -770,8 +770,13 @@ versione. Fatto e deciso:
 - **Manifest** firmato e verificato nel vault (la chiave Ed25519 non ne esce);
   anti-rollback (`seq` minore) e fork (stesso `seq`, digest diverso) rilevati
   prima di ricalcolare il digest.
-- **Stato locale del sync** firmato dal portachiavi, non cifrato (non ha
-  segreti), fuori dalla cartella del vault; letto all'apertura con
+- **Stato locale del sync** firmato dal portachiavi e legato a un id casuale
+  del dispositivo (file accanto), non cifrato (non ha segreti), fuori dalla
+  cartella del vault. La firma ferma uno stato modificato e quello di un altro
+  dispositivo; **non** ferma una copia vecchia dello stesso dispositivo né la
+  cancellazione di entrambi i file (rischio residuo, con test). Stato sparito
+  e id presente: si riparte con un avviso. Il `seq` più alto verificato si
+  salva subito dopo il manifest, anche se il giro poi si ferma. Letto all'apertura con
   `Syncer::open`, che dichiara al vault le `rev` della base con
   `note_base_rev` prima di ogni `save`. `note_base_rev` è nuova: al contrario
   di `note_remote_rev` non fa riscrivere la voce, altrimenti ogni apertura
@@ -803,14 +808,24 @@ versione. Fatto e deciso:
   nuovo (accettato) e fork (rilevato solo quando un dispositivo rivede la
   storia dell'altro).
 
+- **Correzioni dalla revisione**: buste remote con campi sconosciuti o oltre
+  i limiti (360 KiB, `ct` 256 KiB) rifiutate, le voci locali troppo grandi
+  restano locali; nessuna copia in conflitto né avviso fra versioni con
+  contenuto decifrato uguale (la stessa riparazione dell'albero fatta da due
+  dispositivi); `Vault::hold_moves` durante l'applicazione, così un giro
+  fermato a metà non fa spostare voci al `save` dopo; `adopt_remote` rifiuta
+  esplicitamente `rev` = 2^53 (irraggiungibile con dispositivi propri: il
+  giro si ferma con un errore, non gira all'infinito).
+
 Restano a P7 e oltre:
 
 - un controllo fallito ferma tutto il giro e non solo la collezione;
-- una collezione nuova ricevuta e scritta da un giro poi interrotto (errore di
-  rete su un blob, busta locale cambiata) fa sì che il `save` iniziale del giro
-  dopo sposti in locale le voci della sua radice prima di vedere lo
-  spostamento remoto: diventano due spostamenti concorrenti, con una copia in
-  conflitto ma senza perdite;
+- se l'app si chiude a metà di un giro, `hold_moves` (che vale per la
+  sessione) si perde e il primo `save` dopo la riapertura può spostare voci
+  in base a un albero incompleto: due spostamenti concorrenti al giro dopo,
+  con una copia in conflitto ma senza perdite;
+- copie in conflitto duplicate dopo un'interruzione fra la copia e
+  l'applicazione della versione remota;
 - pulizia dei blob senza voce; limite di 3 MiB per push e paginazione di
   `changes`; `signed_at` mostrato all'utente; il legame account-chiavi (8).
 

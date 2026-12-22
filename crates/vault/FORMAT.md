@@ -323,6 +323,17 @@ in `docs/CLOUD-DESIGN.md` (sezione 2). Nessun cambio al formato su disco.
   non supera la `rev` locale (o quella nella vecchia collezione): stessi
   controlli, ma la busta si riscrive con lo stesso contenuto e una `rev` nuova
   (oltre la locale, la remota e le `rev` note), da inviare al giro dopo.
+- buste remote (`apply_remote`, `adopt_remote`, `check_remote`): solo i cinque
+  campi (un campo sconosciuto si rifiuterebbe, e si scriverebbe su disco così
+  com'è), al più 360 KiB in tutto e 256 KiB di `ct` decodificato.
+  `adopt_remote` rifiuta esplicitamente una `rev` remota uguale a 2^53.
+- `same_content`: la busta remota ha lo stesso contenuto della voce in memoria?
+  Serve al sync per non fare copie in conflitto fra versioni con `h` diversi e
+  contenuto uguale (la stessa riparazione dell'albero su due dispositivi).
+- `hold_moves(sì/no)`: finché è attivo `save` non sposta voci già scritte fra
+  collezioni; il sync lo attiva durante l'applicazione delle versioni remote,
+  così un giro fermato a metà non fa spostare voci in base a un albero
+  incompleto. Vale per la sessione.
 - `check_remote`: le verifiche di `apply_remote` senza scrivere; restituisce
   versione, tipo (nodo, voce, impostazioni, lapide), se ha un file e il genitore.
 - `note_base_rev(id, rev)`: la `rev` di `id` nella base del sync. Come
@@ -362,21 +373,45 @@ abbassare un `seq` farebbe passare un rollback del server, chi togliesse una
 `rev` della base farebbe perdere una modifica dopo un ripristino.
 
 Sta fuori dalla cartella del vault (l'app sceglie dove; il vault può essere in
-Dropbox, lo stato è per dispositivo). File, versione 1:
+Dropbox, lo stato è per dispositivo), in due file: `<nome>.json` e accanto
+`<nome>.device`, che contiene solo l'id casuale del dispositivo (stessi
+caratteri degli id), creato al primo sync. File dello stato, versione 1:
 
 ```json
 { "version": 1, "body": "<b64 corpo>", "sig": "<b64 64 byte>" }
 ```
 
-`sig` = Ed25519 del portachiavi su `"opskey/sync-state/v1\0" || corpo`. Una
-versione sconosciuta, una firma non valida o di un altro portachiavi fanno
-fallire la lettura: ripartire da zero in silenzio perderebbe l'anti-rollback.
-Il file mancante è uno stato vuoto (primo sync). Il corpo, versione 1 (JSON,
-campi sconosciuti rifiutati, `h` e `digest` in esadecimale minuscolo):
+`sig` = Ed25519 del portachiavi su
+`"opskey/sync-state/v1\0" || id del dispositivo || "\0" || corpo`.
+
+Cosa ferma la firma:
+
+- uno stato modificato o inventato (un `seq` abbassato, una `rev` tolta);
+- lo stato di un altro portachiavi o di un **altro dispositivo** dello stesso
+  account (stessa chiave Ed25519, id diverso).
+
+Cosa **non** ferma (rischio residuo, fissato da un test):
+
+- una copia più vecchia dello stato **dello stesso dispositivo** (da un backup
+  della cartella dati): ha una firma valida e riporta l'anti-rollback a quel
+  momento;
+- la cancellazione di entrambi i file: il dispositivo riparte come nuovo.
+
+Lettura: versione sconosciuta, firma non valida, stato senza il file dell'id:
+errore (ripartire da zero in silenzio perderebbe l'anti-rollback). Nessuno dei
+due file: primo sync, id nuovo. Solo l'id: il dispositivo aveva già
+sincronizzato e lo stato è sparito; si riparte come un dispositivo nuovo con
+un avviso esplicito per l'utente (l'indizio sta accanto allo stato e non nel
+vault, così il formato del vault non cambia).
+
+Il corpo, versione 1 (JSON, campi sconosciuti rifiutati, `h` e `digest` in
+esadecimale minuscolo; `seen` è il `seq` più alto verificato per collezione,
+salvato subito dopo la verifica del manifest anche se il giro poi si ferma):
 
 ```json
 { "collections": { "<id>": { "seq": 7, "digest": "<hex>",
-                             "records": { "<id>": [3, "<hex di h>", false] } } } }
+                             "records": { "<id>": [3, "<hex di h>", false] } } },
+  "seen": { "<id>": [8, "<hex>"] } }
 ```
 
 Una versione successiva del corpo cambierà `version` e porterà la lettura del

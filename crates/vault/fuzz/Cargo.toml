@@ -14,6 +14,8 @@ cargo-fuzz = true
 # libFuzzer: unico motore di fuzzing; non entra in nessuna build dell'app
 libfuzzer-sys = "0.4"
 opskey-vault = { path = ".." }
+# stato locale del sync (target sync_state): il suo parser sta nel crate sync
+opskey-sync = { path = "../../sync" }
 
 [profile.release]
 debug = 1

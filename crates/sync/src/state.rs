@@ -2,9 +2,16 @@
 //! l'ultimo `seq` e digest verificati e la base `id → (rev, h, eliminata)`.
 //!
 //! Non contiene segreti; sta fuori dalla cartella del vault, in un file firmato
-//! dal portachiavi (`Vault::write_sync_state`, formato in `FORMAT.md`): chi
-//! può scrivere sul disco non può abbassare un `seq` per far passare un
-//! rollback del server, né togliere rev della base.
+//! dal portachiavi e legato all'id casuale del dispositivo
+//! (`Vault::write_sync_state`, formato in `FORMAT.md`), conservato accanto.
+//!
+//! Cosa ferma la firma: uno stato inventato o modificato (un `seq` abbassato,
+//! una `rev` della base tolta) e lo stato di un altro dispositivo o di un altro
+//! portachiavi. Cosa **non** ferma: la copia più vecchia dello stato dello
+//! stesso dispositivo (ad esempio da un backup), che ha una firma valida e
+//! riporta indietro l'anti-rollback a quel momento; e la cancellazione di
+//! entrambi i file, che fa ripartire come un dispositivo nuovo. Se manca solo
+//! lo stato, l'id del dispositivo dice che c'era: si riparte con un avviso.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -25,6 +32,26 @@ pub struct CollectionState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncState {
     pub collections: BTreeMap<String, CollectionState>,
+    /// Per collezione il `seq` e il digest più alti verificati, anche in un
+    /// giro che poi si è fermato prima di fondere: l'anti-rollback del giro
+    /// dopo parte da qui, non dalla base.
+    pub seen: BTreeMap<String, (u64, Hash)>,
+}
+
+/// Stato caricato da `SyncState::load`.
+#[derive(Debug)]
+pub struct Loaded {
+    pub state: SyncState,
+    /// Id casuale del dispositivo, firmato insieme allo stato.
+    pub device: String,
+    /// Lo stato mancava ma il dispositivo aveva già sincronizzato: si riparte
+    /// da zero, senza riferimento anti-rollback. Va mostrato all'utente.
+    pub warning: Option<String>,
+}
+
+/// File dell'id del dispositivo, accanto allo stato.
+pub fn device_path(path: &Path) -> std::path::PathBuf {
+    path.with_extension("device")
 }
 
 /// Corpo firmato, versione 1: `h` e `digest` in esadecimale minuscolo,
@@ -33,6 +60,7 @@ pub struct SyncState {
 #[serde(deny_unknown_fields)]
 struct StateJson {
     collections: BTreeMap<String, CollJson>,
+    seen: BTreeMap<String, (u64, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,7 +96,8 @@ impl SyncState {
                 (c.clone(), CollJson { seq: s.seq, digest: hex(&s.digest), records })
             })
             .collect();
-        serde_json::to_vec(&StateJson { collections }).unwrap_or_default()
+        let seen = self.seen.iter().map(|(c, (seq, d))| (c.clone(), (*seq, hex(d)))).collect();
+        serde_json::to_vec(&StateJson { collections, seen }).unwrap_or_default()
     }
 
     pub fn from_bytes(raw: &[u8]) -> Result<Self, SyncError> {
@@ -82,20 +111,58 @@ impl SyncState {
             }
             out.collections.insert(c, CollectionState { seq: s.seq, digest: unhex(&s.digest).ok_or_else(bad)?, records });
         }
+        for (c, (seq, d)) in j.seen {
+            out.seen.insert(c, (seq, unhex(&d).ok_or_else(bad)?));
+        }
         Ok(out)
     }
 
-    /// Legge lo stato (vuoto se il file non c'è). Un file alterato o di un
-    /// altro portachiavi è un errore: ripartire da zero perderebbe l'anti-rollback.
-    pub fn load(vault: &Vault, path: &Path) -> Result<Self, SyncError> {
-        match vault.read_sync_state(path)? {
-            Some(raw) => Self::from_bytes(&raw),
-            None => Ok(Self::default()),
+    /// Legge lo stato e l'id del dispositivo. Primo sync (nessuno dei due
+    /// file): id nuovo, stato vuoto. Solo l'id: stato vuoto con un avviso.
+    /// Solo lo stato, un id non valido, un file alterato o di un altro
+    /// dispositivo o portachiavi: errore, ripartire da zero in silenzio
+    /// perderebbe l'anti-rollback. Per ripartire davvero si cancellano entrambi.
+    pub fn load(vault: &Vault, path: &Path) -> Result<Loaded, SyncError> {
+        let dev_path = device_path(path);
+        let device = match std::fs::read_to_string(&dev_path) {
+            Ok(s) => Some(s.trim().to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(SyncError::Vault(e.into())),
+        };
+        let Some(device) = device else {
+            if path.exists() {
+                return Err(SyncError::Refused("lo stato del sync non ha l'id del dispositivo: è di un altro dispositivo o l'id è stato cancellato".into()));
+            }
+            let device = opskey_vault::new_id();
+            if let Some(parent) = dev_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| SyncError::Vault(e.into()))?;
+            }
+            std::fs::write(&dev_path, &device).map_err(|e| SyncError::Vault(e.into()))?;
+            return Ok(Loaded { state: Self::default(), device, warning: None });
+        };
+        match vault.read_sync_state(path, &device)? {
+            Some(raw) => Ok(Loaded { state: Self::from_bytes(&raw)?, device, warning: None }),
+            None => Ok(Loaded {
+                state: Self::default(),
+                device,
+                warning: Some(
+                    "Lo stato del sync di questo dispositivo è sparito: si riparte come un dispositivo nuovo e questa volta un server che riproponesse dati vecchi non verrebbe riconosciuto. Controlla data e ora dell'ultimo stato firmato.".into(),
+                ),
+            }),
         }
     }
 
-    pub fn store(&self, vault: &Vault, path: &Path) -> Result<(), SyncError> {
-        Ok(vault.write_sync_state(path, &self.to_bytes())?)
+    pub fn store(&self, vault: &Vault, path: &Path, device: &str) -> Result<(), SyncError> {
+        Ok(vault.write_sync_state(path, device, &self.to_bytes())?)
+    }
+
+    /// `seq` e digest più alti verificati per `c` (stato visto o base).
+    pub fn highest(&self, c: &str) -> Option<(u64, Hash)> {
+        let base = self.collections.get(c).map(|b| (b.seq, b.digest));
+        match (self.seen.get(c).copied(), base) {
+            (Some(s), Some(b)) => Some(if s.0 >= b.0 { s } else { b }),
+            (s, b) => s.or(b),
+        }
     }
 
     /// Dichiara al vault le `rev` della base (`note_base_rev`): va fatto
@@ -122,11 +189,13 @@ mod tests {
         c.records.insert("a".into(), Version { rev: 2, h: [9; 32], deleted: true });
         s.collections.insert("c".into(), c);
         assert_eq!(SyncState::from_bytes(&s.to_bytes()).unwrap(), s);
-        for raw in [&b""[..], b"{}", br#"{"collections":{"c":{"seq":1,"digest":"zz","records":{}}}}"#, br#"{"collections":{},"x":1}"#] {
+        s.seen.insert("c".into(), (8, [4; 32]));
+        assert_eq!(SyncState::from_bytes(&s.to_bytes()).unwrap(), s);
+        for raw in [&b""[..], b"{}", br#"{"collections":{"c":{"seq":1,"digest":"zz","records":{}}},"seen":{}}"#, br#"{"collections":{},"seen":{},"x":1}"#] {
             assert!(SyncState::from_bytes(raw).is_err());
         }
         // è (multi-byte): niente panic sulle fette
-        let odd = format!(r#"{{"collections":{{"c":{{"seq":1,"digest":"{}","records":{{}}}}}}}}"#, "è".repeat(32));
+        let odd = format!(r#"{{"collections":{{"c":{{"seq":1,"digest":"{}","records":{{}}}}}},"seen":{{}}}}"#, "è".repeat(32));
         assert!(SyncState::from_bytes(odd.as_bytes()).is_err());
     }
 }

@@ -7,8 +7,12 @@
 //! (buste, manifest firmato, anti-rollback) **prima di scrivere**; fusione per
 //! id; esecuzione delle azioni (blob prima delle voci); regole sull'albero;
 //! `save`; push condizionate (prima le voci vive, poi le lapidi); stato
-//! salvato. Un controllo fallito ferma il giro con un errore e il vault resta
-//! com'era. Con un 409 il giro finisce con `retry`: se ne fa un altro.
+//! salvato. Un controllo fallito nella verifica ferma il giro con un errore
+//! prima di scrivere voci (al più una collezione nuova, verificata). Un errore
+//! dopo, mentre si applicano le versioni remote, lascia su disco le versioni
+//! già applicate (autenticate) e il vault con `hold_moves` attivo: finché un
+//! giro non finisce, `save` non sposta voci fra collezioni in base a un albero
+//! incompleto. Con un 409 il giro finisce con `retry`: se ne fa un altro.
 
 pub mod merge;
 pub mod remote;
@@ -65,6 +69,9 @@ fn refused(why: String) -> SyncError {
 /// Esito di un giro.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
+    /// Voci non inviate perché gli altri dispositivi le rifiuterebbero (oltre
+    /// 256 KiB di `ct`): restano solo in locale, l'app lo segnala (2.7).
+    pub too_large: Vec<String>,
     /// Versioni remote scritte in locale (`Apply` e `Adopt`).
     pub applied: usize,
     /// Record inviati.
@@ -90,7 +97,9 @@ struct View {
 
 pub struct Syncer {
     path: PathBuf,
+    device: String,
     state: SyncState,
+    warning: Option<String>,
 }
 
 impl Syncer {
@@ -98,9 +107,18 @@ impl Syncer {
     /// vault) e dichiara al vault le `rev` della base. Va chiamata subito dopo
     /// l'apertura del vault, prima di ogni `save`.
     pub fn open(vault: &mut Vault, path: &Path) -> Result<Self, SyncError> {
-        let state = SyncState::load(vault, path)?;
-        state.declare(vault);
-        Ok(Syncer { path: path.to_path_buf(), state })
+        let loaded = SyncState::load(vault, path)?;
+        loaded.state.declare(vault);
+        Ok(Syncer { path: path.to_path_buf(), device: loaded.device, state: loaded.state, warning: loaded.warning })
+    }
+
+    /// Avviso da mostrare all'utente dopo `open` (stato del sync sparito).
+    pub fn warning(&self) -> Option<&str> {
+        self.warning.as_deref()
+    }
+
+    fn store(&self, vault: &Vault) -> Result<(), SyncError> {
+        self.state.store(vault, &self.path, &self.device)
     }
 
     pub fn state(&self) -> &SyncState {
@@ -112,6 +130,8 @@ impl Syncer {
     pub fn round(&mut self, vault: &mut Vault, remote: &mut dyn Remote) -> Result<Report, SyncError> {
         let mut report = Report::default();
         vault.save()?;
+        // da qui l'albero può essere incompleto (collezioni nuove, voci a metà)
+        vault.hold_moves(true);
         let on_server: BTreeSet<String> = remote.collections()?.into_iter().collect();
         if let Some(gone) = self.state.collections.keys().find(|c| !on_server.contains(*c)) {
             // ricrearla azzererebbe il `seq` e l'anti-rollback: decide l'utente
@@ -135,6 +155,14 @@ impl Syncer {
                 views.insert(c, View { seq: 0, digest, records: BTreeMap::new(), raws: BTreeMap::new() });
             }
         }
+        // il più alto stato verificato si ricorda subito: un giro che si ferma
+        // più avanti non deve permettere un rollback al giro dopo
+        for (c, v) in &views {
+            if self.state.highest(c).is_none_or(|(seq, _)| v.seq > seq) {
+                self.state.seen.insert(c.clone(), (v.seq, v.digest));
+            }
+        }
+        self.store(vault)?;
         // ogni scrittura locale da qui in poi supera ciò che il server ha
         for v in views.values() {
             for (id, r) in &v.records {
@@ -199,6 +227,18 @@ impl Syncer {
         // 4. copie in conflitto, scritte su disco prima di applicare il remoto
         // che le sostituisce (`insert_copy` scrive solo la copia)
         for (id, actions) in &plans {
+            // stesso contenuto da due dispositivi (la stessa riparazione
+            // dell'albero, la stessa modifica): `h` diversi ma niente da salvare
+            let same = match remote_version(actions) {
+                Some(c) => vault.same_content(c, &views[c].raws[id].1)?,
+                None => false,
+            };
+            if same {
+                continue;
+            }
+            if actions.iter().any(|a| matches!(a, Action::Overwritten { .. })) {
+                report.overwritten += 1;
+            }
             if actions.iter().any(|a| matches!(a, Action::ConflictCopy { .. })) {
                 let mut item = vault.item(id)?.clone();
                 let file = match item.file {
@@ -216,7 +256,7 @@ impl Syncer {
             for a in actions {
                 match a {
                     Action::ConflictCopy { .. } => {}
-                    Action::Overwritten { .. } => report.overwritten += 1,
+                    Action::Overwritten { .. } => {}
                     Action::Apply { collection: c, expected, moved_from } | Action::Adopt { collection: c, expected, moved_from } => {
                         let raw = &views[c].raws[id].1;
                         match a {
@@ -233,9 +273,10 @@ impl Syncer {
 
         // 6. albero (genitori eliminati, cicli) e salvataggio
         report.reattached = tree::fix(vault);
+        vault.hold_moves(false);
         vault.save()?;
         self.state.collections = views.iter().map(|(c, v)| (c.clone(), CollectionState { seq: v.seq, digest: v.digest, records: v.records.clone() })).collect();
-        self.state.store(vault, &self.path)?;
+        self.store(vault)?;
 
         // 7. push: prima le voci vive in ogni collezione, poi le lapidi (2.5)
         for tombs in [false, true] {
@@ -245,6 +286,15 @@ impl Syncer {
                     .into_iter()
                     .filter(|r| r.deleted == tombs && cs.records.get(&r.id).is_none_or(|s| r.rev > s.rev))
                     .collect();
+                // una voce oltre il limite non passa la verifica degli altri dispositivi: resta locale (2.7)
+                let mut todo_ok = vec![];
+                for r in todo {
+                    match vault.check_remote(&c, &vault.read_record_raw(&c, &r.id)?).is_err() {
+                        true => report.too_large.push(r.id),
+                        false => todo_ok.push(r),
+                    }
+                }
+                let todo = todo_ok;
                 for chunk in todo.chunks(PUSH_MAX_ENTRIES) {
                     let mut raws = vec![];
                     let mut next = self.state.collections[&c].clone();
@@ -265,7 +315,8 @@ impl Syncer {
                     }
                     (next.seq, next.digest) = (m.seq, digest);
                     self.state.collections.insert(c.clone(), next);
-                    self.state.store(vault, &self.path)?;
+                    self.state.seen.insert(c.clone(), (m.seq, digest));
+                    self.store(vault)?;
                     report.pushed += raws.len();
                 }
             }
@@ -285,7 +336,7 @@ impl Syncer {
         if head.get("id").and_then(|v| v.as_str()) != Some(c) {
             return Err(refused(format!("il server ha servito un'altra collezione al posto di {c}")));
         }
-        if let Some(b) = base {
+        if let Some(b) = self.state.highest(c).map(|(seq, digest)| CollectionState { seq, digest, records: BTreeMap::new() }) {
             if ch.manifest.seq < b.seq {
                 return Err(refused(format!("la collezione {c} è tornata indietro (seq {} dopo {})", ch.manifest.seq, b.seq)));
             }
@@ -335,6 +386,14 @@ fn kind_of(vault: &Vault, views: &BTreeMap<String, View>, id: &str) -> Kind {
 }
 
 /// `AAAA-MM-GG` (UTC) dai secondi Unix, per il titolo delle copie in conflitto.
+/// Collezione della versione remota che un piano applica (`Apply`/`Adopt` di una voce viva).
+fn remote_version(actions: &[Action]) -> Option<&String> {
+    actions.iter().find_map(|a| match a {
+        Action::Apply { collection, .. } | Action::Adopt { collection, .. } => Some(collection),
+        _ => None,
+    })
+}
+
 fn date(secs: u64) -> String {
     // algoritmo "days from civil" di H. Hinnant, al contrario
     let z = (secs / 86_400) as i64 + 719_468;
