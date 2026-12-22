@@ -1,0 +1,202 @@
+{
+  "collection_id": "11111111-1111-4111-8111-111111111111",
+  "ed25519_public_b64": "wg/ZPNVp68/WVURSqTrQ7Owz0fj9kTtvBS6WiLxyBY4=",
+  "meta_b64": "coGrV+HU9aUU4y3rA8kDIX9rIzcaEq1Aic+u+quMYqOeBqPj3SRdr9fD9+AoMinADYqVz9s=",
+  "rejected": [
+    {
+      "manifest": {
+        "count": 4,
+        "digest": "3q5FeM4eMTF0SlWkW/07LudFPeETJQggbBQywizkH4U=",
+        "seq": 7,
+        "sig": "YSEhuvLf9cypzwlFCxFmH4wFj55o73/tB+byNt1r5sTzFX9Zw0ZYJLFKlQC6YJm8W7G4wBpU2SnwDK7BjZ8MAw==",
+        "signed_at": 1765000000,
+        "signer": "wg/ZPNVp68/WVURSqTrQ7Owz0fj9kTtvBS6WiLxyBY4="
+      },
+      "meta_b64": "coGrV+HU9aUU4y3rA8kDIX9rIzcaEq1Aic+u+quMYqOeBqPj3SRdr9fD9+AoMinADYqVz9s=",
+      "nome": "record omesso",
+      "records": [
+        {
+          "h_hex": "07577396ba0bf97f916b064fe18b0ccc00d32cba61c2c2c3d0f624c24d971234",
+          "id": "44444444-4444-4444-8444-444444444444"
+        },
+        {
+          "h_hex": "59e51b8187e62b9e444088b4715dbe6ccab4d20c582a8d192922476f6795d200",
+          "id": "settings"
+        },
+        {
+          "h_hex": "fd2b8d6b1756354e9873c51e88da653264028943b055c8dd8d68ffd82e0bc25f",
+          "id": "55555555-5555-4555-8555-555555555555"
+        }
+      ]
+    },
+    {
+      "manifest": {
+        "count": 4,
+        "digest": "3q5FeM4eMTF0SlWkW/07LudFPeETJQggbBQywizkH4U=",
+        "seq": 7,
+        "sig": "YSEhuvLf9cypzwlFCxFmH4wFj55o73/tB+byNt1r5sTzFX9Zw0ZYJLFKlQC6YJm8W7G4wBpU2SnwDK7BjZ8MAw==",
+        "signed_at": 1765000000,
+        "signer": "wg/ZPNVp68/WVURSqTrQ7Owz0fj9kTtvBS6WiLxyBY4="
+      },
+      "meta_b64": "coGrV+HU9aUU4y3rA8kDIX9rIzcaEq1Aic+u+quMYqOeBqPj3SRdr9fD9+AoMinADYqVz9s=",
+      "nome": "versione vecchia di una voce",
+      "records": [
+        {
+          "h_hex": "8296910fd0ac2a7ea36e1dd2e7226e4868bedc9846fbc5e0e8098b6196439faa",
+          "id": "33333333-3333-4333-8333-333333333333"
+        },
+        {
+          "h_hex": "22f7f4cba48c30caf94f7a99720d40f1cc9fa55e779ab0f8e8b206d96fe2b816",
+          "id": "44444444-4444-4444-8444-444444444444"
+        },
+        {
+          "h_hex": "59e51b8187e62b9e444088b4715dbe6ccab4d20c582a8d192922476f6795d200",
+          "id": "settings"
+        },
+        {
+          "h_hex": "fd2b8d6b1756354e9873c51e88da653264028943b055c8dd8d68ffd82e0bc25f",
+          "id": "55555555-5555-4555-8555-555555555555"
+        }
+      ]
+    },
+    {
+      "manifest": {
+        "count": 4,
+        "digest": "3q5FeM4eMTF0SlWkW/07LudFPeETJQggbBQywizkH4U=",
+        "seq": 7,
+        "sig": "YSEhuvLf9cypzwlFCxFmH4wFj55o73/tB+byNt1r5sTzFX9Zw0ZYJLFKlQC6YJm8W7G4wBpU2SnwDK7BjZ8MAw==",
+        "signed_at": 1765000000,
+        "signer": "wg/ZPNVp68/WVURSqTrQ7Owz0fj9kTtvBS6WiLxyBY4="
+      },
+      "meta_b64": "coGrV+HU9aUU4y3rA8kDIX9rIzcaEq1Aic+u+quMYqOeBqPj3SRdr9fD9+AoMinADYqVz9s=",
+      "nome": "voce eliminata resuscitata",
+      "records": [
+        {
+          "h_hex": "8296910fd0ac2a7ea36e1dd2e7226e4868bedc9846fbc5e0e8098b6196439faa",
+          "id": "33333333-3333-4333-8333-333333333333"
+        },
+        {
+          "h_hex": "07577396ba0bf97f916b064fe18b0ccc00d32cba61c2c2c3d0f624c24d971234",
+          "id": "44444444-4444-4444-8444-444444444444"
+        },
+        {
+          "h_hex": "59e51b8187e62b9e444088b4715dbe6ccab4d20c582a8d192922476f6795d200",
+          "id": "settings"
+        },
+        {
+          "h_hex": "fd2b8d6b1756354e9873c51e88da653264028943b055c8dd8d68ffd82e0bc25f",
+          "id": "55555555-5555-4555-8555-555555555555"
+        },
+        {
+          "h_hex": "c40a3dd8b03804f56cccd162cbaf380471ab2ee937aa356e0f0dd85c3d09ed76",
+          "id": "66666666-6666-4666-8666-666666666666"
+        }
+      ]
+    },
+    {
+      "manifest": {
+        "count": 4,
+        "digest": "3q5FeM4eMTF0SlWkW/07LudFPeETJQggbBQywizkH4U=",
+        "seq": 8,
+        "sig": "YSEhuvLf9cypzwlFCxFmH4wFj55o73/tB+byNt1r5sTzFX9Zw0ZYJLFKlQC6YJm8W7G4wBpU2SnwDK7BjZ8MAw==",
+        "signed_at": 1765000000,
+        "signer": "wg/ZPNVp68/WVURSqTrQ7Owz0fj9kTtvBS6WiLxyBY4="
+      },
+      "meta_b64": "coGrV+HU9aUU4y3rA8kDIX9rIzcaEq1Aic+u+quMYqOeBqPj3SRdr9fD9+AoMinADYqVz9s=",
+      "nome": "seq alterato",
+      "records": [
+        {
+          "h_hex": "8296910fd0ac2a7ea36e1dd2e7226e4868bedc9846fbc5e0e8098b6196439faa",
+          "id": "33333333-3333-4333-8333-333333333333"
+        },
+        {
+          "h_hex": "07577396ba0bf97f916b064fe18b0ccc00d32cba61c2c2c3d0f624c24d971234",
+          "id": "44444444-4444-4444-8444-444444444444"
+        },
+        {
+          "h_hex": "59e51b8187e62b9e444088b4715dbe6ccab4d20c582a8d192922476f6795d200",
+          "id": "settings"
+        },
+        {
+          "h_hex": "fd2b8d6b1756354e9873c51e88da653264028943b055c8dd8d68ffd82e0bc25f",
+          "id": "55555555-5555-4555-8555-555555555555"
+        }
+      ]
+    },
+    {
+      "manifest": {
+        "count": 4,
+        "digest": "3q5FeM4eMTF0SlWkW/07LudFPeETJQggbBQywizkH4U=",
+        "seq": 7,
+        "sig": "YSEhuvLf9cypzwlFCxFmH4wFj55o73/tB+byNt1r5sTzFX9Zw0ZYJLFKlQC6YJm8W7G4wBpU2SnwDK7BjZ8MAw==",
+        "signed_at": 1765000000,
+        "signer": "wg/ZPNVp68/WVURSqTrQ7Owz0fj9kTtvBS6WiLxyBY4="
+      },
+      "meta_b64": "c4GrV+HU9aUU4y3rA8kDIX9rIzcaEq1Aic+u+quMYqOeBqPj3SRdr9fD9+AoMinADYqVz9s=",
+      "nome": "meta sostituito",
+      "records": [
+        {
+          "h_hex": "8296910fd0ac2a7ea36e1dd2e7226e4868bedc9846fbc5e0e8098b6196439faa",
+          "id": "33333333-3333-4333-8333-333333333333"
+        },
+        {
+          "h_hex": "07577396ba0bf97f916b064fe18b0ccc00d32cba61c2c2c3d0f624c24d971234",
+          "id": "44444444-4444-4444-8444-444444444444"
+        },
+        {
+          "h_hex": "59e51b8187e62b9e444088b4715dbe6ccab4d20c582a8d192922476f6795d200",
+          "id": "settings"
+        },
+        {
+          "h_hex": "fd2b8d6b1756354e9873c51e88da653264028943b055c8dd8d68ffd82e0bc25f",
+          "id": "55555555-5555-4555-8555-555555555555"
+        }
+      ]
+    }
+  ],
+  "valid": [
+    {
+      "manifest": {
+        "count": 4,
+        "digest": "3q5FeM4eMTF0SlWkW/07LudFPeETJQggbBQywizkH4U=",
+        "seq": 7,
+        "sig": "YSEhuvLf9cypzwlFCxFmH4wFj55o73/tB+byNt1r5sTzFX9Zw0ZYJLFKlQC6YJm8W7G4wBpU2SnwDK7BjZ8MAw==",
+        "signed_at": 1765000000,
+        "signer": "wg/ZPNVp68/WVURSqTrQ7Owz0fj9kTtvBS6WiLxyBY4="
+      },
+      "message_hex": "6f70736b65792f6d616e69666573742f76310031313131313131312d313131312d343131312d383131312d3131313131313131313131310000000000000000070000000000000004000000006933c340deae4578ce1e3131744a55a45bfd3b2ee7453de1132508206c1432c22ce41f85cf9a04de37a1b3d01bedc5d174b847ad6682ed205e6e7eb64da04b803a13707b",
+      "nome": "collezione con nodo, voce, impostazioni e lapide",
+      "records": [
+        {
+          "h_hex": "8296910fd0ac2a7ea36e1dd2e7226e4868bedc9846fbc5e0e8098b6196439faa",
+          "id": "33333333-3333-4333-8333-333333333333"
+        },
+        {
+          "h_hex": "07577396ba0bf97f916b064fe18b0ccc00d32cba61c2c2c3d0f624c24d971234",
+          "id": "44444444-4444-4444-8444-444444444444"
+        },
+        {
+          "h_hex": "59e51b8187e62b9e444088b4715dbe6ccab4d20c582a8d192922476f6795d200",
+          "id": "settings"
+        },
+        {
+          "h_hex": "fd2b8d6b1756354e9873c51e88da653264028943b055c8dd8d68ffd82e0bc25f",
+          "id": "55555555-5555-4555-8555-555555555555"
+        }
+      ]
+    },
+    {
+      "manifest": {
+        "count": 0,
+        "digest": "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+        "seq": 0,
+        "sig": "MXcfLrhd7rqNOiZHtYFqexmsKGbpju+h4adep31R2Zn3U0FvZWjnh020qA0zEPCfdY/MTXqLQj4vQA0XhiHwCw==",
+        "signed_at": 1765000000,
+        "signer": "wg/ZPNVp68/WVURSqTrQ7Owz0fj9kTtvBS6WiLxyBY4="
+      },
+      "message_hex": "6f70736b65792f6d616e69666573742f76310031313131313131312d313131312d343131312d383131312d3131313131313131313131310000000000000000000000000000000000000000006933c340e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855cf9a04de37a1b3d01bedc5d174b847ad6682ed205e6e7eb64da04b803a13707b",
+      "nome": "collezione vuota",
+      "records": []
+    }
+  ]
+}
