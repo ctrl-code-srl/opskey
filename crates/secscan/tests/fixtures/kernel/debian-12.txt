@@ -1,0 +1,29 @@
+# apt-cache show (prima stanza) su debian:12, 2026-12-22
+
+
+Package: linux-image-amd64
+Source: linux-signed-amd64 (6.1.195+1)
+Version: 6.1.195-1
+Depends: linux-image-6.1.0-59-amd64 (= 6.1.195-1)
+
+Package: linux-image-6.1.0-59-amd64
+Source: linux-signed-amd64 (6.1.195+1)
+Version: 6.1.195-1
+
+Package: linux-headers-6.1.0-59-amd64
+Source: linux
+Version: 6.1.195-1
+
+Package: linux-image-cloud-amd64
+Source: linux-signed-amd64 (6.1.195+1)
+Version: 6.1.195-1
+Depends: linux-image-6.1.0-59-cloud-amd64 (= 6.1.195-1)
+
+Package: linux-image-6.1.0-59-cloud-amd64
+Source: linux-signed-amd64 (6.1.195+1)
+Version: 6.1.195-1
+
+Package: linux-headers-6.1.0-59-cloud-amd64
+Source: linux
+Version: 6.1.195-1
+

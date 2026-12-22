@@ -41,6 +41,7 @@ JSON UTF-8, al massimo 1 MiB. I tempi sono secondi Unix (interi: niente date da 
 | `seq` | cresce a ogni pubblicazione; il client rifiuta un `seq` minore dell'ultimo accettato |
 | `generated_at` | oltre 7 giorni da questo istante i dati restano validi ma ogni analisi li segnala come vecchi |
 | `expires_at` | deve essere dopo `generated_at`; oltre questo istante il pacchetto è rifiutato. Il compilatore usa `generated_at` + 30 giorni |
+| `generated_at` nel futuro | oltre un giorno rispetto all'orologio del dispositivo il pacchetto è rifiutato (vedi sotto) |
 | `min_engine` | versione minima del motore di corrispondenza; maggiore di quella del client = rifiutato |
 | `files[].name` | segmenti separati da `/`, solo `a-z 0-9 . _ -`, ogni segmento inizia con lettera o cifra, niente `..`, al massimo 128 caratteri, nessun doppione |
 | `files[].sha256` | SHA-256 dei byte gzip, esadecimale minuscolo |
@@ -69,7 +70,13 @@ firma = Ed25519(chiave privata, "opskey/secpack/manifest/v1\0" || byte esatti di
 2. firma, con le chiavi fidate;
 3. JSON e regole dei campi della tabella;
 4. `seq` ≥ ultimo accettato (anti-rollback);
-5. `expires_at` non superato.
+5. `expires_at` non superato;
+6. `generated_at` non oltre un giorno nel futuro.
+
+Il punto 6 è un rifiuto e non un avviso: il compilatore scrive l'ora della firma, quindi uno
+scarto maggiore vuol dire che l'orologio del dispositivo è indietro (e allora scadenza ed età
+dei dati non si possono giudicare) oppure che il pacchetto è difettoso. L'errore chiede di
+controllare l'orologio. Un giorno di tolleranza copre fusi e orologi poco precisi.
 
 Il chiamante conserva l'ultimo `seq` accettato e lo aggiorna solo dopo un esito positivo; ogni
 risultato di analisi registra il `seq` usato.
@@ -121,6 +128,7 @@ esplicito.
 | `vendors` | solo rpm, facoltativo: `VENDOR` della distribuzione; un pacchetto con un altro vendor non vuoto è di terzi e non si confronta |
 | `suffix` | solo dpkg, facoltativo: un riscontro su una versione senza questo testo esce "origine da verificare" |
 | `packages` | per chiave, le CVE con la prima versione corretta; `fixed: null` = nessuna correzione pubblicata |
+| `introduced` | facoltativo: prima versione vulnerabile (evento `introduced` di OSV); assente o `"0"` = da sempre. Vulnerabile se `introduced ≤ installata < fixed` |
 | `sev` | gravità della distribuzione: `critical`, `high`/`important`, `medium`/`moderate`, `low`, altro |
 | `adv`, `note` | avviso della distribuzione e nota (`no-dsa`…), mostrati così come sono |
 | `cves` | dati per CVE: `kev` (in CISA KEV), `epss` in millesimi (0–1000), sommario |
@@ -148,26 +156,47 @@ Per ogni pacchetto installato del server:
 - versione: con `by: source` la versione del sorgente se diversa da quella del binario
   (binNMU Debian, `.src.rpm`); su rpm l'epoca del binario si aggiunge alla versione del
   sorgente, che non la porta;
-- vulnerabile se `fixed` è `null` o `installata < fixed` con lo schema del file.
+- vulnerabile se `installata ≥ introduced` (quando c'è) e `fixed` è `null` o `installata < fixed`,
+  con lo schema del file.
 
 I binari con la stessa chiave fanno un solo riscontro, con l'elenco dei binari e la versione
-più bassa fra quelli vulnerabili.
+più bassa fra quelli vulnerabili. Se più voci nominano la stessa CVE per la stessa chiave
+(rami diversi, avvisi con gravità diverse) resta un riscontro, quello di priorità più alta.
 
-**Kernel.** Le immagini del kernel (`linux-image-*` su dpkg; `kernel`, `kernel-core`,
+Più voci per la stessa CVE con `introduced` diversi descrivono rami diversi: il compilatore
+scrive un intervallo per voce, come gli intervalli di OSV.
+
+**Kernel.** Le immagini del kernel (su dpkg `linux-image-<cifra>…` e
+`linux-image-unsigned-<cifra>…`, con sorgente diverso da `linux-meta*`; `kernel`, `kernel-core`,
 `kernel-uek`, `kernel-uek-core` su rpm; `linux-lts`, `linux-virt`… su apk) non si confrontano
-come gli altri pacchetti. Si prende l'immagine in esecuzione (versione uguale a
-`kernel_info.package_version` dell'inventario) e la sua chiave: su dpkg `linux-signed[-x]`
+come gli altri pacchetti. I metapacchetti non sono immagini: `linux-image-generic` di Ubuntu
+ha sorgente `linux-meta` e su 22.04 una versione come `5.15.0.217.182`, che per dpkg supera
+ogni immagine `5.15.0-217.227`; `linux-image-amd64` di Debian ha il sorgente e la versione
+dell'immagine più recente (forme reali in `crates/secscan/tests/fixtures/kernel/`).
+
+Si prende l'immagine in esecuzione (su dpkg il nome che contiene `kernel_info.running`, cioè
+`uname -r`; altrimenti la versione uguale a `kernel_info.package_version`; a pari merito il nome
+minore) e la sua chiave: su dpkg `linux-signed[-x]`
 diventa `linux[-x]`, e se quella chiave non c'è si usa `linux` (Debian ha gli avvisi solo su
 `linux`, Ubuntu anche sulle varianti come `linux-aws`); su rpm si ripiega su `kernel`. Per ogni
 CVE vulnerabile nella versione in esecuzione:
 
-- se l'immagine più recente installata dello stesso ramo è già corretta, la CVE va in
+- se l'immagine più recente installata con la stessa chiave risolta (lo stesso ramo: il
+  kernel HWE `linux-hwe-6.8` non conta per il generic `linux`) è già corretta, la CVE va in
   `reboot_pending`: un solo riscontro `kernel.reboot-pending` con l'elenco;
 - altrimenti è un riscontro normale marcato `kernel`.
 
-Gli altri pacchetti dello stesso sorgente del kernel (`linux-libc-dev`, intestazioni) non si
-confrontano: il rischio è del kernel in esecuzione. Se l'immagine in esecuzione non si
-riconosce si usa la più recente installata, `kernel_running_unknown` è vero e nessuna CVE va
+Gli altri pacchetti del kernel non si confrontano: il rischio è del kernel in esecuzione, e su
+rpm i binari `installonly` restano installati anche nelle versioni vecchie. Sono esclusi i
+pacchetti con chiave o sorgente fra quelle delle immagini installate e inoltre:
+
+| Schema | Sorgenti esclusi |
+|---|---|
+| dpkg | `linux`, `linux-signed*`, `linux-meta*` (moduli, intestazioni, `linux-libc-dev`, metapacchetti) |
+| rpm | `kernel`, `kernel-rt`, `kernel-uek*` (`kernel-modules*`, `kernel-devel`, `kernel-headers`, `kernel-tools`…) |
+| apk | l'origine dell'immagine (`linux-lts-dev` di `linux-lts`) |
+
+Se l'immagine in esecuzione non si riconosce si usa l'immagine vera più recente installata, `kernel_running_unknown` è vero e nessuna CVE va
 in `reboot_pending`.
 
 **Priorità** (`priority`, più alto = prima): 10 se in KEV; altrimenti la gravità (critical 4,
@@ -182,5 +211,11 @@ chiamante). Ordine dei riscontri: priorità decrescente, EPSS decrescente, id, p
   scaduti, uno avanti li rifiuta prima.
 - Un'installazione nuova non ha un `seq` di riferimento: accetta qualunque pacchetto firmato
   e non scaduto. La finestra di replay è quindi `expires_at`.
+- Stream dei moduli RHEL (`nodejs:18` e `nodejs:20`, `mysql:8.0`…): l'inventario non dice quale
+  stream è abilitato. `introduced` evita i falsi positivi quando i rami hanno versioni
+  disgiunte (il caso comune); se due stream si sovrappongono nelle versioni restano falsi
+  positivi possibili, finché S6 non verifica sui dati OSV reali se serve anche lo stream.
+- Il ramo del kernel si riconosce solo dalla chiave dell'avviso: su Debian tutto sta su `linux`
+  e due flavour diversi (`amd64` e `cloud-amd64`) contano come lo stesso ramo.
 - Ubuntu Pro/ESM e i pacchetti dpkg di terzi con lo stesso nome di uno della distribuzione
   restano da trattare (S14); `suffix` è solo un indizio.

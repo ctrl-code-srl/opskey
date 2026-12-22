@@ -1,0 +1,53 @@
+# apt-cache show (prima stanza) su ubuntu:22.04, 2026-12-22
+Package: linux-image-generic
+Source: linux-meta
+Version: 5.15.0.217.182
+Depends: linux-image-5.15.0-217-generic, linux-modules-extra-5.15.0-217-generic, linux-firmware, intel-microcode, amd64-microcode
+
+Package: linux-image-5.15.0-217-generic
+Source: linux-signed
+Version: 5.15.0-217.227
+
+Package: linux-modules-5.15.0-217-generic
+Source: linux
+Version: 5.15.0-217.227
+
+Package: linux-headers-5.15.0-217-generic
+Source: linux
+Version: 5.15.0-217.227
+
+Package: linux-modules-extra-5.15.0-217-generic
+Source: linux
+Version: 5.15.0-217.227
+
+Package: linux-image-unsigned-5.15.0-217-generic
+Source: linux
+Version: 5.15.0-217.227
+
+Package: linux-image-virtual
+Source: linux-meta
+Version: 5.15.0.217.182
+Depends: linux-image-5.15.0-217-generic
+
+Package: linux-image-5.15.0-217-generic
+Source: linux-signed
+Version: 5.15.0-217.227
+
+Package: linux-modules-5.15.0-217-generic
+Source: linux
+Version: 5.15.0-217.227
+
+Package: linux-headers-5.15.0-217-generic
+Source: linux
+Version: 5.15.0-217.227
+
+Package: linux-modules-extra-5.15.0-217-generic
+Source: linux
+Version: 5.15.0-217.227
+
+Package: linux-image-unsigned-5.15.0-217-generic
+Source: linux
+Version: 5.15.0-217.227
+
+
+

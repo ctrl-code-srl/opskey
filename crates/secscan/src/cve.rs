@@ -3,6 +3,7 @@
 //! (`docs/SECURITY-ANALYSIS-DESIGN.md` §3.5, formato in `docs/SECPACK-FORMAT.md`).
 
 use std::cmp::{Ordering, Reverse};
+use std::collections::btree_map::Entry as Entry_;
 use std::collections::{BTreeMap, BTreeSet};
 
 use opskey_vault::{OsRelease, Package, ServerInventory};
@@ -69,6 +70,10 @@ pub struct ReleaseDb {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub id: String,
+    /// Prima versione vulnerabile (evento `introduced` di OSV); assente o `"0"` = da sempre.
+    /// Separa i rami (stream dei moduli RHEL, kernel HWE) che hanno voci diverse per la stessa CVE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub introduced: Option<String>,
     /// Prima versione corretta; `null` = nessuna correzione pubblicata.
     pub fixed: Option<String>,
     #[serde(default)]
@@ -194,17 +199,21 @@ impl ReleaseDb {
     }
 
     fn vulnerable(&self, installed: &str, e: &Entry) -> bool {
-        e.fixed.as_deref().is_none_or(|f| self.scheme.cmp(installed, f) == Ordering::Less)
+        e.introduced.as_deref().is_none_or(|i| i == "0" || self.scheme.cmp(installed, i) != Ordering::Less)
+            && e.fixed.as_deref().is_none_or(|f| self.scheme.cmp(installed, f) == Ordering::Less)
     }
 
     fn third_party(&self, p: &Package) -> bool {
         self.scheme == Scheme::Rpm && !self.vendors.is_empty() && !p.vendor.is_empty() && !self.vendors.contains(&p.vendor)
     }
 
-    /// Pacchetti dell'immagine del kernel (come in `scan.rs::kernel_package`).
+    /// Pacchetti dell'immagine del kernel (come in `scan.rs::kernel_package`). Su dpkg solo le
+    /// immagini vere (`linux-image-6.8.0-45-generic`, `linux-image-unsigned-…`), non i
+    /// metapacchetti (`linux-image-generic` di `linux-meta`, `linux-image-amd64` di Debian): le
+    /// loro versioni (`5.15.0.217.182` su Ubuntu 22.04) superano quelle delle immagini.
     fn is_kernel_image(&self, p: &Package) -> bool {
         match self.scheme {
-            Scheme::Dpkg => p.name.starts_with("linux-image-"),
+            Scheme::Dpkg => image_release(&p.name).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())) && !p.source.starts_with("linux-meta"),
             Scheme::Rpm => matches!(p.name.as_str(), "kernel" | "kernel-core" | "kernel-uek" | "kernel-uek-core"),
             Scheme::Apk => matches!(p.name.as_str(), "linux-lts" | "linux-virt" | "linux-edge" | "linux-stable" | "linux-rpi" | "linux-rpi4"),
         }
@@ -220,6 +229,25 @@ impl ReleaseDb {
             Scheme::Rpm => vec![key.to_string(), "kernel".into()],
             Scheme::Apk => vec![key.to_string()],
         }
+    }
+
+    /// Chiave dell'indice che porta le CVE di un'immagine: la prima candidata presente.
+    fn kernel_key(&self, image: &Package) -> Option<(&str, &Vec<Entry>)> {
+        self.kernel_candidates(image).iter().find_map(|k| self.packages.get_key_value(k.as_str())).map(|(k, v)| (k.as_str(), v))
+    }
+
+    /// Pacchetti dello stesso sorgente del kernel (moduli, intestazioni, metapacchetti,
+    /// `linux-libc-dev`): non si confrontano, il rischio è del kernel in esecuzione. Su rpm i
+    /// binari `installonly` (`kernel-modules`…) tengono anche le versioni vecchie.
+    fn kernel_related(&self, p: &Package, kernel_keys: &BTreeSet<String>) -> bool {
+        let src = if p.source.is_empty() { p.name.as_str() } else { p.source.as_str() };
+        kernel_keys.contains(self.key_of(p).0)
+            || kernel_keys.contains(src)
+            || match self.scheme {
+                Scheme::Dpkg => src == "linux" || src.starts_with("linux-signed") || src.starts_with("linux-meta"),
+                Scheme::Rpm => matches!(src, "kernel" | "kernel-rt") || src.starts_with("kernel-uek"),
+                Scheme::Apk => false,
+            }
     }
 
     fn make(&self, key: &str, binaries: Vec<String>, installed: String, e: &Entry, exposed: bool, kernel: bool) -> CveMatch {
@@ -264,19 +292,29 @@ impl ReleaseDb {
         for img in &images {
             kernel_keys.extend(self.kernel_candidates(img));
         }
-        let newest = |imgs: &[&&Package]| imgs.iter().map(|p| p.version.as_str()).max_by(|a, b| self.scheme.cmp(a, b)).map(str::to_string);
-        let running = images.iter().find(|p| !inv.kernel_info.package_version.is_empty() && p.version == inv.kernel_info.package_version);
+        // A parità di versione vince il nome minore: il risultato non dipende dall'ordine dell'inventario.
+        let newest_of = |a: &&Package, b: &&Package| self.scheme.cmp(&a.version, &b.version).then_with(|| b.name.cmp(&a.name));
+        let k = &inv.kernel_info;
+        // dpkg: il nome dell'immagine porta `uname -r`, indizio più forte della sola versione
+        let by_name = |p: &Package| self.scheme == Scheme::Dpkg && !k.running.is_empty() && image_release(&p.name) == Some(k.running.as_str());
+        let running = images
+            .iter()
+            .copied()
+            .filter(|p| by_name(p) || (!k.package_version.is_empty() && p.version == k.package_version))
+            .min_by_key(|p| (!by_name(p), p.name.as_str()));
         let (run_img, unknown) = match running {
-            Some(p) => (Some(*p), false),
-            None => (images.iter().copied().max_by(|a, b| self.scheme.cmp(&a.version, &b.version)), !images.is_empty()),
+            Some(p) => (Some(p), false),
+            None => (images.iter().copied().max_by(|a, b| newest_of(a, b)), !images.is_empty()),
         };
         report.kernel_running_unknown = unknown;
         if let Some(img) = run_img {
-            let candidates = self.kernel_candidates(img);
-            if let Some((key, entries)) = candidates.iter().find_map(|k| self.packages.get_key_value(k.as_str())) {
-                // l'installato più recente fra le immagini dello stesso ramo (stessa chiave)
-                let same: Vec<&&Package> = images.iter().filter(|p| self.kernel_candidates(p).contains(key)).collect();
-                let newest = newest(&same).unwrap_or_else(|| img.version.clone());
+            if let Some((key, entries)) = self.kernel_key(img) {
+                // l'installata più recente fra le immagini dello stesso ramo (stessa chiave risolta)
+                let newest = images
+                    .iter()
+                    .filter(|p| self.kernel_key(p).is_some_and(|(k, _)| k == key))
+                    .max_by(|a, b| newest_of(a, b))
+                    .map_or_else(|| img.version.clone(), |p| p.version.clone());
                 for e in entries.iter().filter(|e| self.vulnerable(&img.version, e)) {
                     let m = self.make(key, vec![img.name.clone()], img.version.clone(), e, is_exposed(key), true);
                     if !unknown && e.fixed.is_some() && !self.vulnerable(&newest, e) {
@@ -291,13 +329,11 @@ impl ReleaseDb {
         // Tutti gli altri pacchetti, raggruppati per chiave dell'indice.
         let mut by_key: BTreeMap<&str, Vec<(&str, String)>> = BTreeMap::new();
         for p in &inv.packages {
-            if self.is_kernel_image(p) || self.third_party(p) {
+            if self.is_kernel_image(p) || self.third_party(p) || self.kernel_related(p, &kernel_keys) {
                 continue;
             }
             let (key, version) = self.key_of(p);
-            if !kernel_keys.contains(key) {
-                by_key.entry(key).or_default().push((p.name.as_str(), version));
-            }
+            by_key.entry(key).or_default().push((p.name.as_str(), version));
         }
         for (key, installed) in by_key {
             let Some(entries) = self.packages.get(key) else { continue };
@@ -314,13 +350,37 @@ impl ReleaseDb {
             }
         }
 
-        let order = |m: &CveMatch| (Reverse(m.priority), Reverse(m.epss), m.id.clone(), m.package.clone());
-        report.matches.sort_by_key(order);
-        report.matches.dedup_by(|a, b| a.id == b.id && a.package == b.package);
-        report.reboot_pending.sort_by_key(order);
-        report.reboot_pending.dedup_by(|a, b| a.id == b.id && a.package == b.package);
+        report.matches = best_per_cve(std::mem::take(&mut report.matches));
+        // una CVE che resta vulnerabile per un'altra voce non si chiude col riavvio
+        let open: BTreeSet<(String, String)> = report.matches.iter().map(|m| (m.id.clone(), m.package.clone())).collect();
+        report.reboot_pending = best_per_cve(std::mem::take(&mut report.reboot_pending)).into_iter().filter(|m| !open.contains(&(m.id.clone(), m.package.clone()))).collect();
         Ok(report)
     }
+}
+
+/// Un riscontro per (CVE, chiave), il più prioritario (più voci possono nominare la stessa CVE
+/// con gravità o rami diversi), poi in ordine: priorità e EPSS decrescenti, id, pacchetto.
+fn best_per_cve(list: Vec<CveMatch>) -> Vec<CveMatch> {
+    let mut best: BTreeMap<(String, String), CveMatch> = BTreeMap::new();
+    for m in list {
+        match best.entry((m.id.clone(), m.package.clone())) {
+            Entry_::Vacant(v) => {
+                v.insert(m);
+            }
+            Entry_::Occupied(mut o) if (m.priority, m.epss) > (o.get().priority, o.get().epss) => {
+                o.insert(m);
+            }
+            Entry_::Occupied(_) => {}
+        }
+    }
+    let mut out: Vec<CveMatch> = best.into_values().collect();
+    out.sort_by_key(|m| (Reverse(m.priority), Reverse(m.epss), m.id.clone(), m.package.clone()));
+    out
+}
+
+/// `linux-image-[unsigned-]<release>` → `<release>`.
+fn image_release(name: &str) -> Option<&str> {
+    name.strip_prefix("linux-image-").map(|r| r.strip_prefix("unsigned-").unwrap_or(r))
 }
 
 /// Priorità calcolata: KEV prima di tutto, poi la gravità (critical 4 … low 1, altro 0), un

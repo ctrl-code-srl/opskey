@@ -1,0 +1,53 @@
+# apt-cache show (prima stanza) su ubuntu:24.04, 2026-12-22
+Package: linux-image-generic
+Source: linux-meta
+Version: 6.8.0-163.163
+Depends: linux-image-6.8.0-163-generic, linux-modules-extra-6.8.0-163-generic, linux-firmware, intel-microcode, amd64-microcode
+
+Package: linux-image-6.8.0-163-generic
+Source: linux-signed
+Version: 6.8.0-163.163
+
+Package: linux-modules-6.8.0-163-generic
+Source: linux
+Version: 6.8.0-163.163
+
+Package: linux-headers-6.8.0-163-generic
+Source: linux
+Version: 6.8.0-163.163
+
+Package: linux-modules-extra-6.8.0-163-generic
+Source: linux
+Version: 6.8.0-163.163
+
+Package: linux-image-unsigned-6.8.0-163-generic
+Source: linux
+Version: 6.8.0-163.163
+
+Package: linux-image-virtual
+Source: linux-meta
+Version: 6.8.0-163.163
+Depends: linux-image-6.8.0-163-generic
+
+Package: linux-image-6.8.0-163-generic
+Source: linux-signed
+Version: 6.8.0-163.163
+
+Package: linux-modules-6.8.0-163-generic
+Source: linux
+Version: 6.8.0-163.163
+
+Package: linux-headers-6.8.0-163-generic
+Source: linux
+Version: 6.8.0-163.163
+
+Package: linux-modules-extra-6.8.0-163-generic
+Source: linux
+Version: 6.8.0-163.163
+
+Package: linux-image-unsigned-6.8.0-163-generic
+Source: linux
+Version: 6.8.0-163.163
+
+
+
