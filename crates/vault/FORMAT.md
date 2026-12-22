@@ -147,10 +147,13 @@ dentro al contenuto deve coincidere con quello della busta e col nome del file.
 Ogni salvataggio riscrive solo le voci cambiate. La nuova `rev` è
 `max(rev della voce, rev di ogni sua lapide) + 1`: cresce sempre, anche quando
 una voce torna in una collezione da cui era stata spostata. Nel massimo entrano
-anche le lapidi illeggibili (si prende la `rev` in chiaro della busta, che non
-è autenticata ma può solo alzare il valore, fino a 2^53) e le revisioni remote
-che il sync ha visto (`note_remote_rev`). Una `rev` oltre 2^53 non si accetta
-dal sync: resta un numero esatto anche in JavaScript.
+anche le lapidi illeggibili (si prende la `rev` in chiaro della busta) e le
+revisioni remote che il sync ha visto (`note_remote_rev`). Questi due valori
+non sono autenticati: alzano la prossima `rev` al più di 2^20 oltre la massima
+autenticata nota per quell'id (voce o lapide leggibile), così un valore
+inventato non esaurisce lo spazio delle revisioni. Una `rev` oltre 2^53 non si
+accetta dal sync e `save` rifiuta di scriverla: resta un numero esatto anche in
+JavaScript.
 
 ### `tombstones/<collezione>/<id>.json` (dal v3)
 
@@ -267,7 +270,7 @@ Le etichette di dominio mantengono il prefisso storico `termadv/` (nome preceden
 | Metadati della collezione | `"termadv/collection/v2\0" \|\| id` |
 | Voce | `"termadv/entry/v2\0" \|\| id \|\| "\0" \|\| collezione \|\| "\0" \|\| rev \|\| "\0" \|\| modified` (numeri in decimale) |
 | File | `"termadv/blob/v2\0" \|\| id della voce \|\| "\0" \|\| collezione` |
-| Portachiavi sigillato con una chiave casuale (recupero, trasferimento) | `"termadv/keyring-sealed/v1"` |
+| Portachiavi sigillato con una chiave casuale (recupero, trasferimento) | `"termadv/keyring-sealed/v1\0" \|\| pubblica X25519 \|\| pubblica Ed25519` |
 
 Gli id sono UUID o `settings` e si accettano solo con lettere, cifre, `-` e `_`,
 quindi `\0` non è ambiguo.
@@ -283,7 +286,7 @@ in `docs/CLOUD-DESIGN.md` (sezione 2). Nessun cambio al formato su disco.
   una lapide illeggibile o una scrittura interrotta (voce e lapide insieme).
 - `read_record_raw`, `read_blob_raw`, `read_collection_raw`: i byte come stanno
   su disco, dopo averli verificati.
-- `apply_remote(collezione, byte, h visto)`: verifica la busta (JSON, id,
+- `apply_remote(collezione, byte, h visto, h visto nella vecchia collezione)`: verifica la busta (JSON, id,
   collezione attesa e nota, `rev` ≤ 2^53, AAD, contenuto coerente: id uguale,
   `settings` solo nella collezione personale e mai come lapide) e la scrive
   così com'è, solo se la versione locale è quella che il chiamante dichiara di
@@ -291,16 +294,28 @@ in `docs/CLOUD-DESIGN.md` (sezione 2). Nessun cambio al formato su disco.
   modifiche in memoria non salvate. La stessa versione non fa nulla. Una voce
   viva che arriva in un'altra collezione con `rev` maggiore è uno spostamento
   fatto altrove: sostituisce `entries/<id>.json` e il blob lascia la vecchia
-  collezione. Il blob di un file deve essere già arrivato, altrimenti la voce
-  si rifiuta. Una lapide toglie la voce viva della stessa collezione e il suo blob.
+  collezione, solo se il chiamante dà l'`h` della voce viva nella vecchia
+  collezione e su disco c'è ancora quella (verificata, invariata
+  dall'apertura); altrimenti si rifiuta, perché c'è una modifica locale non
+  inviata e il motore di fusione deve farne una copia in conflitto. Il blob di
+  un file deve essere già arrivato, altrimenti la voce si rifiuta. Una lapide
+  toglie la voce viva della stessa collezione e il suo blob, in quest'ordine:
+  voce, lapide, blob. È l'inverso del `save` locale perché l'eliminazione è
+  autenticata e già decisa: interrotta, lascia la voce senza lapide (il sync
+  rivede la lapide remota e la riapplica), mai una voce viva sotto una lapide
+  che il `save` successivo resusciterebbe.
 - `apply_remote_blob`: verifica l'AAD; un blob già presente deve avere lo
-  stesso contenuto (invariante dei blob), altrimenti si rifiuta.
+  stesso contenuto (invariante dei blob), altrimenti si rifiuta. Un blob senza
+  voce (applicato e poi mai seguito dalla sua voce) resta su disco: la pulizia
+  dei blob orfani è rimandata al motore di sync, che sa quali voci aspetta.
 - `apply_remote_collection`: la concessione deve essere per questo portachiavi
   e firmata da esso; una collezione già nota deve avere la stessa chiave e
   radice; una seconda collezione personale si rifiuta.
 - `seal_keyring(chiave)` / `create_with_keyring(cartella, password, sigillo,
   chiave, collezioni)`: il portachiavi (64 byte) sigillato con una chiave
-  casuale di 256 bit (XChaCha20-Poly1305, AAD `termadv/keyring-sealed/v1`), e
+  casuale di 256 bit (XChaCha20-Poly1305, AAD `termadv/keyring-sealed/v1\0`
+  seguita dalle due chiavi pubbliche; all'apertura il chiamante dà le chiavi
+  pubbliche attese e il portachiavi aperto deve averle), e
   la creazione su un nuovo dispositivo di un vault con la sua password
   principale e le collezioni scaricate, tutte verificate. L'header è locale e
   non si sincronizza.

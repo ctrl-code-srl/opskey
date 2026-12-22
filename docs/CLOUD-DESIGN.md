@@ -90,8 +90,16 @@ La chiave di recupero sono 32 byte casuali, mostrati una volta come testo
 ```
 copia di recupero = XChaCha20-Poly1305(chiave di recupero,
                       privata X25519 || seme Ed25519,
-                      AAD = "opskey/escrow/v1" \0 sub \0 pubblica X25519 \0 pubblica Ed25519)
+                      AAD = "termadv/keyring-sealed/v1" \0 pubblica X25519 || pubblica Ed25519)
 ```
+
+Deroga rispetto alla prima stesura (`"opskey/escrow/v1" \0 sub \0 …`, P3):
+l'etichetta mantiene il prefisso storico `termadv/` come tutte le altre del
+vault, ed è la stessa per chiave di recupero e di trasferimento; il `sub` non
+entra nell'AAD perché il vault non conosce l'account. Le chiavi pubbliche sì
+(lunghezza fissa, quindi senza separatore fra le due): chi apre la copia dà
+quelle attese e il portachiavi aperto deve averle. Prendere le chiavi
+pubbliche dall'account e confrontarle con il server è di P9.
 
 Il server conserva solo la copia sigillata. Una chiave casuale di 256 bit non
 si indovina: chi ruba il database non può provare password, a differenza di
@@ -684,9 +692,9 @@ La riga 6 è scritta in `FORMAT.md` come invariante.
 di `FORMAT.md`): nessun cambio di formato. La riga 2 è fatta: `sha2` è una
 dipendenza diretta e `h` è lo SHA-256 dei byte di `ct` decodificati. La
 `rev` della prossima scrittura conta anche le lapidi illeggibili (la `rev` in
-chiaro della busta, non autenticata ma usata solo per alzare il valore, fino a
-2^53) e le `rev` remote che il motore di fusione dichiara con
-`note_remote_rev`; in più `sync_records` rifiuta di elencare una collezione
+chiaro della busta) e le `rev` remote che il motore di fusione dichiara con
+`note_remote_rev`: non sono autenticate e alzano il valore al più di 2^20 oltre
+la massima `rev` autenticata nota, e `save` rifiuta una `rev` oltre 2^53; in più `sync_records` rifiuta di elencare una collezione
 con una voce o una lapide illeggibile, e `apply_remote` non tocca mai una voce
 illeggibile. Scelte dove il documento lasciava margine:
 
@@ -696,12 +704,20 @@ illeggibile. Scelte dove il documento lasciava margine:
 - una voce viva che arriva in un'altra collezione con `rev` maggiore è uno
   spostamento fatto altrove e prende il posto di `entries/<id>.json` (su disco
   c'è un solo file per id); la lapide nella vecchia collezione arriva a parte,
-  come nei due push della sezione 2.5;
+  come nei due push della sezione 2.5. Lo spostamento passa solo se il
+  chiamante dà la versione della vecchia collezione che ha visto e su disco c'è
+  ancora quella: una modifica locale non inviata fa rifiutare, e il motore di
+  fusione ne fa una copia in conflitto;
+- una lapide remota si applica togliendo prima la voce: un'interruzione non
+  lascia una voce viva sotto la lapide, che il `save` successivo resusciterebbe;
+- un blob applicato senza la sua voce resta su disco: la pulizia dei blob
+  orfani è del motore di sync;
 - il blob di un file va applicato prima della voce, che altrimenti si rifiuta;
   un blob già presente con un altro contenuto si rifiuta (riga 6);
 - il portachiavi si sigilla con una chiave di 256 bit con l'etichetta nuova
-  `termadv/keyring-sealed/v1`, la stessa per chiave di recupero e di
-  trasferimento: cosa sia la chiave (kit, QR) è di P9;
+  `termadv/keyring-sealed/v1` legata alle chiavi pubbliche (sezione 1.4), la
+  stessa per chiave di recupero e di trasferimento: cosa sia la chiave (kit,
+  QR) è di P9;
 - le `rev` remote note valgono per la sessione: conservarle fra un'apertura e
   l'altra è dello stato locale del sync (P6).
 
