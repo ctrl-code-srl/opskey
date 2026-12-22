@@ -307,21 +307,21 @@ impl ReleaseDb {
             None => (images.iter().copied().max_by(|a, b| newest_of(a, b)), !images.is_empty()),
         };
         report.kernel_running_unknown = unknown;
-        if let Some(img) = run_img {
-            if let Some((key, entries)) = self.kernel_key(img) {
-                // l'installata più recente fra le immagini dello stesso ramo (stessa chiave risolta)
-                let newest = images
-                    .iter()
-                    .filter(|p| self.kernel_key(p).is_some_and(|(k, _)| k == key))
-                    .max_by(|a, b| newest_of(a, b))
-                    .map_or_else(|| img.version.clone(), |p| p.version.clone());
-                for e in entries.iter().filter(|e| self.vulnerable(&img.version, e)) {
-                    let m = self.make(key, vec![img.name.clone()], img.version.clone(), e, is_exposed(key), true);
-                    if !unknown && e.fixed.is_some() && !self.vulnerable(&newest, e) {
-                        report.reboot_pending.push(m);
-                    } else {
-                        report.matches.push(m);
-                    }
+        if let Some(img) = run_img
+            && let Some((key, entries)) = self.kernel_key(img)
+        {
+            // l'installata più recente fra le immagini dello stesso ramo (stessa chiave risolta)
+            let newest = images
+                .iter()
+                .filter(|p| self.kernel_key(p).is_some_and(|(k, _)| k == key))
+                .max_by(|a, b| newest_of(a, b))
+                .map_or_else(|| img.version.clone(), |p| p.version.clone());
+            for e in entries.iter().filter(|e| self.vulnerable(&img.version, e)) {
+                let m = self.make(key, vec![img.name.clone()], img.version.clone(), e, is_exposed(key), true);
+                if !unknown && e.fixed.is_some() && !self.vulnerable(&newest, e) {
+                    report.reboot_pending.push(m);
+                } else {
+                    report.matches.push(m);
                 }
             }
         }
