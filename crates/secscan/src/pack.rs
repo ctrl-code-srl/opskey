@@ -20,6 +20,8 @@ pub const FORMAT: u32 = 1;
 pub const ENGINE: u32 = 1;
 /// Oltre questa età (dalla generazione) i dati sono validi ma vanno segnalati come vecchi.
 pub const STALE_AFTER_SECS: u64 = 7 * 24 * 3600;
+/// Tolleranza su `generated_at` nel futuro (orologi un po' avanti o indietro).
+pub const FUTURE_SKEW_SECS: u64 = 24 * 3600;
 pub const MAX_MANIFEST: usize = 1 << 20;
 pub const MAX_FILES: usize = 4096;
 /// Limite del file compresso e del JSON decompresso: ferma le bombe gzip.
@@ -48,6 +50,9 @@ pub enum PackError {
     Rollback { have: u64, got: u64 },
     /// Oltre `expires_at`: i dati non si usano più.
     Expired,
+    /// `generated_at` oltre un giorno nel futuro: orologio del dispositivo sbagliato o
+    /// pacchetto difettoso; in entrambi i casi scadenza ed età non si possono giudicare.
+    FromFuture,
     MissingFile(String),
     /// Dimensione o SHA-256 diversi da quelli del manifest.
     Hash(String),
@@ -66,6 +71,7 @@ impl fmt::Display for PackError {
             }
             Self::Rollback { have, got } => write!(f, "dati di sicurezza più vecchi di quelli già in uso ({got} < {have})"),
             Self::Expired => write!(f, "dati di sicurezza scaduti"),
+            Self::FromFuture => write!(f, "dati di sicurezza datati nel futuro: controlla l'orologio del dispositivo"),
             Self::MissingFile(n) => write!(f, "file {n} assente dal manifest"),
             Self::Hash(n) => write!(f, "file {n} alterato o incompleto"),
             Self::WrongRelease { expected, got } => write!(f, "dati CVE di {got}, il server è {expected}"),
@@ -130,6 +136,12 @@ pub fn verify_manifest(bytes: &[u8], sig: &[u8], trusted: &[[u8; 32]], last_seq:
     }
     if now > m.expires_at {
         return Err(PackError::Expired);
+    }
+    // Rifiuto e non avviso: il compilatore scrive l'ora della firma, quindi uno scarto oltre la
+    // tolleranza vuol dire orologio sbagliato (scadenza e anti-replay inaffidabili) o pacchetto
+    // difettoso; l'errore dice all'utente cosa controllare.
+    if m.generated_at > now.saturating_add(FUTURE_SKEW_SECS) {
+        return Err(PackError::FromFuture);
     }
     Ok(m)
 }

@@ -63,7 +63,7 @@ fn build(seq: u64, dbs: &[ReleaseDb]) -> Pack {
 }
 
 fn entry(id: &str, fixed: Option<&str>, sev: &str) -> Entry {
-    Entry { id: id.into(), fixed: fixed.map(Into::into), sev: sev.into(), adv: None, note: None }
+    Entry { id: id.into(), introduced: None, fixed: fixed.map(Into::into), sev: sev.into(), adv: None, note: None }
 }
 
 fn db(release: &str, scheme: Scheme, by: KeyBy, packages: &[(&str, Vec<Entry>)]) -> ReleaseDb {
@@ -222,6 +222,9 @@ fn expired_pack_is_rejected_and_old_pack_is_stale() {
     assert!(m.is_stale(NOW + 7 * DAY), "8 giorni dalla generazione");
     assert!(!m.is_stale(NOW + 6 * DAY - 1));
     assert_eq!(verify_manifest(&p.manifest, &p.sig, &trusted(), 0, NOW + 29 * DAY + 1), Err(PackError::Expired));
+    // generato `NOW - DAY`: un orologio indietro fino a un giorno è tollerato, oltre no
+    verify_manifest(&p.manifest, &p.sig, &trusted(), 0, NOW - 2 * DAY).unwrap();
+    assert_eq!(verify_manifest(&p.manifest, &p.sig, &trusted(), 0, NOW - 2 * DAY - 1), Err(PackError::FromFuture));
 }
 
 fn signed_json(v: serde_json::Value) -> Result<Manifest, PackError> {
@@ -466,4 +469,188 @@ proptest! {
     fn pack_parsers_do_not_panic(data in proptest::collection::vec(any::<u8>(), 0..2048)) {
         fuzzing::secpack(&data);
     }
+}
+
+// ---------------------------------------------------------------- kernel: casi dalla revisione
+
+/// Ubuntu 22.04 con kernel generic e HWE. Nomi, sorgenti e forma delle versioni come in
+/// `fixtures/kernel/ubuntu-22.04.txt` e `ubuntu-24.04.txt` (`apt-cache show` nei container):
+/// il metapacchetto `linux-image-generic` (`linux-meta`) ha versione `5.15.0.163.163`, che per
+/// dpkg supera ogni immagine `5.15.0-NNN.NNN`.
+fn ubuntu_db() -> ReleaseDb {
+    db(
+        "ubuntu-22.04",
+        Scheme::Dpkg,
+        KeyBy::Source,
+        &[
+            ("linux", vec![entry("CVE-2025-3001", Some("5.15.0-130.140"), "high"), entry("CVE-2025-3002", None, "medium")]),
+            ("linux-hwe-6.8", vec![entry("CVE-2025-3101", Some("6.8.0-60.63~22.04.1"), "high")]),
+            ("openssl", vec![entry("CVE-2025-3201", Some("3.0.2-0ubuntu1.19"), "medium")]),
+        ],
+    )
+}
+
+fn ubuntu_inv(running: &str, mut extra: Vec<Package>) -> ServerInventory {
+    let mut p = vec![
+        pkg("linux-image-generic", "5.15.0.120.120", "linux-meta", ""),
+        pkg("linux-generic", "5.15.0.120.120", "linux-meta", ""),
+        pkg("linux-headers-generic", "5.15.0.120.120", "linux-meta", ""),
+        pkg("linux-image-5.15.0-120-generic", "5.15.0-120.130", "linux-signed", ""),
+        pkg("linux-modules-5.15.0-120-generic", "5.15.0-120.130", "linux", ""),
+        pkg("linux-modules-extra-5.15.0-120-generic", "5.15.0-120.130", "linux", ""),
+        pkg("linux-headers-5.15.0-120-generic", "5.15.0-120.130", "linux", ""),
+        pkg("linux-headers-5.15.0-120", "5.15.0-120.130", "linux", ""),
+        pkg("linux-libc-dev", "5.15.0-120.130", "linux", ""),
+        pkg("libssl3", "3.0.2-0ubuntu1.18", "openssl", ""),
+    ];
+    p.append(&mut extra);
+    let mut inv = inventory("ubuntu", "22.04", "", p);
+    inv.kernel_info.running = running.into();
+    inv
+}
+
+#[test]
+fn ubuntu_vulnerable_kernel_without_newer_one_is_not_reboot_pending() {
+    let r = ubuntu_db().match_inventory(&ubuntu_inv("5.15.0-120-generic", vec![]), &[]).unwrap();
+    assert!(!r.kernel_running_unknown);
+    assert_eq!(ids(&r.matches), [("CVE-2025-3001", "linux"), ("CVE-2025-3002", "linux"), ("CVE-2025-3201", "openssl")]);
+    assert_eq!(r.matches[0].binaries, ["linux-image-5.15.0-120-generic"], "l'immagine vera, non il metapacchetto");
+    assert!(r.reboot_pending.is_empty());
+}
+
+#[test]
+fn ubuntu_newer_fixed_kernel_installed_is_reboot_pending() {
+    let newer = vec![
+        pkg("linux-image-5.15.0-131-generic", "5.15.0-131.141", "linux-signed", ""),
+        pkg("linux-modules-5.15.0-131-generic", "5.15.0-131.141", "linux", ""),
+    ];
+    let r = ubuntu_db().match_inventory(&ubuntu_inv("5.15.0-120-generic", newer.clone()), &[]).unwrap();
+    assert_eq!(ids(&r.reboot_pending), [("CVE-2025-3001", "linux")]);
+    assert_eq!(ids(&r.matches), [("CVE-2025-3002", "linux"), ("CVE-2025-3201", "openssl")]);
+    // in esecuzione il nuovo: resta solo la CVE senza correzione
+    let r = ubuntu_db().match_inventory(&ubuntu_inv("5.15.0-131-generic", newer), &[]).unwrap();
+    assert_eq!(ids(&r.matches), [("CVE-2025-3002", "linux"), ("CVE-2025-3201", "openssl")]);
+    assert_eq!(r.matches[0].binaries, ["linux-image-5.15.0-131-generic"]);
+    assert!(r.reboot_pending.is_empty());
+}
+
+#[test]
+fn ubuntu_unknown_running_kernel_uses_newest_real_image() {
+    // né `uname -r` né versione del pacchetto: si prende l'immagine vera più recente, mai il metapacchetto
+    let r = ubuntu_db().match_inventory(&ubuntu_inv("", vec![]), &[]).unwrap();
+    assert!(r.kernel_running_unknown);
+    assert_eq!(ids(&r.matches), [("CVE-2025-3001", "linux"), ("CVE-2025-3002", "linux"), ("CVE-2025-3201", "openssl")]);
+    assert_eq!(r.matches[0].binaries, ["linux-image-5.15.0-120-generic"]);
+    assert_eq!(r.matches[0].installed, "5.15.0-120.130");
+}
+
+#[test]
+fn ubuntu_hwe_branch_is_compared_on_its_own_key() {
+    // HWE in esecuzione con il generic vecchio ancora installato: il ramo generic non conta per il riavvio
+    let hwe = vec![pkg("linux-image-6.8.0-52-generic", "6.8.0-52.53~22.04.1", "linux-signed-hwe-6.8", "")];
+    let r = ubuntu_db().match_inventory(&ubuntu_inv("6.8.0-52-generic", hwe), &[]).unwrap();
+    assert_eq!(ids(&r.matches), [("CVE-2025-3101", "linux-hwe-6.8"), ("CVE-2025-3201", "openssl")]);
+    assert!(r.reboot_pending.is_empty());
+}
+
+#[test]
+fn debian_metapackage_is_not_an_image() {
+    // `linux-image-amd64` (sorgente `linux-signed-amd64`, versione dell'immagine nuova) non è un kernel installato
+    let p = vec![
+        pkg("linux-image-amd64", "6.1.115-1", "linux-signed-amd64", ""),
+        pkg("linux-image-6.1.0-21-amd64", "6.1.90-1", "linux-signed-amd64", ""),
+        pkg("linux-headers-6.1.0-21-amd64", "6.1.90-1", "linux", ""),
+        pkg("linux-kbuild-6.1", "6.1.90-1", "linux", ""),
+    ];
+    let r = debian_db().match_inventory(&inventory("debian", "12", "6.1.90-1", p), &[]).unwrap();
+    assert_eq!(ids(&r.matches), [("CVE-2024-1002", "linux"), ("CVE-2024-1001", "linux")]);
+    assert!(r.reboot_pending.is_empty(), "nessuna immagine più nuova installata");
+}
+
+#[test]
+fn kernel_result_does_not_depend_on_inventory_order() {
+    let base = ubuntu_inv("", vec![pkg("linux-image-unsigned-5.15.0-120-generic", "5.15.0-120.130", "linux", "")]);
+    let want = ubuntu_db().match_inventory(&base, &[]).unwrap();
+    assert_eq!(want.matches[0].binaries, ["linux-image-5.15.0-120-generic"]);
+    for rot in 1..base.packages.len() {
+        let mut inv = base.clone();
+        inv.packages.rotate_left(rot);
+        if rot % 2 == 1 {
+            inv.packages.reverse();
+        }
+        assert_eq!(ubuntu_db().match_inventory(&inv, &[]).unwrap(), want, "rotazione {rot}");
+    }
+}
+
+#[test]
+fn rpm_installonly_kernel_packages_are_not_compared() {
+    let d = db(
+        "almalinux-9",
+        Scheme::Rpm,
+        KeyBy::Binary,
+        &[
+            ("kernel", vec![entry("CVE-2025-4001", Some("5.14.0-503.el9"), "Important")]),
+            ("kernel-modules", vec![entry("CVE-2025-4001", Some("5.14.0-503.el9"), "Important")]),
+            ("kernel-headers", vec![entry("CVE-2025-4001", Some("5.14.0-503.el9"), "Important")]),
+        ],
+    );
+    let p = vec![
+        pkg("kernel", "5.14.0-427.el9", "", ""),
+        pkg("kernel-core", "5.14.0-427.el9", "kernel", ""),
+        pkg("kernel-modules", "5.14.0-427.el9", "kernel", ""),
+        pkg("kernel-modules-core", "5.14.0-427.el9", "kernel", ""),
+        pkg("kernel", "5.14.0-503.el9", "", ""),
+        pkg("kernel-core", "5.14.0-503.el9", "kernel", ""),
+        pkg("kernel-modules", "5.14.0-503.el9", "kernel", ""),
+        pkg("kernel-headers", "5.14.0-427.el9", "kernel", ""),
+        pkg("kernel-tools", "5.14.0-427.el9", "kernel", ""),
+    ];
+    let r = d.match_inventory(&inventory("almalinux", "9.4", "5.14.0-427.el9", p), &[]).unwrap();
+    assert!(r.matches.is_empty(), "moduli e intestazioni vecchi non sono riscontri: {:?}", ids(&r.matches));
+    assert_eq!(ids(&r.reboot_pending), [("CVE-2025-4001", "kernel")]);
+}
+
+#[test]
+fn apk_kernel_subpackages_are_not_compared() {
+    let d = db("alpine-3.20", Scheme::Apk, KeyBy::Source, &[("linux-lts", vec![entry("CVE-2025-5001", Some("6.6.40-r0"), "high")])]);
+    let p = vec![pkg("linux-lts", "6.6.30-r0", "", ""), pkg("linux-lts-dev", "6.6.20-r0", "linux-lts", "")];
+    let r = d.match_inventory(&inventory("alpine", "3.20.3", "6.6.30-r0", p), &[]).unwrap();
+    assert_eq!(ids(&r.matches), [("CVE-2025-5001", "linux-lts")]);
+    assert_eq!(r.matches[0].binaries, ["linux-lts"]);
+}
+
+#[test]
+fn duplicate_entries_keep_the_highest_priority() {
+    // la stessa CVE in due voci (rami, avvisi diversi) con gravità diversa, non adiacenti dopo l'ordinamento
+    let mut d = db(
+        "debian-12",
+        Scheme::Dpkg,
+        KeyBy::Source,
+        &[(
+            "foo",
+            vec![
+                entry("CVE-2025-6001", Some("1.9-1"), "low"),
+                entry("CVE-2025-6002", Some("1.9-1"), "medium"),
+                entry("CVE-2025-6001", Some("1.9-1"), "critical"),
+            ],
+        )],
+    );
+    d.cves.insert("CVE-2025-6002".into(), CveInfo { epss: 500, ..Default::default() });
+    let r = d.match_inventory(&inventory("debian", "12", "", vec![pkg("libfoo1", "1.5-1", "foo", "")]), &[]).unwrap();
+    assert_eq!(ids(&r.matches), [("CVE-2025-6001", "foo"), ("CVE-2025-6002", "foo")]);
+    assert_eq!(r.matches[0].severity, "critical");
+}
+
+#[test]
+fn introduced_limits_the_vulnerable_range() {
+    // stream dei moduli: la voce del ramo 8.x non tocca un 6.x installato
+    let mut e = entry("CVE-2025-7001", Some("8.0.30-1.module+el9"), "Important");
+    e.introduced = Some("8.0.0".into());
+    let mut zero = entry("CVE-2025-7002", Some("6.0.9-1"), "Moderate");
+    zero.introduced = Some("0".into());
+    let d = db("almalinux-9", Scheme::Rpm, KeyBy::Binary, &[("mysql", vec![e, zero])]);
+    let inv = |v: &str| inventory("almalinux", "9.4", "", vec![pkg("mysql", v, "", "")]);
+    assert_eq!(ids(&d.match_inventory(&inv("6.0.5-1"), &[]).unwrap().matches), [("CVE-2025-7002", "mysql")]);
+    assert_eq!(ids(&d.match_inventory(&inv("8.0.0"), &[]).unwrap().matches), [("CVE-2025-7001", "mysql")]);
+    assert_eq!(ids(&d.match_inventory(&inv("8.0.30-1.module+el9"), &[]).unwrap().matches), []);
 }
