@@ -76,8 +76,36 @@ fn refused(why: &str) -> Error {
 /// collezione attesa e nota, `rev` entro i limiti, AAD e contenuto coerenti
 /// (l'id nel contenuto è quello della busta, le impostazioni solo con il loro
 /// id e nella collezione personale, nessuna lapide delle impostazioni).
+/// Limiti di una busta remota (`docs/SYNC-PROTOCOL.md`, sezione 10): `ct`
+/// decodificato al più 256 KiB; la busta intera al più `MAX_REMOTE_ENVELOPE`
+/// byte (`ct` in base64 più i campi e un po' di spazio), così uno
+/// spazio di riempimento non gonfia disco e server.
+pub const MAX_REMOTE_CT: usize = 256 * 1024;
+pub const MAX_REMOTE_ENVELOPE: usize = 360 * 1024;
+
+/// La busta come la vuole il sync: i cinque campi e nient'altro. Si scrive su
+/// disco con i byte ricevuti, quindi un campo sconosciuto ci resterebbe.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct StrictEnvelope {
+    id: String,
+    collection: String,
+    rev: u64,
+    modified: u64,
+    ct: String,
+}
+
 pub(crate) fn verify_remote(collections: &HashMap<String, Collection>, personal: &str, collection: &str, raw: &[u8]) -> Result<Verified> {
+    if raw.len() > MAX_REMOTE_ENVELOPE {
+        return Err(refused("busta troppo grande"));
+    }
+    serde_json::from_slice::<StrictEnvelope>(raw).map_err(|_| refused("busta non valida o con campi sconosciuti"))?;
     let env: Envelope = serde_json::from_slice(raw).map_err(|_| refused("busta non valida"))?;
+    // base64 con padding: 4 caratteri ogni 3 byte
+    if env.ct.len() > MAX_REMOTE_CT.div_ceil(3) * 4 {
+        return Err(refused("contenuto della busta troppo grande"));
+    }
     check_id(&env.id).map_err(|_| refused("id non valido"))?;
     if env.collection != collection {
         return Err(refused("la busta appartiene a un'altra collezione"));
@@ -164,6 +192,7 @@ impl Vault {
             unreadable: HashSet::new(),
             rev_floor: HashMap::new(),
             warnings: vec![],
+            hold_moves: false,
             data: VaultData::default(),
         })
     }
@@ -299,6 +328,42 @@ impl Vault {
         self.collections.get(id).and_then(|c| c.root.as_deref())
     }
 
+    /// La busta remota di `collection` (verificata) ha lo stesso contenuto della
+    /// voce, del nodo o delle impostazioni `id` in memoria? Contenuto, non
+    /// `(rev, h)`: due dispositivi che fanno la stessa modifica (ad esempio la
+    /// stessa riparazione dell'albero) producono `h` diversi.
+    pub fn same_content(&self, collection: &str, raw: &[u8]) -> Result<bool> {
+        let v = verify_remote(&self.collections, &self.personal(), collection, raw)?;
+        let ser = |b: &BodyRef| serde_json::to_vec(b).map(Zeroizing::new);
+        let id = &v.env.id;
+        let local = match &v.body {
+            Body::Node(_) => self.data.nodes.iter().find(|n| &n.id == id).map(|n| ser(&BodyRef::Node(n))),
+            Body::Item(_) => self.data.items.iter().find(|i| &i.id == id).map(|i| ser(&BodyRef::Item(i))),
+            Body::Settings(_) => Some(ser(&BodyRef::Settings { settings: &self.data.settings, ai_keys: &self.data.ai_keys })),
+            Body::Deleted => None,
+        };
+        let remote = match &v.body {
+            Body::Node(n) => ser(&BodyRef::Node(n)),
+            Body::Item(i) => ser(&BodyRef::Item(i)),
+            Body::Settings(s) => ser(&BodyRef::Settings { settings: &s.settings, ai_keys: &s.ai_keys }),
+            Body::Deleted => return Ok(false),
+        };
+        Ok(match local {
+            Some(l) => l? == remote?,
+            None => false,
+        })
+    }
+
+    /// Finché è attivo, `save` non sposta fra collezioni le voci già scritte
+    /// (le nuove vanno dove le mette l'albero). Il sync lo attiva prima di
+    /// applicare versioni remote e lo spegne dopo aver sistemato l'albero: se
+    /// il giro si ferma a metà (una voce arrivata prima del suo nodo, una
+    /// collezione nuova senza le sue voci) un `save` non sposta nulla in base a
+    /// un albero incompleto. Vale per la sessione.
+    pub fn hold_moves(&mut self, on: bool) {
+        self.hold_moves = on;
+    }
+
     /// Applica una busta o una lapide remota di `collection` dopo averla
     /// verificata (`verify_remote`). `expected` è l'`h` della versione locale
     /// di `(collection, id)` che il chiamante ha visto in `sync_records`
@@ -336,6 +401,11 @@ impl Vault {
         let v = verify_remote(&self.collections, &self.personal(), collection, raw)?;
         let id = v.env.id.clone();
         let local = self.local_record(collection, &id)?.map(|(r, _)| r);
+        // solo propri dispositivi firmano buste valide, e la `rev` cresce di 1 a
+        // scrittura: questo limite non si raggiunge, ma non si gira all'infinito
+        if adopt && v.env.rev >= MAX_REV {
+            return Err(refused(&format!("la voce {id} ha la revisione massima: non si può adottare")));
+        }
         if let Some(l) = &local {
             if !adopt && v.env.rev < l.rev {
                 return Err(refused(&format!("revisione remota più vecchia di quella locale per {id}")));

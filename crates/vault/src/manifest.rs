@@ -96,6 +96,10 @@ pub fn manifest_signature_ok(collection: &str, collection_raw: &[u8], m: &Manife
         .is_ok_and(|meta| verify_signature(&m.signer, &manifest_message(collection, m.seq, m.count, m.signed_at, &m.digest, &meta), &m.sig))
 }
 
+fn sync_state_message(device: &str, body: &[u8]) -> Vec<u8> {
+    [SYNC_STATE_LABEL, device.as_bytes(), b"\0", body].concat()
+}
+
 fn refused(why: &str) -> Error {
     Error::Invalid(format!("sincronizzazione rifiutata: {why}"))
 }
@@ -134,9 +138,12 @@ impl Vault {
     }
 
     /// Scrive lo stato locale del sync (`body`, scelto dal chiamante) firmato
-    /// con la chiave Ed25519 del portachiavi: `{version, body, sig}`.
-    pub fn write_sync_state(&self, path: &Path, body: &[u8]) -> Result<()> {
-        let sig = self.keyring.sign(&[SYNC_STATE_LABEL, body].concat());
+    /// con la chiave Ed25519 del portachiavi: `{version, body, sig}`. La firma
+    /// copre anche `device`, l'id casuale del dispositivo che il chiamante
+    /// conserva a parte: lo stato di un altro dispositivo non si accetta.
+    pub fn write_sync_state(&self, path: &Path, device: &str, body: &[u8]) -> Result<()> {
+        check_id(device)?;
+        let sig = self.keyring.sign(&sync_state_message(device, body));
         let file = SyncStateFile { version: SYNC_STATE_VERSION, body: b64(body), sig: b64(&sig) };
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -145,8 +152,12 @@ impl Vault {
     }
 
     /// Legge lo stato scritto da `write_sync_state`; `None` se il file non c'è.
-    /// Errore se la versione è sconosciuta o la firma non è di questo portachiavi.
-    pub fn read_sync_state(&self, path: &Path) -> Result<Option<Vec<u8>>> {
+    /// Errore se la versione è sconosciuta o la firma non è di questo
+    /// portachiavi e di questo `device`. Una copia più vecchia dello stato
+    /// dello stesso dispositivo ha una firma valida e si accetta: la firma non
+    /// la distingue (vedi `FORMAT.md`).
+    pub fn read_sync_state(&self, path: &Path, device: &str) -> Result<Option<Vec<u8>>> {
+        check_id(device)?;
         let raw = match fs::read(path) {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -158,7 +169,7 @@ impl Vault {
         }
         let body = unb64(&file.body)?;
         let sig: [u8; 64] = fixed(&file.sig)?;
-        match verify_signature(&self.keyring.public().ed25519, &[SYNC_STATE_LABEL, &body].concat(), &sig) {
+        match verify_signature(&self.keyring.public().ed25519, &sync_state_message(device, &body), &sig) {
             true => Ok(Some(body)),
             false => Err(Error::Invalid("stato del sync alterato o di un altro portachiavi".into())),
         }

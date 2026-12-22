@@ -39,7 +39,7 @@ use zeroize::Zeroizing;
 use crypto::KdfParams;
 pub use crypto::{Key, Keyring, PublicKeys, WrappedKey, random_key};
 pub use manifest::{Manifest, collection_meta_hash, manifest_message, manifest_signature_ok, records_digest};
-pub use remote::{RecordKind, RemoteRecord, SyncRecord};
+pub use remote::{MAX_REMOTE_CT, MAX_REMOTE_ENVELOPE, RecordKind, RemoteRecord, SyncRecord};
 pub use model::*;
 pub use security::security_rules;
 
@@ -413,6 +413,8 @@ pub struct Vault {
     rev_floor: HashMap<String, u64>,
     /// Avvisi dell'apertura (file estranei o illeggibili), per l'utente.
     warnings: Vec<String>,
+    /// `save` non sposta voci già scritte fra collezioni (`hold_moves`).
+    hold_moves: bool,
     pub data: VaultData,
 }
 
@@ -450,6 +452,7 @@ impl Vault {
             unreadable: HashSet::new(),
             rev_floor: HashMap::new(),
             warnings: vec![],
+            hold_moves: false,
             data,
         };
         v.add_collection(None)?;
@@ -551,7 +554,7 @@ impl Vault {
         data.nodes.sort_by(|a, b| a.id.cmp(&b.id));
         data.items.sort_by(|a, b| a.id.cmp(&b.id));
         warnings.sort();
-        Ok(Vault { dir: dir.to_path_buf(), keyring, collections, written, skipped_files: vec![], tombs, unreadable, rev_floor, warnings, data })
+        Ok(Vault { dir: dir.to_path_buf(), keyring, collections, written, skipped_files: vec![], tombs, unreadable, rev_floor, warnings, hold_moves: false, data })
     }
 
     /// Verifica la password attuale e risigilla il portachiavi con la nuova:
@@ -605,7 +608,7 @@ impl Vault {
             // con voci illeggibili l'albero può essere incompleto (un nodo mancante
             // stacca i figli dalla loro radice): nessuno spostamento fra collezioni
             let collection = match prev {
-                Some(p) if !self.unreadable.is_empty() => p.collection.clone(),
+                Some(p) if !self.unreadable.is_empty() || self.hold_moves => p.collection.clone(),
                 _ => collection,
             };
             if prev.is_some_and(|p| p.collection == collection && p.plain == plain) {

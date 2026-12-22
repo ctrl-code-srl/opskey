@@ -2067,26 +2067,74 @@ fn manifest_signature_and_checks() {
 }
 
 #[test]
-fn sync_state_is_signed_by_the_keyring() {
+fn sync_state_is_signed_by_the_keyring_and_the_device() {
     let (da, db, dc, st) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let a = Vault::create(da.path(), PW).unwrap();
     let path = st.path().join("sync").join("state.json");
-    assert_eq!(a.read_sync_state(&path).unwrap(), None);
-    a.write_sync_state(&path, b"{\"x\":1}").unwrap();
-    assert_eq!(a.read_sync_state(&path).unwrap().as_deref(), Some(&b"{\"x\":1}"[..]));
-    // stesso portachiavi su un altro dispositivo: valido
+    assert_eq!(a.read_sync_state(&path, "dev-a").unwrap(), None);
+    a.write_sync_state(&path, "dev-a", b"{\"x\":1}").unwrap();
+    assert_eq!(a.read_sync_state(&path, "dev-a").unwrap().as_deref(), Some(&b"{\"x\":1}"[..]));
+    // stesso portachiavi, stesso id di dispositivo: valido
     let b = new_device(&a, db.path());
-    assert!(b.read_sync_state(&path).unwrap().is_some());
+    assert!(b.read_sync_state(&path, "dev-a").unwrap().is_some());
+    // lo stato di un altro dispositivo (stessa chiave, altro id) si rifiuta
+    assert!(b.read_sync_state(&path, "dev-b").is_err());
+    assert!(a.read_sync_state(&path, "dev/../x").is_err());
+    // limite: una copia più vecchia dello stesso dispositivo ha una firma valida
+    let old = fs::read(&path).unwrap();
+    a.write_sync_state(&path, "dev-a", b"{\"x\":2}").unwrap();
+    fs::write(&path, &old).unwrap();
+    assert_eq!(a.read_sync_state(&path, "dev-a").unwrap().as_deref(), Some(&b"{\"x\":1}"[..]));
     // un altro portachiavi o un file alterato: errore
     let c = Vault::create(dc.path(), PW).unwrap();
-    assert!(c.read_sync_state(&path).is_err());
+    assert!(c.read_sync_state(&path, "dev-a").is_err());
     let mut f: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     f["body"] = serde_json::json!(b64(b"{\"x\":2}"));
     fs::write(&path, serde_json::to_vec(&f).unwrap()).unwrap();
-    assert!(a.read_sync_state(&path).is_err());
+    assert!(a.read_sync_state(&path, "dev-a").is_err());
     f["version"] = serde_json::json!(2);
     fs::write(&path, serde_json::to_vec(&f).unwrap()).unwrap();
-    assert!(a.read_sync_state(&path).is_err());
+    assert!(a.read_sync_state(&path, "dev-a").is_err());
     fs::write(&path, b"garbage").unwrap();
-    assert!(a.read_sync_state(&path).is_err());
+    assert!(a.read_sync_state(&path, "dev-a").is_err());
+}
+
+#[test]
+fn remote_envelopes_with_unknown_fields_or_too_big_are_refused() {
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = Vault::create(da.path(), PW).unwrap();
+    let it = a.save_item(item(ItemKind::Document, "uno")).unwrap();
+    let mut b = new_device(&a, db.path());
+    let p = a.personal();
+    let raw = a.read_record_raw(&p, &it.id).unwrap();
+    let mut env: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    env["extra"] = serde_json::json!("x");
+    assert!(b.apply_remote(&p, &serde_json::to_vec(&env).unwrap(), None, None).is_err());
+    // spazio di riempimento oltre il limite
+    let mut padded = raw.clone();
+    padded.extend(std::iter::repeat_n(b' ', remote::MAX_REMOTE_ENVELOPE));
+    assert!(b.apply_remote(&p, &padded, None, None).is_err());
+    // `ct` oltre 256 KiB, cifrato correttamente
+    let mut big = a.item(&it.id).unwrap().clone();
+    big.content = "x".repeat(remote::MAX_REMOTE_CT).into();
+    a.save_item(big).unwrap();
+    assert!(b.apply_remote(&p, &a.read_record_raw(&p, &it.id).unwrap(), None, None).is_err());
+    assert!(b.item(&it.id).is_err());
+    b.apply_remote(&p, &raw, None, None).unwrap();
+}
+
+#[test]
+fn adopt_at_max_rev_is_refused_explicitly() {
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = Vault::create(da.path(), PW).unwrap();
+    let it = a.save_item(item(ItemKind::Document, "uno")).unwrap();
+    let mut b = new_device(&a, db.path());
+    push_all(&a, &mut b);
+    let p = a.personal();
+    let plain = serde_json::to_vec(&BodyRef::Item(a.item(&it.id).unwrap())).unwrap();
+    let raw = a.seal_envelope(&it.id, &p, MAX_REV, &plain).unwrap();
+    let local = record(&b, &p, &it.id);
+    let err = b.adopt_remote(&p, &raw, Some(&local.h), None).unwrap_err();
+    assert!(err.to_string().contains("revisione massima"), "{err}");
+    assert_eq!(record(&b, &p, &it.id), local);
 }
