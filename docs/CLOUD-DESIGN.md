@@ -721,6 +721,47 @@ illeggibile. Scelte dove il documento lasciava margine:
 - le `rev` remote note valgono per la sessione: conservarle fra un'apertura e
   l'altra è dello stato locale del sync (P6).
 
+**Stato dopo P5** (`crates/sync/src/merge.rs`): il motore di fusione è una
+funzione pura `plan(tipo, versioni per collezione) → azioni` con test per ogni
+riga di 2.5 e test a proprietà su due e tre repliche (convergenza, una sola
+voce viva per id, nessun contenuto di voce perso). Rispetto alla tabella di 2.5
+e all'API di P3 si è deciso così, sempre senza perdere versioni vive:
+
+- **Si ragiona per id, non per `(collezione, id)`.** La lapide lasciata da uno
+  spostamento non è un'eliminazione: "una modifica vince" non la batte, vince la
+  voce viva nell'altra collezione. Spostamento e modifica concorrenti, o due
+  spostamenti concorrenti, sono due versioni vive in conflitto (riga "cambiato,
+  cambiato"): per una voce resta una copia in conflitto, anche quando il
+  contenuto è identico, perché il motore vede solo `(rev, h)`. Fra due lapidi
+  vince quella con `(rev, h)` maggiore.
+- **Il remoto che vince può avere `rev` minore della locale** (più modifiche
+  locali contro una remota, un'eliminazione locale contro una modifica remota,
+  due spostamenti con la stessa `rev`). `apply_remote` lo rifiuta, giustamente.
+  Il motore restituisce l'azione `Adopt`: scrivere la versione remota con una
+  `rev` nuova, con gli stessi controlli (`expected`, `moved_from`) di
+  `apply_remote`, e inviarla al giro dopo. **Al vault manca questa
+  operazione**: va aggiunta in P6 (ad esempio `Vault::adopt_remote`).
+- **"Cambiato, eliminato"**: se la `rev` locale non supera la lapide, l'azione
+  è `Rewrite` (`note_remote_rev` e `save`, invio al giro dopo); altrimenti `Push`.
+- **"`rev` locale minore della base"** vale per collezione, anche per una voce
+  viva ripristinata dove la base ha una lapide. Una modifica fatta dopo il
+  ripristino e prima del sync si distingue da una copia vecchia solo se il vault
+  conosce già le `rev` della base: lo stato del sync le dichiara con
+  `note_remote_rev` all'apertura, prima di ogni `save`. **Senza questo P6
+  perde quella modifica.**
+- **`rev` remota minore della base** (il server ripropone una versione vecchia,
+  che il manifest firmato dovrebbe già impedire): non è una modifica, si
+  reinvia la locale.
+- **La base si aggiorna così**: dopo un giro diventa la versione remota vista
+  per ogni `(collezione, id)`, poi quella inviata. Altrimenti `Adopt` e
+  `Rewrite` si ripeterebbero a ogni giro.
+
+Restano a P6: manifest, stato locale, `Remote`, server finto; l'operazione
+`Adopt` nel vault; l'esecuzione delle azioni con i blob prima delle voci; il
+tipo della voce (nodo, voce, impostazioni) letto dalla voce locale; le regole
+sull'albero dopo la fusione (genitore eliminato, cicli), che richiedono i
+contenuti e restano fuori dal motore.
+
 L'AAD della busta (`id`, collezione, `rev`, `modified`) non lega dati locali e
 va bene com'è; gli id sono UUID casuali e quindi globali.
 
