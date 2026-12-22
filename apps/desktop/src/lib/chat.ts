@@ -33,7 +33,7 @@ export function splitBlocks(md: string): Part[] {
 }
 
 /** Caratteri di controllo (tranne il tab): \r, \n, ESC, Ctrl+C, Ctrl+U e i C1 agirebbero da tasti nel terminale. */
-const CONTROL_CHARS = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/;
+export const CONTROL_CHARS = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/;
 
 /** Blocco eseguibile: linguaggio di shell e un solo comando su una riga, senza caratteri di controllo (il blocco viene scartato). */
 export function runnableCommand(part: Part): string | null {
