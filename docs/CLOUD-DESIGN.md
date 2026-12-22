@@ -1,6 +1,6 @@
 # OpsKey Cloud: progetto tecnico della Fase 1 (account, sync, backup) e preparazione della Fase 2 (team)
 
-Versione 0.1, dicembre 2026. Stato: **progetto, nulla è implementato**.
+Versione 0.1, dicembre 2026. Stato: **in corso**: P1–P4 fatti (vault v3 con lapidi, lettura tollerante, accesso per il sync, specifica in `SYNC-PROTOCOL.md`); il resto è progetto.
 
 Questo documento è pubblico. Descrive il protocollo fra client e server e il
 modello di sicurezza, cioè tutto ciò che serve per verificare che il server non
