@@ -270,7 +270,7 @@ Le etichette di dominio mantengono il prefisso storico `termadv/` (nome preceden
 | Metadati della collezione | `"termadv/collection/v2\0" \|\| id` |
 | Voce | `"termadv/entry/v2\0" \|\| id \|\| "\0" \|\| collezione \|\| "\0" \|\| rev \|\| "\0" \|\| modified` (numeri in decimale) |
 | File | `"termadv/blob/v2\0" \|\| id della voce \|\| "\0" \|\| collezione` |
-| Portachiavi sigillato con una chiave casuale (recupero, trasferimento) | `"termadv/keyring-sealed/v1\0" \|\| pubblica X25519 \|\| pubblica Ed25519` |
+| Portachiavi sigillato con una chiave casuale (recupero, trasferimento) | `"opskey/keyring-sealed/v1\0" \|\| pubblica X25519 \|\| pubblica Ed25519` |
 
 Gli id sono UUID o `settings` e si accettano solo con lettere, cifre, `-` e `_`,
 quindi `\0` non è ambiguo.
@@ -313,7 +313,7 @@ in `docs/CLOUD-DESIGN.md` (sezione 2). Nessun cambio al formato su disco.
   radice; una seconda collezione personale si rifiuta.
 - `seal_keyring(chiave)` / `create_with_keyring(cartella, password, sigillo,
   chiave, collezioni)`: il portachiavi (64 byte) sigillato con una chiave
-  casuale di 256 bit (XChaCha20-Poly1305, AAD `termadv/keyring-sealed/v1\0`
+  casuale di 256 bit (XChaCha20-Poly1305, AAD `opskey/keyring-sealed/v1\0`
   seguita dalle due chiavi pubbliche; all'apertura il chiamante dà le chiavi
   pubbliche attese e il portachiavi aperto deve averle), e
   la creazione su un nuovo dispositivo di un vault con la sua password

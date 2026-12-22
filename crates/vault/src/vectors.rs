@@ -90,7 +90,7 @@ fn world() -> World {
 
 fn keyring_vectors(w: &World) -> Value {
     let recovery: [u8; 32] = derive("recovery key");
-    let aad = [b"termadv/keyring-sealed/v1\0".as_slice(), &w.public.x25519, &w.public.ed25519].concat();
+    let aad = [b"opskey/keyring-sealed/v1\0".as_slice(), &w.public.x25519, &w.public.ed25519].concat();
     let sealed = seal(&recovery, "keyring", &aad, &w.secret);
 
     let key = Zeroizing::new(recovery);
@@ -255,27 +255,9 @@ fn signature_vectors(w: &World) -> Value {
 
 /// Digest e manifest come in `docs/SYNC-PROTOCOL.md`, sezione 7.
 fn manifest(w: &World, seq: u64, meta: &[u8], records: &[(String, [u8; 32])]) -> (Vec<u8>, Value) {
-    let mut sorted = records.to_vec();
-    sorted.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut d = Sha256::new();
-    for (id, h) in &sorted {
-        d.update(id.as_bytes());
-        d.update([0]);
-        d.update(h);
-    }
-    let digest: [u8; 32] = d.finalize().into();
-    let count = sorted.len() as u64;
-    let message = [
-        b"opskey/manifest/v1\0".as_slice(),
-        PERSONAL.as_bytes(),
-        b"\0",
-        &seq.to_be_bytes(),
-        &count.to_be_bytes(),
-        &TIME.to_be_bytes(),
-        &digest,
-        &Sha256::digest(meta),
-    ]
-    .concat();
+    // il codice del sync (`manifest.rs`); `tests/protocol_vectors.rs` lo ricalcola a mano
+    let (digest, count) = crate::records_digest(records.iter().map(|(id, h)| (id.as_str(), h)));
+    let message = crate::manifest_message(PERSONAL, seq, count, TIME, &digest, &Sha256::digest(meta).into());
     let manifest = json!({
         "seq": seq,
         "count": count,

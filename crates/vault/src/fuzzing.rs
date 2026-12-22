@@ -85,3 +85,16 @@ pub fn remote(data: &[u8]) {
     }
     let _ = remote::open_sealed_keyring(data, &key, &test_keyring().public());
 }
+
+/// Manifest ricevuto dal server (JSON con campi base64 di lunghezza fissa),
+/// `meta` di una collezione per il suo hash, firma verificata sul messaggio
+/// ricostruito, file dello stato locale del sync.
+pub fn manifest(data: &[u8]) {
+    if let Ok(m) = serde_json::from_slice::<Manifest>(data) {
+        let message = manifest_message("c", m.seq, m.count, m.signed_at, &m.digest, &[0; 32]);
+        let _ = crypto::verify_signature(&m.signer, &message, &m.sig);
+        let _ = serde_json::to_vec(&m);
+    }
+    let _ = collection_meta_hash(data);
+    let _ = serde_json::from_slice::<manifest::SyncStateFile>(data);
+}

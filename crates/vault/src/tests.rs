@@ -1010,6 +1010,7 @@ fn malformed_headers_and_records_do_not_panic() {
         fuzzing::header(&m);
         fuzzing::records(&m);
         fuzzing::remote(&m);
+        fuzzing::manifest(&m);
     }
     let cases: &[&[u8]] = &[
         b"", b"{", b"null", b"[]", b"\xff\xfe", b"{\"version\":2}", b"{\"version\":99999999999999999999}",
@@ -1027,6 +1028,7 @@ fn malformed_headers_and_records_do_not_panic() {
         fuzzing::keyring_bytes(c);
         fuzzing::sealed_block(c);
         fuzzing::remote(c);
+        fuzzing::manifest(c);
     }
     // lunghezze assurde: nessun blocco cifrato lungo quanto dichiarato
     fuzzing::sealed_block(&[255; 8]);
@@ -1915,4 +1917,176 @@ fn interrupted_remote_delete_is_completed_not_undone() {
     b.apply_remote(&p, &tomb, None, None).unwrap();
     assert!(record(&b, &p, &it.id).deleted);
     assert_same(&a, &b);
+}
+
+// --- P6: adozione, rev della base, manifest, stato del sync ---
+
+#[test]
+fn remote_envelope_is_stored_byte_for_byte() {
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = Vault::create(da.path(), PW).unwrap();
+    let it = a.save_item(item(ItemKind::Document, "uno")).unwrap();
+    let mut b = new_device(&a, db.path());
+    let p = a.personal();
+    // spazi e ordine dei campi diversi: identità della busta uguale, byte diversi
+    let env: serde_json::Value = serde_json::from_slice(&a.read_record_raw(&p, &it.id).unwrap()).unwrap();
+    let raw = format!("{}\n", serde_json::to_string_pretty(&env).unwrap()).into_bytes();
+    b.apply_remote(&p, &raw, None, None).unwrap();
+    assert_eq!(fs::read(db.path().join("entries").join(format!("{}.json", it.id))).unwrap(), raw);
+    assert_eq!(b.read_record_raw(&p, &it.id).unwrap(), raw);
+    drop(b);
+    let b = Vault::unlock(db.path(), PW_B).unwrap();
+    assert_eq!(b.item(&it.id).unwrap().title, "uno");
+}
+
+#[test]
+fn adopt_remote_rewrites_the_remote_content_with_a_new_rev() {
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = Vault::create(da.path(), PW).unwrap();
+    let it = a.save_item(item(ItemKind::Document, "base")).unwrap();
+    let mut b = new_device(&a, db.path());
+    push_all(&a, &mut b);
+    let p = a.personal();
+    // A modifica due volte, B una: la remota di B vince ma ha `rev` minore
+    for t in ["a1", "a2"] {
+        let mut x = a.item(&it.id).unwrap().clone();
+        x.title = t.into();
+        a.save_item(x).unwrap();
+    }
+    let mut x = b.item(&it.id).unwrap().clone();
+    x.title = "da B".into();
+    b.save_item(x).unwrap();
+    let (local, remote) = (record(&a, &p, &it.id), record(&b, &p, &it.id));
+    assert!(remote.rev < local.rev);
+    let raw = b.read_record_raw(&p, &it.id).unwrap();
+    assert!(a.apply_remote(&p, &raw, Some(&local.h), None).is_err());
+    // `expected` sbagliato: rifiutata come `apply_remote`
+    assert!(a.adopt_remote(&p, &raw, Some(&remote.h), None).is_err());
+    a.adopt_remote(&p, &raw, Some(&local.h), None).unwrap();
+    let now = record(&a, &p, &it.id);
+    assert!(now.rev > local.rev && now.rev > remote.rev && now.h != remote.h);
+    assert_eq!(a.item(&it.id).unwrap().title, "da B");
+    // su disco, dopo una riapertura, e il save dopo non la riscrive
+    drop(a);
+    let mut a = Vault::unlock(da.path(), PW).unwrap();
+    a.save().unwrap();
+    assert_eq!(record(&a, &p, &it.id), now);
+    assert_eq!(a.item(&it.id).unwrap().title, "da B");
+
+    // anche una lapide remota: la voce locale sparisce, resta una lapide più nuova
+    b.delete_item(&it.id).unwrap();
+    for t in ["a3", "a4", "a5"] {
+        let mut x = a.item(&it.id).unwrap().clone();
+        x.title = t.into();
+        a.save_item(x).unwrap();
+    }
+    let (local, tomb) = (record(&a, &p, &it.id), record(&b, &p, &it.id));
+    assert!(tomb.deleted && tomb.rev < local.rev);
+    a.adopt_remote(&p, &b.read_record_raw(&p, &it.id).unwrap(), Some(&local.h), None).unwrap();
+    let now = record(&a, &p, &it.id);
+    assert!(now.deleted && now.rev > local.rev);
+    assert!(a.item(&it.id).is_err());
+}
+
+#[test]
+fn base_rev_keeps_an_edit_after_a_restore_newer_than_the_base() {
+    let (da, backup) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = Vault::create(da.path(), PW).unwrap();
+    let it = a.save_item(item(ItemKind::Document, "v1")).unwrap();
+    let p = a.personal();
+    drop(a);
+    copy_dir(da.path(), &backup.path().join("v"));
+    let mut a = Vault::unlock(da.path(), PW).unwrap();
+    for t in ["v2", "v3", "v4"] {
+        let mut x = a.item(&it.id).unwrap().clone();
+        x.title = t.into();
+        a.save_item(x).unwrap();
+    }
+    let base = record(&a, &p, &it.id); // sincronizzata
+    drop(a);
+    // ripristino della copia vecchia, poi una modifica prima del sync
+    fs::remove_dir_all(da.path()).unwrap();
+    copy_dir(&backup.path().join("v"), da.path());
+    let mut a = Vault::unlock(da.path(), PW).unwrap();
+    a.note_base_rev(&it.id, base.rev);
+    a.save().unwrap();
+    // dichiarare la base non riscrive nulla
+    assert!(record(&a, &p, &it.id).rev < base.rev);
+    let mut x = a.item(&it.id).unwrap().clone();
+    x.title = "dopo il ripristino".into();
+    a.save_item(x).unwrap();
+    assert!(record(&a, &p, &it.id).rev > base.rev);
+}
+
+#[test]
+fn manifest_signature_and_checks() {
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = Vault::create(da.path(), PW).unwrap();
+    a.save_item(item(ItemKind::Document, "uno")).unwrap();
+    let p = a.personal();
+    let recs = a.sync_records(&p).unwrap();
+    let (digest, count) = records_digest(recs.iter().map(|r| (r.id.as_str(), &r.h)));
+    let m = a.sign_manifest(&p, 3, digest, count, 1_765_000_000).unwrap();
+    let col = a.read_collection_raw(&p).unwrap();
+    a.verify_manifest(&p, &col, &m, &digest, count).unwrap();
+    // JSON di andata e ritorno
+    let back: Manifest = serde_json::from_slice(&serde_json::to_vec(&m).unwrap()).unwrap();
+    assert_eq!(back, m);
+    // un altro dispositivo dello stesso account lo accetta
+    let b = new_device(&a, db.path());
+    b.verify_manifest(&p, &col, &m, &digest, count).unwrap();
+
+    let other = tempfile::tempdir().unwrap();
+    let stranger = Vault::create(other.path(), PW).unwrap();
+    let mut bad = vec![];
+    let mut x = m.clone();
+    x.seq += 1;
+    bad.push((x, digest, count, col.clone()));
+    let mut x = m.clone();
+    x.sig[0] ^= 1;
+    bad.push((x, digest, count, col.clone()));
+    let mut x = stranger.sign_manifest(&stranger.personal(), 3, digest, count, 1_765_000_000).unwrap();
+    x.signer = m.signer; // firma di un'altra chiave presentata come nostra
+    bad.push((x, digest, count, col.clone()));
+    bad.push((stranger.sign_manifest(&stranger.personal(), 3, digest, count, 1).unwrap(), digest, count, col.clone()));
+    bad.push((m.clone(), [0; 32], count, col.clone()));
+    bad.push((m.clone(), digest, count + 1, col.clone()));
+    // meta di un'altra collezione
+    let team = a.save_node(node(None, NodeKind::Project, "t")).unwrap();
+    let c2 = a.create_collection(&team.id).unwrap();
+    bad.push((m.clone(), digest, count, a.read_collection_raw(&c2).unwrap()));
+    for (i, (m, d, n, c)) in bad.iter().enumerate() {
+        assert!(a.verify_manifest(&p, c, m, d, *n).is_err(), "caso {i}");
+    }
+    // la firma vale solo per la collezione richiesta
+    assert!(a.verify_manifest(&c2, &col, &m, &digest, count).is_err());
+    // manifest malformati: errori, non panic
+    for raw in [&b"{}"[..], br#"{"seq":1,"count":0,"signed_at":0,"digest":"AA==","signer":"AA==","sig":"AA=="}"#] {
+        assert!(serde_json::from_slice::<Manifest>(raw).is_err());
+    }
+}
+
+#[test]
+fn sync_state_is_signed_by_the_keyring() {
+    let (da, db, dc, st) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = Vault::create(da.path(), PW).unwrap();
+    let path = st.path().join("sync").join("state.json");
+    assert_eq!(a.read_sync_state(&path).unwrap(), None);
+    a.write_sync_state(&path, b"{\"x\":1}").unwrap();
+    assert_eq!(a.read_sync_state(&path).unwrap().as_deref(), Some(&b"{\"x\":1}"[..]));
+    // stesso portachiavi su un altro dispositivo: valido
+    let b = new_device(&a, db.path());
+    assert!(b.read_sync_state(&path).unwrap().is_some());
+    // un altro portachiavi o un file alterato: errore
+    let c = Vault::create(dc.path(), PW).unwrap();
+    assert!(c.read_sync_state(&path).is_err());
+    let mut f: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    f["body"] = serde_json::json!(b64(b"{\"x\":2}"));
+    fs::write(&path, serde_json::to_vec(&f).unwrap()).unwrap();
+    assert!(a.read_sync_state(&path).is_err());
+    f["version"] = serde_json::json!(2);
+    fs::write(&path, serde_json::to_vec(&f).unwrap()).unwrap();
+    assert!(a.read_sync_state(&path).is_err());
+    fs::write(&path, b"garbage").unwrap();
+    assert!(a.read_sync_state(&path).is_err());
 }

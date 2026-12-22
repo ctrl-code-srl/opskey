@@ -23,6 +23,7 @@ pub mod model;
 pub mod security;
 #[doc(hidden)]
 pub mod fuzzing;
+mod manifest;
 mod remote;
 
 use std::collections::{HashMap, HashSet};
@@ -37,7 +38,8 @@ use zeroize::Zeroizing;
 
 use crypto::KdfParams;
 pub use crypto::{Key, Keyring, PublicKeys, WrappedKey, random_key};
-pub use remote::SyncRecord;
+pub use manifest::{Manifest, collection_meta_hash, manifest_message, records_digest};
+pub use remote::{RecordKind, RemoteRecord, SyncRecord};
 pub use model::*;
 pub use security::security_rules;
 
@@ -1032,9 +1034,18 @@ impl Vault {
 
     /// Copia completa (segreti e file inclusi) con nuovo id e titolo "(copia)".
     pub fn duplicate_item(&mut self, id: &str) -> Result<Item> {
+        let title = format!("{} (copia)", self.item(id)?.title);
+        let copy = self.copy_item(id, title)?;
+        self.save()?;
+        Ok(copy)
+    }
+
+    /// Copia della voce con un id nuovo e il titolo dato, file compreso; non
+    /// salva (il sync salva dopo aver fatto tutte le copie in conflitto).
+    pub fn copy_item(&mut self, id: &str, title: String) -> Result<Item> {
         let mut copy = self.item(id)?.clone();
         copy.id = new_id();
-        copy.title = format!("{} (copia)", copy.title);
+        copy.title = title;
         copy.updated_at = now();
         if copy.file.is_some() {
             // il blob è legato all'id tramite AAD: va ricifrato col nuovo id
@@ -1042,7 +1053,7 @@ impl Vault {
             self.write_blob(&self.collection_for(copy.node_id.as_deref()), &copy.id, &bytes)?;
         }
         self.data.items.push(copy.clone());
-        self.save()?;
+        self.data.items.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(copy)
     }
 

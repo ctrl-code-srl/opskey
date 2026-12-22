@@ -233,3 +233,16 @@ impl Keyring {
 fn grant_message(collection_id: &str, recipient: &[u8], enc: &[u8], ct: &[u8]) -> Vec<u8> {
     [GRANT_CONTEXT, collection_id.as_bytes(), b"\0", recipient, enc, ct].concat()
 }
+
+impl Keyring {
+    /// Firma Ed25519 di un messaggio che inizia con un'etichetta di dominio
+    /// propria (manifest, stato del sync): mai esposta fuori dal crate.
+    pub(crate) fn sign(&self, message: &[u8]) -> [u8; 64] {
+        self.ed25519.sign(message).to_bytes()
+    }
+}
+
+/// Verifica stretta (`verify_strict`) di una firma Ed25519.
+pub(crate) fn verify_signature(public: &[u8; 32], message: &[u8], sig: &[u8; 64]) -> bool {
+    VerifyingKey::from_bytes(public).and_then(|vk| vk.verify_strict(message, &Signature::from_bytes(sig))).is_ok()
+}

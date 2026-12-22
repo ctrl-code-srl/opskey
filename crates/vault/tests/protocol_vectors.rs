@@ -60,7 +60,7 @@ fn x25519_public(private: &[u8]) -> Vec<u8> {
 fn portachiavi_sigillato() {
     let v = load("keyring.json");
     let (x, ed) = (b64(&v["x25519_public_b64"]), b64(&v["ed25519_public_b64"]));
-    let aad = [b"termadv/keyring-sealed/v1\0".as_slice(), &x, &ed].concat();
+    let aad = [b"opskey/keyring-sealed/v1\0".as_slice(), &x, &ed].concat();
     assert_eq!(aad, hex(&v["aad_hex"]));
     let sealed = b64(&v["sealed_b64"]);
     assert_eq!(sealed.len(), 24 + 64 + 16);
@@ -70,7 +70,7 @@ fn portachiavi_sigillato() {
     let signing = ed25519_dalek::SigningKey::from_bytes(secret[32..].try_into().unwrap());
     assert_eq!(signing.verifying_key().to_bytes().as_slice(), ed);
 
-    let wrong = [b"termadv/keyring-sealed/v1\0".as_slice(), &b64(&v["reject_x25519_public_b64"]), &ed].concat();
+    let wrong = [b"opskey/keyring-sealed/v1\0".as_slice(), &b64(&v["reject_x25519_public_b64"]), &ed].concat();
     assert!(open(&hex(&v["recovery_key_hex"]), &wrong, &sealed).is_none());
 }
 

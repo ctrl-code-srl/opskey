@@ -13,8 +13,9 @@ use sha2::{Digest, Sha256};
 use super::*;
 
 /// Etichetta del portachiavi sigillato con una chiave casuale (chiave di
-/// recupero o di trasferimento). Prefisso `termadv/` come le altre.
-const AAD_KEYRING_SEALED: &[u8] = b"termadv/keyring-sealed/v1\0";
+/// recupero o di trasferimento). Prefisso `opskey/` come ogni etichetta nuova
+/// (`docs/SYNC-PROTOCOL.md`, "Codifiche"): non ci sono dati con la vecchia.
+const AAD_KEYRING_SEALED: &[u8] = b"opskey/keyring-sealed/v1\0";
 
 /// AAD del portachiavi sigillato: etichetta e chiavi pubbliche, così un
 /// sigillo si apre solo come il portachiavi che il chiamante si aspetta.
@@ -31,6 +32,28 @@ pub struct SyncRecord {
     pub h: [u8; 32],
     /// Lapide (`tombstones/`) invece di voce viva (`entries/`).
     pub deleted: bool,
+}
+
+/// Cosa contiene una busta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordKind {
+    Node,
+    Item,
+    Settings,
+    /// Lapide.
+    Deleted,
+}
+
+/// Busta remota verificata, senza il contenuto: quanto serve al sync per
+/// decidere (versione, tipo, se ha un blob, genitore per l'albero).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteRecord {
+    pub record: SyncRecord,
+    pub kind: RecordKind,
+    /// Voce con un file: il suo blob va applicato prima.
+    pub has_file: bool,
+    /// `parent_id` di un nodo o `node_id` di una voce.
+    pub parent: Option<String>,
 }
 
 /// Busta remota verificata.
@@ -147,7 +170,7 @@ impl Vault {
 
     /// Portachiavi (64 byte segreti) sigillato con una chiave casuale di 256
     /// bit: `nonce || testo cifrato` XChaCha20-Poly1305, AAD
-    /// `termadv/keyring-sealed/v1\0 || pubblica X25519 || pubblica Ed25519`.
+    /// `opskey/keyring-sealed/v1\0 || pubblica X25519 || pubblica Ed25519`.
     pub fn seal_keyring(&self, key: &Key) -> Result<Vec<u8>> {
         crypto::seal(key, &sealed_keyring_aad(&self.keyring.public()), &self.keyring.secret_bytes())
     }
@@ -257,6 +280,25 @@ impl Vault {
         write_atomic(&path, raw)
     }
 
+    /// Verifica una busta o una lapide ricevuta per `collection` come
+    /// `apply_remote`, senza scrivere nulla.
+    pub fn check_remote(&self, collection: &str, raw: &[u8]) -> Result<RemoteRecord> {
+        let v = verify_remote(&self.collections, &self.personal(), collection, raw)?;
+        let (kind, has_file, parent) = match &v.body {
+            Body::Node(n) => (RecordKind::Node, false, n.parent_id.clone()),
+            Body::Item(i) => (RecordKind::Item, i.file.is_some(), i.node_id.clone()),
+            Body::Settings(_) => (RecordKind::Settings, false, None),
+            Body::Deleted => (RecordKind::Deleted, false, None),
+        };
+        let record = SyncRecord { id: v.env.id, rev: v.env.rev, h: v.h, deleted: kind == RecordKind::Deleted };
+        Ok(RemoteRecord { record, kind, has_file, parent })
+    }
+
+    /// Radice della collezione `id` (`None` per la personale o se non c'è).
+    pub fn collection_root(&self, id: &str) -> Option<&str> {
+        self.collections.get(id).and_then(|c| c.root.as_deref())
+    }
+
     /// Applica una busta o una lapide remota di `collection` dopo averla
     /// verificata (`verify_remote`). `expected` è l'`h` della versione locale
     /// di `(collection, id)` che il chiamante ha visto in `sync_records`
@@ -276,12 +318,26 @@ impl Vault {
     /// `moved_from` deve essere `None`.
     /// La stessa versione già presente non fa nulla. Le collezioni restano
     /// quelle delle buste: l'albero si ricontrolla dopo la fusione.
+    /// La busta si scrive su disco con i byte ricevuti, dopo la verifica.
     pub fn apply_remote(&mut self, collection: &str, raw: &[u8], expected: Option<&[u8; 32]>, moved_from: Option<&[u8; 32]>) -> Result<()> {
+        self.apply_verified(collection, raw, expected, moved_from, false)
+    }
+
+    /// Come `apply_remote`, per una versione remota che vince ma ha `rev` non
+    /// maggiore di quella locale (o di quella nella vecchia collezione, se è
+    /// uno spostamento): il contenuto remoto si riscrive in locale con una
+    /// `rev` nuova, maggiore di entrambe, e va inviato al server. Stessi
+    /// controlli (`expected`, `moved_from`, blob, modifiche non salvate).
+    pub fn adopt_remote(&mut self, collection: &str, raw: &[u8], expected: Option<&[u8; 32]>, moved_from: Option<&[u8; 32]>) -> Result<()> {
+        self.apply_verified(collection, raw, expected, moved_from, true)
+    }
+
+    fn apply_verified(&mut self, collection: &str, raw: &[u8], expected: Option<&[u8; 32]>, moved_from: Option<&[u8; 32]>, adopt: bool) -> Result<()> {
         let v = verify_remote(&self.collections, &self.personal(), collection, raw)?;
         let id = v.env.id.clone();
         let local = self.local_record(collection, &id)?.map(|(r, _)| r);
         if let Some(l) = &local {
-            if v.env.rev < l.rev {
+            if !adopt && v.env.rev < l.rev {
                 return Err(refused(&format!("revisione remota più vecchia di quella locale per {id}")));
             }
             if l.h == v.h {
@@ -298,7 +354,7 @@ impl Vault {
         // Vince la `rev` maggiore; il blob deve essere già nella collezione nuova.
         let old = self.written.get(&id).filter(|w| !deleted && w.collection != collection).map(|w| (w.collection.clone(), w.rev));
         let moved_from = match (old, moved_from) {
-            (Some((_, rev)), _) if v.env.rev <= rev => {
+            (Some((_, rev)), _) if !adopt && v.env.rev <= rev => {
                 return Err(refused(&format!("la voce {id} è viva in un'altra collezione con una revisione non minore")));
             }
             (Some((old, _)), Some(seen)) => {
@@ -318,7 +374,14 @@ impl Vault {
         if live_here || !deleted {
             self.check_saved(&id)?;
         }
-        let bytes = serde_json::to_vec(&v.env)?;
+        // adottata: stesso contenuto, `rev` oltre la locale, la vecchia collezione e la remota
+        let (rev, bytes) = match adopt {
+            true => {
+                let rev = self.next_rev(&id).max(v.env.rev.saturating_add(1));
+                (rev, self.seal_envelope(&id, collection, rev, &v.plain)?)
+            }
+            false => (v.env.rev, raw.to_vec()),
+        };
         let entry = self.dir.join("entries").join(format!("{id}.json"));
         let tomb = self.tombstone_file(collection, &id);
         if deleted {
@@ -336,7 +399,7 @@ impl Vault {
             }
             fs::create_dir_all(tomb.parent().ok_or(Error::Corrupt)?)?;
             write_atomic(&tomb, &bytes)?;
-            self.tombs.entry(id.clone()).or_default().insert(collection.to_string(), v.env.rev);
+            self.tombs.entry(id.clone()).or_default().insert(collection.to_string(), rev);
             if live_here {
                 remove_if_exists(&self.blob_file(collection, &id))?;
             }
@@ -363,7 +426,7 @@ impl Vault {
             Body::Settings(s) => (self.data.settings, self.data.ai_keys) = (s.settings, s.ai_keys),
             Body::Deleted => unreachable!("gestita sopra"),
         }
-        self.written.insert(id, Written { collection: collection.to_string(), rev: v.env.rev, plain: v.plain });
+        self.written.insert(id, Written { collection: collection.to_string(), rev, plain: v.plain });
         Ok(())
     }
 
@@ -379,6 +442,17 @@ impl Vault {
         if let Some(w) = self.written.get_mut(id).filter(|w| w.rev <= rev) {
             w.plain = Zeroizing::new(vec![]);
         }
+    }
+
+    /// Dichiara la `rev` di `id` nella base del sync (l'ultima versione
+    /// sincronizzata, dallo stato locale del sync): la prossima scrittura la
+    /// supera anche se il disco è stato riportato indietro, così una modifica
+    /// fatta dopo un ripristino non sembra una copia vecchia. Al contrario di
+    /// `note_remote_rev` non fa riscrivere la voce. Va chiamata all'apertura,
+    /// prima di ogni `save`. Stesso limite di `note_remote_rev`.
+    pub fn note_base_rev(&mut self, id: &str, rev: u64) {
+        let f = self.rev_floor.entry(id.to_string()).or_default();
+        *f = (*f).max(rev.min(MAX_REV));
     }
 
     /// Versione su disco di `(collection, id)`, verificata, con i suoi byte.
