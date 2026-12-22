@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api, type ChatMessage, type Item, type KubeTarget, type Settings, type Snapshot, type TunnelInfo, type VNode } from "@/lib/api";
 import * as L from "@/lib/layout";
+import { DOCK_DEFAULT } from "@/lib/sftpDock";
 import { searchItems } from "@/lib/search";
 
 export interface Tab {
@@ -38,6 +39,9 @@ export const useApp = defineStore("app", () => {
     termFontSize.value = delta === null ? TERM_FONT_DEFAULT : Math.min(32, Math.max(8, termFontSize.value + delta));
     localStorage.setItem("termFontSize", String(termFontSize.value));
   }
+  // larghezza della colonna SFTP accanto ai terminali SSH, unica per tutte le schede
+  const sftpWidth = ref(Number(localStorage.getItem("sftpWidth")) || DOCK_DEFAULT);
+  watch(sftpWidth, (w) => localStorage.setItem("sftpWidth", String(w)));
   const layout = ref<L.Layout | null>(null); // disposizione delle schede in gruppi
   const focusedGroup = ref<string | null>(null);
   const activeTab = computed(() => L.groups(layout.value).find((g) => g.id === focusedGroup.value)?.active ?? null);
@@ -210,7 +214,7 @@ export const useApp = defineStore("app", () => {
   }
 
   return {
-    sessions, assistantOpen, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, duplicateTab,
+    sessions, assistantOpen, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, sftpWidth, duplicateTab,
     unlocked, notice, snap, scope, query, selected, section, tabs, layout, focusedGroup, activeTab, error,
     nodes, items, settings, results, securityFocus, tunnels, refreshTunnels, startTunnel, stopTunnel,
     refresh, run, afterUnlock, lock, saveItem, duplicateItem, deleteItem, saveNode, deleteNode, saveSettings, openTab, openMap, editItem, closeTab, selectTab, moveTab,

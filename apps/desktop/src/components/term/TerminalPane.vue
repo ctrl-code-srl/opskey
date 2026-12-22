@@ -3,11 +3,15 @@ import { Channel } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { Terminal } from "@xterm/xterm";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { PanelRightClose, PanelRightOpen, X } from "lucide-vue-next";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { copy } from "@/lib/clipboard";
+import { clampDock, DOCK_MIN, dockMax, followScript, parseOsc7 } from "@/lib/sftpDock";
 import { type Tab, useApp } from "@/stores/app";
 import ServerNav from "./ServerNav.vue";
+import SftpPane from "./SftpPane.vue";
 
 /** Un terminale xterm collegato a una shell locale o a una sessione SSH. */
 const props = defineProps<{ tab: Tab; visible: boolean; focused: boolean }>();
@@ -20,6 +24,62 @@ let fit: FitAddon | undefined;
 let sid: string | undefined;
 let ro: ResizeObserver | undefined;
 const SNAPSHOT_LINES = 400; // la chat ne tiene poi al massimo 200 (tailText)
+
+// colonna SFTP (solo schede SSH): sessione SFTP propria, come la scheda, chiusa insieme alla colonna
+const body = ref<HTMLDivElement>();
+const sftpOpen = ref(false);
+const total = ref(0);
+const width = computed(() => clampDock(app.sftpWidth, total.value));
+let bodyRo: ResizeObserver | undefined;
+let gone = false;
+
+function toggleSftp() {
+  if (props.tab.kind !== "ssh") return;
+  sftpOpen.value = !sftpOpen.value;
+  if (!sftpOpen.value) nextTick(() => term?.focus());
+}
+function onKey(e: KeyboardEvent) {
+  if (!e.ctrlKey || !e.shiftKey || e.altKey || e.code !== "KeyE") return;
+  e.preventDefault();
+  toggleSftp();
+}
+
+// cartella della shell (OSC 7); `followChoice` null = segue solo se la shell la emette già da sola
+const cwd = ref<string>();
+const followChoice = ref<boolean | null>(null);
+const following = computed(() => followChoice.value ?? cwd.value !== undefined);
+const followNote = ref("");
+function setFollow(e: Event) {
+  const box = e.target as HTMLInputElement;
+  followNote.value = "";
+  if (box.checked && cwd.value === undefined) {
+    // in un programma a schermo intero (vim, less, top) la riga finirebbe dentro il programma
+    if (!term || !sid || term.buffer.active.type === "alternate") {
+      followNote.value = "Torna al prompt della shell e riprova.";
+      box.checked = false;
+      return;
+    }
+    api.termWrite(sid, followScript(term.buffer.active.cursorX, term.cols)).catch(() => {});
+    followNote.value = "Funziona con bash e zsh.";
+  }
+  followChoice.value = box.checked;
+}
+
+// divisore: la colonna è a destra, quindi trascinando a sinistra si allarga
+let drag: { x: number; width: number } | null = null;
+function sepDown(e: PointerEvent) {
+  drag = { x: e.clientX, width: width.value };
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+}
+function sepMove(e: PointerEvent) {
+  if (drag) app.sftpWidth = clampDock(drag.width + drag.x - e.clientX, total.value);
+}
+function sepKey(e: KeyboardEvent) {
+  const to = { ArrowLeft: width.value + 24, ArrowRight: width.value - 24, Home: DOCK_MIN, End: dockMax(total.value) }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  app.sftpWidth = clampDock(to, total.value);
+}
 
 function css(name: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -38,6 +98,16 @@ onMounted(async () => {
   term.loadAddon(fit);
   term.open(el.value!);
   fit.fit();
+  bodyRo = new ResizeObserver(([r]) => r!.contentRect.width && (total.value = r!.contentRect.width));
+  bodyRo.observe(body.value!);
+  term.parser.registerOscHandler(7, (data) => {
+    const path = parseOsc7(data);
+    if (path) {
+      cwd.value = path;
+      followNote.value = "";
+    }
+    return true;
+  });
   // il font mono si carica dopo il primo fit: senza rifarlo le righe calcolate sforano in basso
   document.fonts.ready.then(() => props.visible && fit?.fit());
   // Ctrl+Shift+C / Ctrl+Shift+V come in VS Code; Ctrl+C resta al processo
@@ -51,6 +121,8 @@ onMounted(async () => {
       return false;
     }
     if (!e.shiftKey) return true;
+    // gestita da onKey sul riquadro: qui si evita solo che arrivi alla shell
+    if (e.code === "KeyE" && props.tab.kind === "ssh") return false;
     if (e.code === "KeyD") {
       e.preventDefault();
       app.duplicateTab(props.tab.id);
@@ -79,6 +151,8 @@ onMounted(async () => {
     term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
     return;
   }
+  // scheda chiusa mentre si collegava: la sessione non deve restare orfana
+  if (gone) return void api.termClose(sid!).catch(() => {});
   app.sessions[props.tab.id] = sid;
   // i fit fatti mentre la sessione si apriva (font caricato, scheda mostrata) non sono arrivati alla shell:
   // senza questo la shell resta alla dimensione iniziale e il testo si sovrappone finché non si ridimensiona
@@ -123,7 +197,9 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  gone = true;
   ro?.disconnect();
+  bodyRo?.disconnect();
   delete app.sessions[props.tab.id];
   delete app.termSnapshot[props.tab.id];
   if (sid) api.termClose(sid).catch(() => {});
@@ -132,14 +208,53 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex h-full min-w-0 flex-col">
+  <div class="flex h-full min-w-0 flex-col" @keydown="onKey">
     <header v-if="server" class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
       <h2 class="min-w-0 flex-1 truncate text-[13px] font-semibold">{{ server.title }}</h2>
       <ServerNav :id="server.id" :title="server.title" current="ssh" />
+      <Button
+        size="icon-sm"
+        :variant="sftpOpen ? 'secondary' : 'ghost'"
+        :title="`${sftpOpen ? 'Chiudi' : 'Apri'} la colonna SFTP (Ctrl+Shift+E)`"
+        aria-label="Colonna SFTP"
+        :aria-pressed="sftpOpen"
+        @click="toggleSftp"
+      >
+        <PanelRightClose v-if="sftpOpen" /><PanelRightOpen v-else />
+      </Button>
     </header>
-    <!-- padding sul contenitore esterno: FitAddon misura il genitore di xterm compreso il suo padding e taglierebbe l'ultima riga -->
-    <div class="min-h-0 flex-1 bg-surface-1 p-2">
-      <div ref="el" class="h-full w-full" />
+    <div ref="body" class="flex min-h-0 flex-1">
+      <!-- padding sul contenitore esterno: FitAddon misura il genitore di xterm compreso il suo padding e taglierebbe l'ultima riga -->
+      <div class="min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-1 p-2">
+        <div ref="el" class="h-full w-full" />
+      </div>
+      <template v-if="sftpOpen">
+        <div
+          role="separator"
+          tabindex="0"
+          aria-orientation="vertical"
+          aria-label="Ridimensiona la colonna SFTP"
+          :aria-valuenow="width"
+          :aria-valuemin="Math.min(DOCK_MIN, dockMax(total))"
+          :aria-valuemax="dockMax(total)"
+          class="w-1.5 shrink-0 cursor-col-resize touch-none border-l border-border outline-none hover:bg-blue/40 focus-visible:bg-blue"
+          @pointerdown.prevent="sepDown"
+          @pointermove="sepMove"
+          @pointerup="drag = null"
+          @pointercancel="drag = null"
+          @keydown="sepKey"
+        />
+        <aside class="flex min-w-0 shrink-0 flex-col" :style="{ width: `${width}px` }" aria-label="File del server (SFTP)">
+          <div class="flex items-center gap-2 border-b border-border px-2 py-1 text-[12px]">
+            <label class="flex shrink-0 items-center gap-1.5" title="La colonna va nella cartella del terminale. Se la shell non la comunica, invia al prompt una riga di configurazione per bash o zsh, valida per questa sessione.">
+              <input type="checkbox" :checked="following" @change="setFollow" /> Segui il terminale
+            </label>
+            <span class="min-w-0 flex-1 truncate text-muted-foreground" role="status" :title="followNote">{{ followNote }}</span>
+            <Button variant="ghost" size="icon-xs" title="Chiudi" aria-label="Chiudi la colonna SFTP" @click="toggleSftp"><X /></Button>
+          </div>
+          <SftpPane class="min-h-0 flex-1" :tab="tab" :follow="following ? cwd : undefined" />
+        </aside>
+      </template>
     </div>
   </div>
 </template>
