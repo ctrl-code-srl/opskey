@@ -261,7 +261,7 @@ dell'albero (genitori), radice delle collezioni, impostazioni.
 Ogni blocco è legato al suo ruolo e alla sua posizione: spostato, copiato sotto
 un altro id o con i metadati in chiaro modificati, non si decifra.
 
-Le etichette di dominio mantengono il prefisso storico `termadv/` (nome precedente del prodotto, ora OpsKey): cambiarle renderebbe illeggibili i vault esistenti.
+Le etichette di dominio mantengono il prefisso storico `termadv/` (nome precedente del prodotto, ora OpsKey): cambiarle renderebbe illeggibili i vault esistenti. Quelle introdotte dopo il rilascio del v3 (sigillo del portachiavi, manifest, stato del sync, legame con l'account) usano `opskey/`: il criterio è la data di nascita dell'etichetta, non la parte del codice.
 
 | Blocco | AAD |
 |---|---|
@@ -271,6 +271,14 @@ Le etichette di dominio mantengono il prefisso storico `termadv/` (nome preceden
 | Voce | `"termadv/entry/v2\0" \|\| id \|\| "\0" \|\| collezione \|\| "\0" \|\| rev \|\| "\0" \|\| modified` (numeri in decimale) |
 | File | `"termadv/blob/v2\0" \|\| id della voce \|\| "\0" \|\| collezione` |
 | Portachiavi sigillato con una chiave casuale (recupero, trasferimento) | `"opskey/keyring-sealed/v1\0" \|\| pubblica X25519 \|\| pubblica Ed25519` |
+
+Firme Ed25519 del portachiavi (verifica stretta):
+
+| Messaggio | Contenuto |
+|---|---|
+| Concessione | `"termadv/grant/v2\0" \|\| id \|\| "\0" \|\| destinatario \|\| enc \|\| ct` |
+| Manifest | `"opskey/manifest/v1\0" \|\| …` (`docs/SYNC-PROTOCOL.md`, sezione 7) |
+| Stato locale del sync | `"opskey/sync-state/v1\0" \|\| corpo` (sotto) |
 
 Gli id sono UUID o `settings` e si accettano solo con lettere, cifre, `-` e `_`,
 quindi `\0` non è ambiguo.
@@ -289,7 +297,7 @@ in `docs/CLOUD-DESIGN.md` (sezione 2). Nessun cambio al formato su disco.
 - `apply_remote(collezione, byte, h visto, h visto nella vecchia collezione)`: verifica la busta (JSON, id,
   collezione attesa e nota, `rev` ≤ 2^53, AAD, contenuto coerente: id uguale,
   `settings` solo nella collezione personale e mai come lapide) e la scrive
-  così com'è, solo se la versione locale è quella che il chiamante dichiara di
+  con i byte ricevuti (non riserializzata), solo se la versione locale è quella che il chiamante dichiara di
   aver visto, la `rev` remota non è minore, la voce locale si legge e non ha
   modifiche in memoria non salvate. La stessa versione non fa nulla. Una voce
   viva che arriva in un'altra collezione con `rev` maggiore è uno spostamento
@@ -311,6 +319,25 @@ in `docs/CLOUD-DESIGN.md` (sezione 2). Nessun cambio al formato su disco.
 - `apply_remote_collection`: la concessione deve essere per questo portachiavi
   e firmata da esso; una collezione già nota deve avere la stessa chiave e
   radice; una seconda collezione personale si rifiuta.
+- `adopt_remote`: come `apply_remote`, per una versione remota che vince ma
+  non supera la `rev` locale (o quella nella vecchia collezione): stessi
+  controlli, ma la busta si riscrive con lo stesso contenuto e una `rev` nuova
+  (oltre la locale, la remota e le `rev` note), da inviare al giro dopo.
+- `check_remote`: le verifiche di `apply_remote` senza scrivere; restituisce
+  versione, tipo (nodo, voce, impostazioni, lapide), se ha un file e il genitore.
+- `note_base_rev(id, rev)`: la `rev` di `id` nella base del sync. Come
+  `note_remote_rev` alza la `rev` della prossima scrittura (stesso margine di
+  2^20, non è autenticata davanti al vault), ma non fa riscrivere la voce.
+  Il sync la chiama all'apertura per tutta la base, prima di ogni `save`:
+  dopo il ripristino di una copia vecchia una modifica ha così `rev` maggiore
+  della base e non sembra una copia vecchia.
+- `insert_copy(voce, file)`: aggiunge e scrive subito una voce nuova (id
+  nuovo) con il suo file ricifrato per l'id nuovo, prima il file e poi la voce,
+  senza un `save` completo. Serve alle copie in conflitto, che devono essere su
+  disco prima che la versione remota sostituisca quella locale.
+- `sign_manifest` / `verify_manifest`: il manifest della sezione 7 di
+  `docs/SYNC-PROTOCOL.md`; la chiave Ed25519 non esce dal vault e firma solo
+  messaggi con le etichette della tabella sopra.
 - `seal_keyring(chiave)` / `create_with_keyring(cartella, password, sigillo,
   chiave, collezioni)`: il portachiavi (64 byte) sigillato con una chiave
   casuale di 256 bit (XChaCha20-Poly1305, AAD `opskey/keyring-sealed/v1\0`
@@ -324,6 +351,36 @@ Il motore di fusione decide l'ordine; il vault non controlla l'albero fra
 un'applicazione e l'altra. Un `save` con l'albero incompleto (una voce arrivata
 prima del suo nodo) sposterebbe la voce nella collezione calcolata: si salva
 solo dopo aver applicato tutto.
+
+## Stato locale del sync
+
+Il crate `sync` conserva fra un'apertura e l'altra, per collezione, l'ultimo
+`seq` e digest verificati e la base `id → (rev, h, eliminata)`. Non contiene
+segreti (sono dati che il server vede comunque), quindi non è cifrato; è
+**firmato**, perché proteggerlo dalla modifica è ciò che conta: chi potesse
+abbassare un `seq` farebbe passare un rollback del server, chi togliesse una
+`rev` della base farebbe perdere una modifica dopo un ripristino.
+
+Sta fuori dalla cartella del vault (l'app sceglie dove; il vault può essere in
+Dropbox, lo stato è per dispositivo). File, versione 1:
+
+```json
+{ "version": 1, "body": "<b64 corpo>", "sig": "<b64 64 byte>" }
+```
+
+`sig` = Ed25519 del portachiavi su `"opskey/sync-state/v1\0" || corpo`. Una
+versione sconosciuta, una firma non valida o di un altro portachiavi fanno
+fallire la lettura: ripartire da zero in silenzio perderebbe l'anti-rollback.
+Il file mancante è uno stato vuoto (primo sync). Il corpo, versione 1 (JSON,
+campi sconosciuti rifiutati, `h` e `digest` in esadecimale minuscolo):
+
+```json
+{ "collections": { "<id>": { "seq": 7, "digest": "<hex>",
+                             "records": { "<id>": [3, "<hex di h>", false] } } } }
+```
+
+Una versione successiva del corpo cambierà `version` e porterà la lettura del
+formato precedente.
 
 ## Collezioni e albero
 
@@ -408,7 +465,7 @@ che i blocchi vecchi spariscano dal supporto.
 
 ## Fuzzing
 
-Il parser di ciò che si legge dal disco si fuzza con cargo-fuzz: istruzioni in `fuzz/README.md`.
+Il parser di ciò che si legge dal disco o arriva dal server (buste, collezioni, manifest, stato del sync) si fuzza con cargo-fuzz: istruzioni in `fuzz/README.md`.
 
 ## Limiti noti
 

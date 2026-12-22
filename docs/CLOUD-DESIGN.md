@@ -90,7 +90,7 @@ La chiave di recupero sono 32 byte casuali, mostrati una volta come testo
 ```
 copia di recupero = XChaCha20-Poly1305(chiave di recupero,
                       privata X25519 || seme Ed25519,
-                      AAD = "termadv/keyring-sealed/v1" \0 pubblica X25519 || pubblica Ed25519)
+                      AAD = "opskey/keyring-sealed/v1" \0 pubblica X25519 || pubblica Ed25519)
 ```
 
 Deroga rispetto alla prima stesura (`"opskey/escrow/v1" \0 sub \0 …`, P3):
@@ -715,7 +715,7 @@ illeggibile. Scelte dove il documento lasciava margine:
 - il blob di un file va applicato prima della voce, che altrimenti si rifiuta;
   un blob già presente con un altro contenuto si rifiuta (riga 6);
 - il portachiavi si sigilla con una chiave di 256 bit con l'etichetta nuova
-  `termadv/keyring-sealed/v1` legata alle chiavi pubbliche (sezione 1.4), la
+  `opskey/keyring-sealed/v1` legata alle chiavi pubbliche (sezione 1.4), la
   stessa per chiave di recupero e di trasferimento: cosa sia la chiave (kit,
   QR) è di P9;
 - le `rev` remote note valgono per la sessione: conservarle fra un'apertura e
@@ -761,6 +761,58 @@ Restano a P6: manifest, stato locale, `Remote`, server finto; l'operazione
 tipo della voce (nodo, voce, impostazioni) letto dalla voce locale; le regole
 sull'albero dopo la fusione (genitore eliminato, cicli), che richiedono i
 contenuti e restano fuori dal motore.
+
+**Stato dopo P6** (`crates/sync`, `crates/vault/src/manifest.rs`, sezioni
+"Accesso per il sync" e "Stato locale del sync" di `FORMAT.md`): nessun cambio
+al formato del vault; un file nuovo, lo stato locale del sync, con la sua
+versione. Fatto e deciso:
+
+- **Manifest** firmato e verificato nel vault (la chiave Ed25519 non ne esce);
+  anti-rollback (`seq` minore) e fork (stesso `seq`, digest diverso) rilevati
+  prima di ricalcolare il digest.
+- **Stato locale del sync** firmato dal portachiavi, non cifrato (non ha
+  segreti), fuori dalla cartella del vault; letto all'apertura con
+  `Syncer::open`, che dichiara al vault le `rev` della base con
+  `note_base_rev` prima di ogni `save`. `note_base_rev` è nuova: al contrario
+  di `note_remote_rev` non fa riscrivere la voce, altrimenti ogni apertura
+  riscriverebbe le voci ripristinate da una copia vecchia.
+- **`Vault::adopt_remote`** per l'azione `Adopt`.
+- **Esecuzione**: tutti i blob prima di qualsiasi voce; copie in conflitto
+  scritte su disco (con il file ricifrato) prima di applicare la versione
+  remota che le sostituisce, con `Vault::insert_copy`; albero sistemato e un solo `save` alla fine.
+- **Albero**: figli di un nodo eliminato alla radice della collezione (in cima
+  se non c'è); un ciclo si rompe staccando il nodo con l'id minore, perché la
+  base non conserva il genitore precedente e "annullare lo spostamento locale"
+  non si può ricostruire. Niente si cancella.
+- **Busta byte per byte**: `apply_remote` scrive i byte ricevuti dopo la
+  verifica, non una riserializzazione.
+- **Etichette**: criterio unico, `termadv/` solo per quelle del formato v3
+  rilasciato, `opskey/` per tutte le successive. `termadv/keyring-sealed/v1`
+  diventa `opskey/keyring-sealed/v1`: nessuna versione rilasciata la scrive
+  (non c'è ancora l'interfaccia per chiave di recupero e trasferimento, P9),
+  quindi non esistono dati con la vecchia. Vettore aggiornato.
+- **Server in memoria** con l'API della sezione 3 (`seq` per collezione, push
+  condizionata con 409, pull incrementale) e un server malevolo con un attacco
+  per riga di 2.6: busta alterata, con un'altra `rev` o un altro id, inventata
+  da un altro account, di un'altra collezione; versione vecchia, voce omessa o
+  eliminata resuscitata; rollback coerente; manifest vecchio; collezione
+  scambiata; chiave di collezione nota al server; collezione cancellata;
+  servizio negato; blob scambiato; push ripetuta. Ognuno si rifiuta senza
+  scrivere né sul vault né sullo stato, poi il server onesto riallinea.
+  I due rischi residui sono fissati da test: rollback verso un dispositivo
+  nuovo (accettato) e fork (rilevato solo quando un dispositivo rivede la
+  storia dell'altro).
+
+Restano a P7 e oltre:
+
+- un controllo fallito ferma tutto il giro e non solo la collezione;
+- una collezione nuova ricevuta e scritta da un giro poi interrotto (errore di
+  rete su un blob, busta locale cambiata) fa sì che il `save` iniziale del giro
+  dopo sposti in locale le voci della sua radice prima di vedere lo
+  spostamento remoto: diventano due spostamenti concorrenti, con una copia in
+  conflitto ma senza perdite;
+- pulizia dei blob senza voce; limite di 3 MiB per push e paginazione di
+  `changes`; `signed_at` mostrato all'utente; il legame account-chiavi (8).
 
 L'AAD della busta (`id`, collezione, `rev`, `modified`) non lega dati locali e
 va bene com'è; gli id sono UUID casuali e quindi globali.

@@ -196,11 +196,8 @@ impl Syncer {
             vault.apply_remote_blob(c, id, blob)?;
         }
 
-        // 4. copie in conflitto, in memoria prima di applicare il remoto che le
-        // sostituisce: se il giro si ferma dopo restano in `vault.data` e le
-        // scrive il prossimo `save`. Non si salva qui: con una collezione nuova
-        // appena ricevuta `save` sposterebbe in locale le voci che il remoto
-        // sta per spostare, e l'applicazione si rifiuterebbe
+        // 4. copie in conflitto, scritte su disco prima di applicare il remoto
+        // che le sostituisce (`insert_copy` scrive solo la copia)
         for (id, actions) in &plans {
             if actions.iter().any(|a| matches!(a, Action::ConflictCopy { .. })) {
                 let mut item = vault.item(id)?.clone();

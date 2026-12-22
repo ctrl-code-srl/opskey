@@ -1046,18 +1046,25 @@ impl Vault {
     }
 
     /// Aggiunge `item` come voce nuova (id nuovo) con il contenuto del file, se
-    /// ne ha uno, nella collezione del suo nodo; non salva. Serve anche al sync
-    /// per le copie in conflitto: si prendono voce e file prima di applicare la
-    /// versione remota, si aggiungono dopo, quando l'albero è quello finale.
+    /// ne ha uno, nella collezione del suo nodo, e la scrive subito su disco
+    /// (prima il file, poi la voce) senza un `save` completo. Serve al sync per
+    /// le copie in conflitto: devono essere su disco prima che la versione
+    /// remota sostituisca quella locale, e un `save` in quel momento
+    /// sposterebbe voci verso una collezione appena ricevuta.
     pub fn insert_copy(&mut self, mut item: Item, file: Option<&[u8]>) -> Result<Item> {
         item.id = new_id();
         item.updated_at = now();
+        let collection = self.collection_for(item.node_id.as_deref());
         match (&item.file, file) {
             // il blob è legato all'id tramite AAD: va ricifrato col nuovo id
-            (Some(_), Some(bytes)) => self.write_blob(&self.collection_for(item.node_id.as_deref()), &item.id, bytes)?,
+            (Some(_), Some(bytes)) => self.write_blob(&collection, &item.id, bytes)?,
             (None, None) => {}
             _ => return Err(Error::Invalid("file e contenuto della copia non coincidono".into())),
         }
+        let plain = Zeroizing::new(serde_json::to_vec(&BodyRef::Item(&item))?);
+        let rev = self.next_rev(&item.id);
+        self.write_entry(&item.id, &collection, rev, &plain)?;
+        self.written.insert(item.id.clone(), Written { collection, rev, plain });
         self.data.items.push(item.clone());
         self.data.items.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(item)

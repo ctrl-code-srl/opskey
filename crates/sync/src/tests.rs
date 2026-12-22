@@ -695,3 +695,20 @@ fn spostamento_con_ogni_ordine_degli_id() {
         assert_converged(&[&a, &b]);
     }
 }
+
+/// Un giro fermato da un blob rifiutato (prima di toccare le voci) non perde
+/// la modifica locale in conflitto: al giro dopo diventa la copia.
+#[test]
+fn modifica_in_conflitto_sopravvive_a_un_giro_fermato() {
+    let mut s = scene();
+    s.b.edit(&s.edited, "modifica di B");
+    // il blob di una voce nuova di A arriva scambiato: il giro di B si ferma
+    let f2 = s.a.vault.import_file(None, "g.txt".into(), b"secondo file").unwrap().id;
+    s.a.ok(&mut s.server);
+    let attack = Attack::SwapBlob { collection: s.p.clone(), id: f2, raw: s.server.blobs[&(s.p.clone(), s.file.clone())].clone() };
+    assert!(s.b.round(&mut Malicious { inner: &mut s.server, attack }).is_err());
+    s.b.reopen();
+    settle(&mut [&mut s.a, &mut s.b], &mut s.server);
+    assert_converged(&[&s.a, &s.b]);
+    assert!(s.b.titles().iter().any(|t| t.starts_with("modifica di B")));
+}

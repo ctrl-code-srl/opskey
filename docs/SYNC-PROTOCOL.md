@@ -12,8 +12,9 @@ disco in [`crates/vault/FORMAT.md`](../crates/vault/FORMAT.md).
 | Parte | Stato |
 |---|---|
 | Portachiavi, collezioni, concessioni, buste, lapidi, blob, portachiavi sigillato, verifica e applicazione di oggetti remoti | **Implementata** (`crates/vault`), con vettori |
-| Manifest (7), legame account-chiavi (8) | **Normativa, non ancora implementata** (arriva con il crate `sync`): i vettori sono generati da codice di test. Può ancora cambiare prima della prima implementazione |
-| Pull, push, fusione dei conflitti (9), API (10) | **Normativa, non ancora implementata**: nessun vettore |
+| Manifest (7) | **Implementata** (`crates/vault/src/manifest.rs`), con vettori generati dallo stesso codice |
+| Pull, push, fusione dei conflitti (9) | **Implementata** (`crates/sync`) contro un server in memoria; nessun vettore |
+| Legame account-chiavi (8), API (10) | **Normativa, non ancora implementata**: i vettori di 8 sono generati da codice di test. Può ancora cambiare prima della prima implementazione |
 | Ciò che è elencato nella sezione 13 | **Non definito**: un client NON DEVE inventarlo e aspettarsi compatibilità |
 
 ### Codifiche
@@ -32,9 +33,10 @@ disco in [`crates/vault/FORMAT.md`](../crates/vault/FORMAT.md).
   DEVONO essere accettati.
 
 Le etichette di dominio iniziano con `termadv/` (nome precedente del prodotto)
-oppure, per le parti non ancora implementate, con `opskey/`. Vanno usate
-esattamente come scritte qui e non cambiano: cambiarle renderebbe illeggibili i
-dati esistenti.
+se esistevano già nel formato v3 del vault rilasciato, con `opskey/` se sono
+nate dopo (sigillo del portachiavi, manifest, legame con l'account, stato
+locale del sync). Vanno usate esattamente come scritte qui e non cambiano:
+cambiarle renderebbe illeggibili i dati esistenti.
 
 ## 1. Algoritmi
 
@@ -61,7 +63,7 @@ ricavano dalle private (RFC 7748 e RFC 8032) e sono di 32 byte.
 
 ```
 chiave  = 32 byte casuali (chiave di recupero o di trasferimento)
-AAD     = "termadv/keyring-sealed/v1\0" || pubblica X25519 || pubblica Ed25519
+AAD     = "opskey/keyring-sealed/v1\0" || pubblica X25519 || pubblica Ed25519
 sigillo = blocco sigillato dei 64 byte del portachiavi        (104 byte)
 ```
 
@@ -130,8 +132,9 @@ personale.
 ```
 
 (`rev` e `modified` in decimale). L'identità di una busta è il valore di questi
-cinque campi, non il testo JSON: il client di riferimento riserializza la busta
-quando la scrive su disco, scartando spazi e campi JSON sconosciuti. Un client
+cinque campi, non il testo JSON. Il client di riferimento scrive su disco una
+busta ricevuta con i byte ricevuti, dopo averla verificata, e la reinvia così;
+quelle che scrive lui sono JSON compatto con i soli cinque campi. Un client
 NON DEVE aggiungere campi propri alla busta.
 
 - `rev`: intero, `0 ≤ rev ≤ 2^53`. Oltre si rifiuta.
@@ -267,7 +270,7 @@ Applicazione (implementata in `Vault::apply_remote`):
 Ordine di un pull: collezioni, blob, buste e lapidi; l'albero (genitori,
 collezione calcolata) si ricontrolla e si salva solo dopo aver applicato tutto.
 
-## 7. Manifest (normativo, non ancora implementato)
+## 7. Manifest
 
 Il manifest è lo stato firmato di una collezione dopo una push.
 
@@ -319,7 +322,7 @@ fermarsi se differiscono.
 Vettori delle firme (legame e concessione):
 [`vectors/signatures.json`](vectors/signatures.json).
 
-## 9. Sync (normativo, non ancora implementato)
+## 9. Sync
 
 ### 9.1 Pull
 
@@ -344,7 +347,29 @@ sincronizzato solo dopo la risposta positiva.
 
 Stato locale del sync, per collezione: ultimo `seq` e digest verificati e la
 mappa `id → (rev, h, eliminata)`. Non contiene segreti e non va nella cartella
-del vault.
+del vault. È locale e non fa parte del protocollo; il client di riferimento lo
+firma con il portachiavi (`crates/vault/FORMAT.md`, "Stato locale del sync")
+perché un `seq` abbassato su disco disattiverebbe il controllo 4 della sezione 7.
+
+Il client di riferimento (`crates/sync`, `Syncer::round`) fa un giro così:
+
+1. elenco delle collezioni; una collezione nota che manca sul server ferma il
+   giro (ricrearla azzererebbe `seq`);
+2. pull e verifica di ogni collezione (9.1), con i controlli 4 e 5 della
+   sezione 7 prima di ricalcolare il digest; una collezione locale assente
+   sul server si crea con un manifest `seq` 0;
+3. `rev` dell'ultimo stato verificato dichiarate al vault, fusione per id (9.3)
+   con il tipo letto dalla busta locale o remota;
+4. blob di tutte le voci da applicare, verificati e scritti **prima** di
+   qualsiasi voce; poi copie in conflitto, versioni remote, regole sull'albero
+   e un solo salvataggio;
+5. push per collezione, prima le voci vive di tutte le collezioni e poi le
+   lapidi, al più 25 per push, ciascuna con il suo blob; dopo ogni push
+   accettata lo stato locale si aggiorna. Un 409 chiude il giro con la
+   richiesta di farne un altro.
+
+Un controllo fallito ferma l'intero giro, non solo la collezione (più semplice,
+e il vault resta com'era).
 
 ### 9.3 Conflitti
 
@@ -360,8 +385,15 @@ del vault.
 | file mancante senza lapide | qualsiasi | non è un'eliminazione: si riscarica |
 
 Dopo la fusione: un nodo o una voce il cui genitore è stato eliminato si
-riattacca alla radice della collezione; se due spostamenti creano un ciclo si
-annulla quello locale non ancora inviato. Non c'è fusione campo per campo.
+riattacca alla radice della collezione (in cima all'albero se non c'è); se due
+spostamenti creano un ciclo si annulla quello locale non ancora inviato. Non
+c'è fusione campo per campo.
+
+Il client di riferimento, per i cicli, stacca e porta in cima il nodo del ciclo
+con l'id minore: lo stato sincronizzato ha solo `(rev, h)` e non il genitore di
+prima, e la scelta così è la stessa su ogni dispositivo. Nessun nodo né voce si
+cancella. La copia in conflitto di una voce resta nel nodo della voce e
+prende il titolo `"<titolo> (copia in conflitto, AAAA-MM-GG)"` (data UTC).
 
 ## 10. API e limiti (normativo, non ancora implementato)
 
@@ -408,7 +440,8 @@ decifrato. Errori: `{code, message}`, con `stale_seq`, `plan_required`,
 
 ## 11. Cosa può e non può fare un server malevolo
 
-Le righe sul manifest valgono quando il client lo implementa (sezione 7).
+Ogni riga ha un test nel crate `sync` contro un server malevolo in memoria
+(`crates/sync/src/remote.rs`, `Malicious`).
 
 | Tentativo | Esito |
 |---|---|
