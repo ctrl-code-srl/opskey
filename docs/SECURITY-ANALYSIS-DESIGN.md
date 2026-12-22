@@ -154,6 +154,13 @@ aggiungono con `#[serde(default)]`.
 Dimensione: circa 2.500 pacchetti per 80 byte, 200 KiB di uscita; il limite di
 1 MiB (`scan.rs:69`) sale a 2 MiB per avere margine.
 
+Misurato (S2, container delle distribuzioni): 90-110 byte di JSON per pacchetto,
+quindi circa 50 KiB per un server da 500 pacchetti e 100 KiB per uno da 1.000.
+La busta del sync accetta 256 KiB di testo cifrato per l'intera voce: l'elenco
+oltre 180 KiB di JSON (circa 1.800 pacchetti) non si salva e il fatto `packages`
+resta sconosciuto. Per tenerlo serve un cambio di formato, non ancora fatto:
+inventario compresso o in una voce o blob separato.
+
 **Fuori dal primo rilascio**, dichiarato nell'interfaccia: CVE dentro le
 immagini dei container (serve l'elenco dei pacchetti dell'immagine), librerie
 di linguaggio (npm, PyPI…), software installato a mano fuori dal gestore dei
