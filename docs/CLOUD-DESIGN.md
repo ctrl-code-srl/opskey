@@ -680,10 +680,30 @@ una lapide la sostituisce: per ogni `(collezione, id)` su disco c'è una voce o
 una lapide. Le lapidi non hanno scadenza (questo documento non ne fissa una).
 La riga 6 è scritta in `FORMAT.md` come invariante.
 
-Aperto per P3: una lapide illeggibile si salta all'apertura, quindi
-`next_rev` non la conta e la prossima `rev` di quella voce può non superarla.
-Il sync deve usare anche la `rev` remota nota (sezione 2.2) e, se serve,
-rifiutare di sincronizzare una collezione con lapidi illeggibili.
+**Stato dopo P3** (`crates/vault/src/remote.rs`, sezione "Accesso per il sync"
+di `FORMAT.md`): nessun cambio di formato. La riga 2 è fatta: `sha2` è una
+dipendenza diretta e `h` è lo SHA-256 dei byte di `ct` decodificati. La
+`rev` della prossima scrittura conta anche le lapidi illeggibili (la `rev` in
+chiaro della busta, non autenticata ma usata solo per alzare il valore, fino a
+2^53) e le `rev` remote che il motore di fusione dichiara con
+`note_remote_rev`; in più `sync_records` rifiuta di elencare una collezione
+con una voce o una lapide illeggibile, e `apply_remote` non tocca mai una voce
+illeggibile. Scelte dove il documento lasciava margine:
+
+- ogni applicazione è condizionata all'`h` locale che il chiamante ha visto
+  (un confronto e scambio sul disco): il vault non risolve conflitti, verifica
+  e rifiuta;
+- una voce viva che arriva in un'altra collezione con `rev` maggiore è uno
+  spostamento fatto altrove e prende il posto di `entries/<id>.json` (su disco
+  c'è un solo file per id); la lapide nella vecchia collezione arriva a parte,
+  come nei due push della sezione 2.5;
+- il blob di un file va applicato prima della voce, che altrimenti si rifiuta;
+  un blob già presente con un altro contenuto si rifiuta (riga 6);
+- il portachiavi si sigilla con una chiave di 256 bit con l'etichetta nuova
+  `termadv/keyring-sealed/v1`, la stessa per chiave di recupero e di
+  trasferimento: cosa sia la chiave (kit, QR) è di P9;
+- le `rev` remote note valgono per la sessione: conservarle fra un'apertura e
+  l'altra è dello stato locale del sync (P6).
 
 L'AAD della busta (`id`, collezione, `rev`, `modified`) non lega dati locali e
 va bene com'è; gli id sono UUID casuali e quindi globali.
