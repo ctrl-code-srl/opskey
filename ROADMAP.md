@@ -45,6 +45,7 @@ Progetto tecnico: [`docs/CLOUD-DESIGN.md`](docs/CLOUD-DESIGN.md) (protocollo, ch
 - [ ] Sync cifrato voce per voce, con risoluzione dei conflitti per voce.
 - [ ] Backup su S3 con versioni e Object Lock.
 - [ ] Pagamenti, gestione dell'abbonamento, termini d'uso, privacy.
+- [ ] Analisi di sicurezza dei server deterministica: regole locali, pacchetto CVE firmato (OSV, KEV, EPSS) aggiornato ogni giorno, registro dei riscontri con verifica automatica, AI vincolata da una skill versionata. Progetto: [`docs/SECURITY-ANALYSIS-DESIGN.md`](docs/SECURITY-ANALYSIS-DESIGN.md).
 
 ## Fase 2: team e clienti (piano Team)
 
