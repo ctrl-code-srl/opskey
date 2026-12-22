@@ -153,10 +153,15 @@ async fn vault_unlock(app: AppHandle, state: State<'_, AppState>, password: Stri
 /// Rilegge il vault dalla cartella (modificata da un servizio di sincronizzazione)
 /// e fonde le copie in conflitto. Restituisce gli avvisi.
 #[tauri::command]
-fn vault_reload(state: State<AppState>) -> Res<Vec<String>> {
-    let mut guard = state.vault.lock().unwrap();
-    let vault = guard.as_mut().ok_or("il vault è bloccato")?;
-    opskey_sync::folder::reload(vault).map_err(err)
+async fn vault_reload(app: AppHandle) -> Res<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut guard = state.vault.lock().unwrap();
+        let vault = guard.as_mut().ok_or("il vault è bloccato")?;
+        opskey_sync::folder::reload(vault).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
