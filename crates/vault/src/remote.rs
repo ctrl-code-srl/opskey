@@ -58,10 +58,10 @@ pub struct RemoteRecord {
 
 /// Busta remota verificata.
 pub(crate) struct Verified {
-    env: Envelope,
-    plain: Zeroizing<Vec<u8>>,
-    body: Body,
-    h: [u8; 32],
+    pub(crate) env: Envelope,
+    pub(crate) plain: Zeroizing<Vec<u8>>,
+    pub(crate) body: Body,
+    pub(crate) h: [u8; 32],
 }
 
 fn hash_ct(env: &Envelope) -> Result<[u8; 32]> {

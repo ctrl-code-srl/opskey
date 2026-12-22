@@ -23,6 +23,7 @@ pub mod model;
 pub mod security;
 #[doc(hidden)]
 pub mod fuzzing;
+mod folder;
 mod manifest;
 mod remote;
 
@@ -40,6 +41,7 @@ use crypto::KdfParams;
 pub use crypto::{Key, Keyring, PublicKeys, WrappedKey, random_key};
 pub use manifest::{Manifest, collection_meta_hash, manifest_message, manifest_signature_ok, records_digest};
 pub use remote::{MAX_REMOTE_CT, MAX_REMOTE_ENVELOPE, RecordKind, RemoteRecord, SyncRecord};
+pub use folder::FolderConflict;
 pub use model::*;
 pub use security::security_rules;
 
@@ -47,8 +49,8 @@ pub use security::security_rules;
 const AAD_KEYRING: &[u8] = b"termadv/keyring/v2";
 const HEADER_VERSION: u32 = 3;
 const MIN_PASSWORD_LEN: usize = 10;
-/// Id della voce che contiene impostazioni e chiavi API.
-const SETTINGS_ID: &str = "settings";
+/// Id (e nome del file) delle impostazioni.
+pub const SETTINGS_ID: &str = "settings";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -488,7 +490,10 @@ impl Vault {
     /// collezioni, voci, lapidi. Una collezione alterata fa fallire l'apertura;
     /// una voce o una lapide illeggibile si salta e si segnala in `warnings`.
     pub(crate) fn open(dir: &Path, password: &str) -> Result<Self> {
-        let keyring = open_keyring(dir, password)?;
+        Self::load(dir, open_keyring(dir, password)?)
+    }
+
+    fn load(dir: &Path, keyring: Keyring) -> Result<Self> {
         let mut warnings = Vec::new();
         let mut collections = HashMap::new();
         for (id, raw) in read_records(&dir.join("collections"), "json", &mut warnings)? {
@@ -631,6 +636,7 @@ impl Vault {
             if let Some(old) = prev.filter(|p| p.collection != collection).map(|p| p.collection.clone()) {
                 self.write_tombstone(&id, &old, rev)?;
             }
+            self.keep_external(&id, Some(&plain))?;
             self.write_entry(&id, &collection, rev, &plain)?;
             // la voce viva in questa collezione sostituisce una lapide precedente
             // (stessa chiave `(collezione, id)` per il sync, `rev` maggiore)
@@ -647,9 +653,13 @@ impl Vault {
             // prima la lapide: un'interruzione lascia la voce viva, mai un'eliminazione muta
             let collection = self.written[&id].collection.clone();
             self.write_tombstone(&id, &collection, self.next_rev(&id))?;
+            let changed_outside = self.keep_external(&id, None)?;
             remove_if_exists(&self.dir.join("entries").join(format!("{id}.json")))?;
             self.written.remove(&id);
-            remove_if_exists(&self.blob_file(&collection, &id))?;
+            // la versione arrivata da fuori vince sull'eliminazione: le serve il blob
+            if !changed_outside {
+                remove_if_exists(&self.blob_file(&collection, &id))?;
+            }
         }
         Ok(())
     }
@@ -1057,6 +1067,10 @@ impl Vault {
     pub fn insert_copy(&mut self, mut item: Item, file: Option<&[u8]>) -> Result<Item> {
         item.id = new_id();
         item.updated_at = now();
+        self.write_copy(item, file)
+    }
+
+    fn write_copy(&mut self, item: Item, file: Option<&[u8]>) -> Result<Item> {
         let collection = self.collection_for(item.node_id.as_deref());
         match (&item.file, file) {
             // il blob è legato all'id tramite AAD: va ricifrato col nuovo id
