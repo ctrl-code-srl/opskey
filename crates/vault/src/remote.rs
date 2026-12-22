@@ -496,7 +496,7 @@ impl Vault {
             Body::Settings(s) => (self.data.settings, self.data.ai_keys) = (s.settings, s.ai_keys),
             Body::Deleted => unreachable!("gestita sopra"),
         }
-        self.written.insert(id, Written { collection: collection.to_string(), rev, plain: v.plain });
+        self.written.insert(id, Written { collection: collection.to_string(), rev, plain: v.plain, file: file_hash(&bytes) });
         Ok(())
     }
 

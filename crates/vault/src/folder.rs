@@ -68,12 +68,29 @@ impl Vault {
                 Err(e) => return Err(e.into()),
             };
             for e in entries {
-                let path = e?.path();
+                // un file che non si legge si segnala e non ferma gli altri
+                let path = match e {
+                    Ok(e) => e.path(),
+                    Err(e) => {
+                        refused.push(format!("Un file della cartella non si legge: {e}."));
+                        continue;
+                    }
+                };
                 if path.extension().and_then(|x| x.to_str()) != Some("json") {
                     continue;
                 }
                 let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-                let raw = fs::read(&path)?;
+                // il nome è una voce o impostazione del vault, non una copia
+                if tombs_of.is_none() && (self.written.contains_key(stem) || self.unreadable.contains(stem)) {
+                    continue;
+                }
+                let raw = match fs::read(&path) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        refused.push(format!("File non letto, lasciato com'è: {} ({e}).", rel(&path)));
+                        continue;
+                    }
+                };
                 let Ok(env) = serde_json::from_slice::<Envelope>(&raw) else { continue };
                 // il nome di una copia: l'id, un separatore, il resto
                 let copy = stem.strip_prefix(env.id.as_str()).and_then(|r| r.chars().next()).is_some_and(|c| !c.is_ascii_alphanumeric());
@@ -157,9 +174,8 @@ impl Vault {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),
         };
-        let known = open_envelope(&self.collections, id, &raw).is_ok_and(|(_, plain, _)| {
-            self.written.get(id).is_some_and(|w| w.plain == plain) || next.is_some_and(|n| n == plain.as_slice())
-        });
+        let known = self.written.get(id).is_some_and(|w| w.file == file_hash(&raw))
+            || next.is_some_and(|n| open_envelope(&self.collections, id, &raw).is_ok_and(|(_, plain, _)| n == plain.as_slice()));
         if !known {
             write_atomic(&dir.join(format!("{id}.sync-conflict-opskey-{}.json", short_hash(&raw))), &raw)?;
         }

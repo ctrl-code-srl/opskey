@@ -35,6 +35,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crypto::KdfParams;
@@ -212,6 +213,13 @@ struct Written {
     collection: String,
     rev: u64,
     plain: Zeroizing<Vec<u8>>,
+    /// SHA-256 del file di `entries/` letto o scritto per ultimo: dice se da
+    /// allora è cambiato. `plain` non basta, a volte si svuota per riscrivere.
+    file: [u8; 32],
+}
+
+fn file_hash(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
 }
 
 fn keyring_aad(x25519: &[u8], ed25519: &[u8]) -> Vec<u8> {
@@ -514,7 +522,7 @@ impl Vault {
                     Body::Settings(s) if id == SETTINGS_ID => (data.settings, data.ai_keys) = (s.settings, s.ai_keys),
                     _ => return Err(Unreadable::Format),
                 }
-                written.insert(id.clone(), Written { collection: env.collection, rev: env.rev, plain });
+                written.insert(id.clone(), Written { collection: env.collection, rev: env.rev, plain, file: file_hash(&raw) });
                 Ok(())
             });
             match res {
@@ -637,7 +645,7 @@ impl Vault {
                 self.write_tombstone(&id, &old, rev)?;
             }
             self.keep_external(&id, Some(&plain))?;
-            self.write_entry(&id, &collection, rev, &plain)?;
+            let file = self.write_entry(&id, &collection, rev, &plain)?;
             // la voce viva in questa collezione sostituisce una lapide precedente
             // (stessa chiave `(collezione, id)` per il sync, `rev` maggiore)
             if self.tombs.get_mut(&id).and_then(|t| t.remove(&collection)).is_some() {
@@ -646,7 +654,7 @@ impl Vault {
             if let Some(old) = &moved_blob {
                 remove_if_exists(&self.blob_file(old, &id))?;
             }
-            self.written.insert(id, Written { collection, rev, plain });
+            self.written.insert(id, Written { collection, rev, plain, file });
         }
         let gone: Vec<String> = self.written.keys().filter(|id| !live.contains(*id)).cloned().collect();
         for id in gone {
@@ -684,8 +692,11 @@ impl Vault {
         Ok(serde_json::to_vec(&env)?)
     }
 
-    fn write_entry(&self, id: &str, collection: &str, rev: u64, plain: &[u8]) -> Result<()> {
-        write_atomic(&self.dir.join("entries").join(format!("{id}.json")), &self.seal_envelope(id, collection, rev, plain)?)
+    /// Restituisce l'hash del file scritto, per `Written`.
+    fn write_entry(&self, id: &str, collection: &str, rev: u64, plain: &[u8]) -> Result<[u8; 32]> {
+        let bytes = self.seal_envelope(id, collection, rev, plain)?;
+        write_atomic(&self.dir.join("entries").join(format!("{id}.json")), &bytes)?;
+        Ok(file_hash(&bytes))
     }
 
     fn tombstone_file(&self, collection: &str, id: &str) -> PathBuf {
@@ -1080,8 +1091,8 @@ impl Vault {
         }
         let plain = Zeroizing::new(serde_json::to_vec(&BodyRef::Item(&item))?);
         let rev = self.next_rev(&item.id);
-        self.write_entry(&item.id, &collection, rev, &plain)?;
-        self.written.insert(item.id.clone(), Written { collection, rev, plain });
+        let file = self.write_entry(&item.id, &collection, rev, &plain)?;
+        self.written.insert(item.id.clone(), Written { collection, rev, plain, file });
         self.data.items.push(item.clone());
         self.data.items.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(item)
