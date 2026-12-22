@@ -78,6 +78,33 @@ export interface Alert {
   remediation: string;
   source: "rule" | "ai";
 }
+/** Specchio di `CveReport`/`CveMatch` in `crates/secscan/src/cve.rs`. */
+export interface CveReport {
+  release: string;
+  seq: number;
+  matches: CveMatch[];
+  /** CVE del kernel in esecuzione chiuse da un riavvio. */
+  reboot_pending: CveMatch[];
+  kernel_running_unknown: boolean;
+}
+export interface CveMatch {
+  id: string;
+  package: string;
+  binaries: string[];
+  installed: string;
+  /** `null`: nessuna correzione pubblicata. */
+  fixed: string | null;
+  severity: string;
+  advisory: string | null;
+  note: string | null;
+  summary: string;
+  kev: boolean;
+  /** Millesimi (0–1000). */
+  epss: number;
+  priority: number;
+  kernel: boolean;
+  origin_unverified: boolean;
+}
 /** Specchio di `ServerScan`/`ServerInventory` in `crates/vault/src/model.rs`. */
 export interface ServerScan {
   scanned_at: number;
@@ -289,6 +316,8 @@ export const api = {
   aiMap: (itemId: string, includeHosts: boolean) => invoke<ServerScan>("ai_map", { itemId, includeHosts }),
   /** Sole regole locali: risponde subito, senza provider AI. */
   securityScan: (itemId: string) => invoke<SecurityReport>("security_scan", { itemId }),
+  /** CVE dell'ultima scansione con il pacchetto dati di una cartella locale (verificato). */
+  securityCves: (itemId: string, dir: string) => invoke<CveReport>("security_cves", { itemId, dir }),
   /** Aggiunge la revisione dell'AI; se fallisce resta il report delle regole. */
   securityReview: (itemId: string, includeHosts: boolean) => invoke<SecurityReport>("security_review", { itemId, includeHosts }),
   ollamaModels: () => invoke<string[]>("ollama_models"),

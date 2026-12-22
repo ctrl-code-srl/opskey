@@ -310,11 +310,14 @@ Conseguenze:
   l'interfaccia lo dice ("CVE non verificate per questa distribuzione") invece
   di mostrare zero riscontri.
 
-Da verificare al momento di scrivere il compilatore: i nomi esatti degli
-ecosistemi per rilascio (`Debian:12`, `Ubuntu:24.04:LTS`, `Alpine:v3.20`,
-`AlmaLinux:9`…; OSV ha smesso di esportare cartelle separate per rilascio, il
-rilascio sta dentro ogni record), il trattamento di Ubuntu Pro/ESM e la forma
-dei record Red Hat.
+Nomi degli ecosistemi letti sui dump del 22-12-2026 (passo S6): le cartelle
+sono `Debian` e `Ubuntu`, il rilascio sta in `affected[].package.ecosystem`
+di ogni record: `Debian:12`, `Debian:13`, `Ubuntu:22.04:LTS`,
+`Ubuntu:24.04:LTS`. Ubuntu ha anche `Ubuntu:Pro:24.04:LTS`,
+`Ubuntu:Pro:FIPS-updates:24.04:LTS`, `Ubuntu:Pro:Realtime:24.04:LTS` e
+`Ubuntu:Nvidia-BlueField:24.04:LTS`, che il compilatore non legge (S14).
+Da verificare ancora: `Alpine:v3.20`, `AlmaLinux:9` e la forma dei record
+Red Hat.
 
 ### 3.2 Confronto delle versioni
 
@@ -412,8 +415,8 @@ Scelte:
   (Ubuntu, Alpine), quindi non può essere chiuso: è un argomento in più per
   darlo a tutti (sezione 3.6).
 
-**Stima delle dimensioni** (da misurare al passo S6, è il primo dato da
-confermare): da 0,5 a 3 MB compressi per rilascio; una ventina di rilasci
+**Stima delle dimensioni** fatta prima di S6: da 0,5 a 3 MB compressi per
+rilascio (misure vere in 3.7); una ventina di rilasci
 supportati, 30-60 MB in tutto sul CDN; un utente tipico scarica da 2 a 10 MB
 la prima volta e poi solo i file cambiati, cioè quasi ogni giorno i rilasci che
 usa.
@@ -516,6 +519,58 @@ e completo, si paga il servizio):
   pacchetto nuovo, senza riconnettersi (sezione 6.3), con notifica; report per
   il cliente con intestazione propria; con il team, registro condiviso per
   collezione e chi ha accettato cosa.
+
+### 3.7 Misure del compilatore (S6)
+
+`opskey-secpack build` sui dump reali del 22-12-2026 (OSV Debian 89 MB e
+Ubuntu 930 MB, KEV, EPSS del giorno), binario `--release` su Windows 11, un
+solo thread:
+
+| Rilascio | Pacchetti sorgente | Voci | CVE | JSON | gzip |
+|---|---|---|---|---|---|
+| `debian-12` | 3.320 | 64.211 | 55.836 | 17,4 MB | 2,95 MB |
+| `debian-13` | 3.323 | 63.122 | 58.918 | 17,9 MB | 3,09 MB |
+| `ubuntu-22.04` | 2.520 | 1.056.853 | 39.245 | 69,7 MB | 5,31 MB |
+| `ubuntu-24.04` | 2.451 | 674.868 | 37.218 | 49,4 MB | 3,97 MB |
+
+- **Tempo di compilazione**: 21,6 s per i quattro rilasci (20,3 s per i soli
+  Debian 12 e Ubuntu 24.04), quasi tutto lettura dello zip di Ubuntu. La
+  Lambda resta sotto il minuto anche senza aggiornamenti incrementali.
+- **Client**, pacchetto in una cartella locale (`--release`, stessa macchina):
+  verifica di firma e hash, decompressione e lettura in mappa 68 ms per
+  `debian-12` e 188 ms per `ubuntu-24.04`; la corrispondenza con un
+  inventario reale (119 e 146 pacchetti) meno di 1 ms.
+- **Oltre la stima** per Ubuntu: il 96% delle voci di 24.04 (653.988) sono
+  dei sorgenti del kernel (`linux-aws-6.14`, `linux-oem-6.11`… una cinquantina
+  di varianti, ciascuna con le stesse migliaia di CVE). Restano nei limiti del
+  formato (32 MiB compressi, 128 MiB decompressi) e il caricamento è sotto i
+  200 ms, quindi `format` resta 1. Se servisse ridurre: un file a parte per le
+  varianti del kernel, scaricato solo da chi ne ha una installata.
+- Le voci che la distribuzione marca trascurabili non entrano: `unimportant`
+  di Debian (4.197 voci su Debian 12) e `negligible` di Ubuntu (5.899 su
+  24.04). Gravità: urgenza Debian o priorità Ubuntu quando ci sono; altrimenti
+  la fascia del CVSS 3.x del record (su Debian quasi sempre, perché la
+  maggioranza delle urgenze è `not yet assigned`); vuota se manca anche quello.
+  I pacchetti `end-of-life` di Debian escono con la nota `end-of-life`.
+
+**Confronto con gli strumenti delle distribuzioni**, sugli inventari reali
+`apps/desktop/src-tauri/testdata/scan/{debian12,ubuntu2404}.txt` (riportati
+in un `/var/lib/dpkg/status` minimo dentro un container):
+
+- **Debian 12 contro `debsecan --suite bookworm`**: 134 coppie (CVE,
+  sorgente) uguali. Solo `debsecan`: 10 voci `TEMP-…` (7 di `libseccomp`, 3
+  di `xz-utils`), problemi senza CVE che il tracker tiene ma OSV non esporta
+  (il dump ha solo `DEBIAN-CVE-…`): limite della fonte. Solo nostra:
+  `CVE-2026-57062` su `gnupg2`, che il tracker dà vulnerabile in bookworm
+  (`postponed`) ma che manca dal feed di `debsecan` per bookworm: non è un
+  errore nostro.
+- **Ubuntu 24.04 contro l'OVAL di Canonical** (`com.ubuntu.noble.cve.oval.xml`
+  valutato con `oscap`): 69 CVE uguali su 69. Solo OVAL: `CVE-2016-20013`,
+  priorità `negligible`, esclusa per scelta. `apt list --upgradable` non è
+  servito come riferimento: senza gli indici di apt dell'epoca della
+  scansione non dice nulla sulle versioni corrette.
+- Durante il confronto è emerso un difetto nella preparazione del confronto
+  (nomi con `:amd64` passati a `oscap`), nessuno nel compilatore né nel motore.
 
 ## 4. Registro dei riscontri
 
@@ -850,10 +905,10 @@ dirette nel workspace (entrambe già nell'albero). Solo per i test:
 
 - Limiti e avviso d'uso di NVD, licenza di endoflife.date, termini d'uso di
   EPSS: non letti in questa sessione.
-- Nomi degli ecosistemi OSV per rilascio, forma dei record Red Hat e Ubuntu
-  Pro: da leggere sui dati al passo S6.
+- Forma dei record Red Hat, Alpine e AlmaLinux in OSV (Debian e Ubuntu letti
+  al passo S6, sezione 3.1).
 - Chiavi Ed25519 in AWS KMS nella regione eu-west-1.
 - Uscita strutturata con schema e parametri di campionamento accettati dai
   singoli provider e modelli.
-- Dimensioni del pacchetto compilato e tempi della Lambda: stime.
+- Tempi della Lambda: stima (le dimensioni del pacchetto sono misurate, 3.7).
 - Numeri di riga citati: riferiti al commit `b12e556`.

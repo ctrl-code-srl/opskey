@@ -7,6 +7,7 @@ mod ai;
 mod datadir;
 mod kube;
 mod scan;
+mod secdata;
 mod ssh;
 mod term;
 mod tunnel;
@@ -592,6 +593,15 @@ fn security_scan(app: AppHandle, state: State<'_, AppState>, item_id: String) ->
     Ok(report)
 }
 
+/// CVE dell'ultima scansione con il pacchetto dati di una cartella locale (`docs/SECPACK-FORMAT.md`).
+/// Non salva nulla: il registro dei riscontri arriva con S7.
+#[tauri::command]
+async fn security_cves(state: State<'_, AppState>, item_id: String, dir: String) -> Res<opskey_secscan::cve::CveReport> {
+    let inv = with_vault(&state, |v| Ok(last_scan(v, &item_id)?.inventory))?;
+    // file di decine di MB: fuori dal thread dei comandi
+    tauri::async_runtime::spawn_blocking(move || secdata::match_dir(std::path::Path::new(&dir), &inv, opskey_vault::now())).await.map_err(err)?
+}
+
 /// Rileva l'OS sul canale `ch` e lo registra nella voce; ogni errore è ignorato.
 async fn detect_os(app: AppHandle, item_id: String, mut ch: russh::Channel<russh::client::Msg>) {
     let out = ssh::exec_capture(&mut ch, ssh::OS_PROBE, &[], 64 * 1024, std::time::Duration::from_secs(5)).await;
@@ -817,6 +827,7 @@ pub fn run() {
             server_scan,
             ai::ai_map,
             security_scan,
+            security_cves,
             ai::security_review,
             term_write,
             term_resize,
