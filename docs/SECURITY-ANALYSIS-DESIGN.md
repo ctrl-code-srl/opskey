@@ -465,8 +465,9 @@ Casi curati:
 - **Kernel.** Si confronta la versione del kernel *in esecuzione* (da
   `uname -v` su Debian, `/proc/version_signature` su Ubuntu, `uname -r` su
   RPM), non quella del pacchetto installato. Se il pacchetto è già aggiornato
-  il riscontro è uno solo, `kernel.reboot-pending`, con l'elenco delle CVE che
-  il riavvio chiude.
+  il riscontro è uno solo, `kernel.reboot-fixes-cves`, con l'elenco delle CVE
+  che il riavvio chiude (distinto dalla regola `kernel.reboot-pending`, che
+  legge `/var/run/reboot-required`; vedi `docs/SECPACK-FORMAT.md`).
 - **Pacchetti di terzi** (nginx.org, Docker, PPA) con lo stesso nome di uno
   della distribuzione: il confronto con la versione corretta della
   distribuzione non vale. Su RPM si scartano con `VENDOR`. Su dpkg non c'è un

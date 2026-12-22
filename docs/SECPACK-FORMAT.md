@@ -183,7 +183,7 @@ CVE vulnerabile nella versione in esecuzione:
 
 - se l'immagine più recente installata con la stessa chiave risolta (lo stesso ramo: il
   kernel HWE `linux-hwe-6.8` non conta per il generic `linux`) è già corretta, la CVE va in
-  `reboot_pending`: un solo riscontro `kernel.reboot-pending` con l'elenco;
+  `reboot_pending`: un solo riscontro `kernel.reboot-fixes-cves` con l'elenco;
 - altrimenti è un riscontro normale marcato `kernel`.
 
 Gli altri pacchetti del kernel non si confrontano: il rischio è del kernel in esecuzione, e su
@@ -195,6 +195,13 @@ pacchetti con chiave o sorgente fra quelle delle immagini installate e inoltre:
 | dpkg | `linux`, `linux-signed*`, `linux-meta*` (moduli, intestazioni, `linux-libc-dev`, metapacchetti) |
 | rpm | `kernel`, `kernel-rt`, `kernel-uek*` (`kernel-modules*`, `kernel-devel`, `kernel-headers`, `kernel-tools`…) |
 | apk | l'origine dell'immagine (`linux-lts-dev` di `linux-lts`) |
+
+L'id è distinto dalla regola `kernel.reboot-pending` del motore (S4), che legge l'indicatore
+della distribuzione (`/var/run/reboot-required`, solo Debian e Ubuntu) e vale anche per le
+librerie. Le due cose possono comparire insieme o separate (indicatore assente su rpm e apk,
+oppure kernel aggiornato senza CVE chiuse), hanno fonte e gravità diverse (qui la priorità
+delle CVE, fino a KEV) e un id appartiene a una sola regola, con i suoi esempi. L'interfaccia
+le può mostrare vicine.
 
 Se l'immagine in esecuzione non si riconosce si usa l'immagine vera più recente installata, `kernel_running_unknown` è vero e nessuna CVE va
 in `reboot_pending`.

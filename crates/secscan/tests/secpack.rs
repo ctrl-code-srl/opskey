@@ -654,3 +654,8 @@ fn introduced_limits_the_vulnerable_range() {
     assert_eq!(ids(&d.match_inventory(&inv("8.0.0"), &[]).unwrap().matches), [("CVE-2025-7001", "mysql")]);
     assert_eq!(ids(&d.match_inventory(&inv("8.0.30-1.module+el9"), &[]).unwrap().matches), []);
 }
+
+#[test]
+fn reboot_finding_id_is_not_a_rule_id() {
+    assert!(opskey_secscan::rules::builtin().iter().all(|r| r.id != opskey_secscan::cve::REBOOT_FIXES_CVES));
+}

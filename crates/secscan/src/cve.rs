@@ -128,12 +128,17 @@ pub struct CveReport {
     /// Ordinati per priorità decrescente, poi EPSS decrescente, id e pacchetto.
     pub matches: Vec<CveMatch>,
     /// CVE del kernel in esecuzione già corrette nel kernel installato: le chiude un riavvio
-    /// (un solo riscontro `kernel.reboot-pending`). Stesso ordine di `matches`.
+    /// (un solo riscontro [`REBOOT_FIXES_CVES`]). Stesso ordine di `matches`.
     pub reboot_pending: Vec<CveMatch>,
     /// Kernel in esecuzione non identificato fra i pacchetti: si è usato il più recente
     /// installato e non si può dire se serve un riavvio.
     pub kernel_running_unknown: bool,
 }
+
+/// Id del riscontro unico per le CVE di [`CveReport::reboot_pending`]. Distinto dalla regola
+/// `kernel.reboot-pending` del motore (indicatore della distribuzione, `/var/run/reboot-required`):
+/// fonte, gravità e distribuzioni coperte sono diverse, e un id appartiene a una sola regola.
+pub const REBOOT_FIXES_CVES: &str = "kernel.reboot-fixes-cves";
 
 /// Chiave del rilascio per `/etc/os-release`, `None` se la distribuzione non è coperta: in quel
 /// caso nessun riscontro CVE e un avviso esplicito.
