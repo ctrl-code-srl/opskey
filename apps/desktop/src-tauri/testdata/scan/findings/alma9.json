@@ -1,0 +1,176 @@
+{
+  "findings": [
+    {
+      "id": "ssh.root-login",
+      "rule": "ssh.root-login",
+      "severity": "high",
+      "category": "hardening",
+      "subject": "",
+      "title": "SSH accetta il login diretto di root",
+      "detail": "PermitRootLogin è «yes»: root può entrare anche con la password.",
+      "evidence": {
+        "values": {
+          "sshd.permitrootlogin": "yes",
+          "sshd.source": "effective"
+        },
+        "fingerprint": "7dd5318a33d02589"
+      },
+      "remediation": "Imposta PermitRootLogin no (o prohibit-password) e ricarica sshd.",
+      "priority": 0
+    },
+    {
+      "id": "eol.runtime:python",
+      "rule": "eol.runtime",
+      "severity": "warning",
+      "category": "version",
+      "subject": "python",
+      "title": "Python 3.9 fuori supporto",
+      "detail": "La versione rilevata (3.9.25) non riceve aggiornamenti di sicurezza dal progetto dal 2025-10-31; la distribuzione può continuare a correggere quella dei suoi pacchetti.",
+      "evidence": {
+        "values": {
+          "cycle": "3.9",
+          "eol": "2025-10-31",
+          "product": "python",
+          "version": "3.9.25"
+        },
+        "fingerprint": "5bd6bda172b762cd"
+      },
+      "remediation": "Aggiorna il runtime a una versione supportata.",
+      "priority": 0,
+      "component": "python"
+    },
+    {
+      "id": "ssh.password-auth",
+      "rule": "ssh.password-auth",
+      "severity": "warning",
+      "category": "hardening",
+      "subject": "",
+      "title": "SSH accetta l'accesso con password",
+      "detail": "PasswordAuthentication è «yes»: il server è esposto a tentativi di indovinare le password.",
+      "evidence": {
+        "values": {
+          "sshd.passwordauthentication": "yes",
+          "sshd.source": "effective"
+        },
+        "fingerprint": "a8ff674aca2dcf47"
+      },
+      "remediation": "Usa solo chiavi: PasswordAuthentication no, dopo aver verificato che la tua chiave funzioni.",
+      "priority": 0
+    },
+    {
+      "id": "updates.auto-disabled",
+      "rule": "updates.auto-disabled",
+      "severity": "warning",
+      "category": "config",
+      "subject": "",
+      "title": "Aggiornamenti di sicurezza automatici non attivi",
+      "detail": "Né unattended-upgrades né dnf-automatic risultano attivi: le correzioni di sicurezza arrivano solo con un aggiornamento manuale.",
+      "evidence": {
+        "values": {
+          "updates.auto": "<assente>"
+        },
+        "fingerprint": "11849258ef88b61b"
+      },
+      "remediation": "Installa e attiva unattended-upgrades (Debian/Ubuntu) o dnf-automatic (famiglia RHEL), oppure pianifica gli aggiornamenti.",
+      "priority": 0
+    },
+    {
+      "id": "accounts.root-session",
+      "rule": "accounts.root-session",
+      "severity": "info",
+      "category": "hardening",
+      "subject": "",
+      "title": "Collegamento SSH diretto come root",
+      "detail": "La scansione è stata eseguita con l'utente root: l'accesso quotidiano come root amplifica gli errori e le compromissioni.",
+      "evidence": {
+        "values": {
+          "user.uid": "0"
+        },
+        "fingerprint": "7fee128a79b16818"
+      },
+      "remediation": "Collegati con un utente personale e usa sudo quando serve.",
+      "priority": 0
+    },
+    {
+      "id": "kernel.ip-forward",
+      "rule": "kernel.ip-forward",
+      "severity": "info",
+      "category": "config",
+      "subject": "",
+      "title": "Inoltro IP attivo senza container",
+      "detail": "net.ipv4.ip_forward è 1 ma Docker e Podman non sono installati: il server instrada pacchetti fra le interfacce.",
+      "evidence": {
+        "values": {
+          "docker": "<assente>",
+          "podman": "<assente>",
+          "sysctl.net.ipv4.ip_forward": "1"
+        },
+        "fingerprint": "f25355a36ba18b73"
+      },
+      "remediation": "Se il server non fa da router o VPN, imposta net.ipv4.ip_forward = 0.",
+      "priority": 0
+    },
+    {
+      "id": "net.ssh-exposed:22",
+      "rule": "net.ssh-exposed",
+      "severity": "info",
+      "category": "hardening",
+      "subject": "22",
+      "title": "SSH in ascolto su tutte le interfacce (0.0.0.0:22)",
+      "detail": "Normale per l'accesso remoto, ma esposto a tentativi di accesso.",
+      "evidence": {
+        "values": {
+          "addr": "0.0.0.0",
+          "port": "22",
+          "process": "sshd",
+          "proto": "tcp"
+        },
+        "fingerprint": "87f8c1b0d227a45d"
+      },
+      "remediation": "Solo chiavi (PasswordAuthentication no), niente login root, fail2ban o accesso via VPN.",
+      "priority": 0,
+      "component": "openssh",
+      "port": 22
+    },
+    {
+      "id": "ssh.max-auth-tries",
+      "rule": "ssh.max-auth-tries",
+      "severity": "info",
+      "category": "hardening",
+      "subject": "",
+      "title": "SSH concede molti tentativi di autenticazione",
+      "detail": "MaxAuthTries è «6» per connessione.",
+      "evidence": {
+        "values": {
+          "sshd.maxauthtries": "6",
+          "sshd.source": "effective"
+        },
+        "fingerprint": "08dd2017c731c814"
+      },
+      "remediation": "Imposta MaxAuthTries 4 o meno.",
+      "priority": 0
+    },
+    {
+      "id": "ssh.x11-forwarding",
+      "rule": "ssh.x11-forwarding",
+      "severity": "info",
+      "category": "hardening",
+      "subject": "",
+      "title": "SSH inoltra X11",
+      "detail": "X11Forwarding è «yes»: su un server di solito non serve e allarga la superficie d'attacco.",
+      "evidence": {
+        "values": {
+          "sshd.source": "effective",
+          "sshd.x11forwarding": "yes"
+        },
+        "fingerprint": "e23a6edc0f312c46"
+      },
+      "remediation": "Imposta X11Forwarding no se non usi applicazioni grafiche remote.",
+      "priority": 0
+    }
+  ],
+  "not_evaluable": [
+    "firewall.inactive",
+    "kernel.reboot-pending"
+  ]
+}

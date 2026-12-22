@@ -157,7 +157,7 @@ pub async fn security_review(app: AppHandle, state: State<'_, AppState>, item_id
     let inv = &scan.inventory;
     let known: Vec<String> = inv.components.iter().map(|c| c.id.clone()).chain(inv.containers.iter().map(|c| c.id.clone())).collect();
     let found = opskey_llm::security_review(&cfg, &security_inventory(inv, include_hosts), &known).await.map_err(err)?;
-    let mut alerts = opskey_vault::security_rules(inv);
+    let mut alerts = opskey_secscan::engine::rule_alerts(inv, opskey_vault::now());
     alerts.extend(found.into_iter().filter_map(|a| serde_json::from_value::<opskey_vault::Alert>(a).ok()));
     let provider_model = format!("{} {}", provider_label(&cfg), cfg.model).trim().to_string();
     let report = with_vault(&state, |v| {

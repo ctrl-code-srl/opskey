@@ -20,7 +20,6 @@
 mod crypto;
 mod migrate;
 pub mod model;
-pub mod security;
 #[doc(hidden)]
 pub mod fuzzing;
 mod folder;
@@ -44,7 +43,6 @@ pub use manifest::{Manifest, collection_meta_hash, manifest_message, manifest_si
 pub use remote::{MAX_REMOTE_CT, MAX_REMOTE_ENVELOPE, RecordKind, RemoteRecord, SyncRecord};
 pub use folder::FolderConflict;
 pub use model::*;
-pub use security::security_rules;
 
 // prefisso storico `termadv/` (nome precedente del prodotto): cambiarlo renderebbe illeggibili i vault esistenti (vale anche per entry/collection/blob)
 const AAD_KEYRING: &[u8] = b"termadv/keyring/v2";

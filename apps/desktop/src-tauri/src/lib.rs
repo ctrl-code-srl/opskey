@@ -570,7 +570,7 @@ fn last_scan(v: &Vault, item_id: &str) -> Result<opskey_vault::ServerScan, opske
 /// Report delle sole regole locali. Gli alert dell'AI della revisione precedente restano
 /// se riguardano ancora la stessa scansione (es. invio al provider annullato).
 fn rules_report(scan: &opskey_vault::ServerScan, previous: Option<&opskey_vault::SecurityReport>) -> opskey_vault::SecurityReport {
-    let mut alerts = opskey_vault::security_rules(&scan.inventory);
+    let mut alerts = opskey_secscan::engine::rule_alerts(&scan.inventory, opskey_vault::now());
     let mut provider_model = String::new();
     if let Some(p) = previous.filter(|p| !p.provider_model.is_empty() && p.analyzed_at >= scan.scanned_at) {
         provider_model = p.provider_model.clone();
@@ -878,6 +878,24 @@ mod tests {
         assert_eq!(same.provider_model, "locale x");
         let newer = super::rules_report(&ServerScan { scanned_at: 101, ..Default::default() }, Some(&previous));
         assert!(newer.alerts.iter().all(|a| a.source != "ai") && newer.provider_model.is_empty());
+    }
+
+    /// Report salvato prima del motore dichiarativo (id `rule:…`): si legge ancora e la nuova
+    /// analisi sostituisce gli alert delle regole con gli id stabili, tenendo quelli AI.
+    #[test]
+    fn old_rule_report_still_readable() {
+        use opskey_vault::{ListenPort, SecurityReport, ServerInventory, ServerScan};
+        let old: SecurityReport = serde_json::from_str(
+            r#"{"analyzed_at":100,"provider_model":"locale x","alerts":[
+                {"id":"rule:exposed:6379","severity":"critical","category":"exposure","title":"Redis","detail":"","component":"redis","port":6379,"cve":[],"remediation":"","source":"rule"},
+                {"id":"ai:1","severity":"high","category":"cve","title":"CVE","detail":"","component":null,"port":null,"cve":["CVE-2024-1"],"remediation":"","source":"ai"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.alerts[0].id, "rule:exposed:6379");
+        let inv = ServerInventory { ports: vec![ListenPort { port: 6379, addr: "0.0.0.0".into(), process: String::new() }], ..Default::default() };
+        let report = super::rules_report(&ServerScan { scanned_at: 100, inventory: inv, ..Default::default() }, Some(&old));
+        let ids: Vec<&str> = report.alerts.iter().map(|a| a.id.as_str()).collect();
+        assert!(ids.contains(&"net.data-port-exposed:6379") && ids.contains(&"ai:1") && !ids.contains(&"rule:exposed:6379"), "{ids:?}");
     }
 
     use super::*;

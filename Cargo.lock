@@ -3078,6 +3078,7 @@ name = "opskey-desktop"
 version = "0.1.0"
 dependencies = [
  "opskey-llm",
+ "opskey-secscan",
  "opskey-sync",
  "opskey-vault",
  "portable-pty",
@@ -3117,8 +3118,12 @@ name = "opskey-secscan"
 version = "0.1.0"
 dependencies = [
  "debversion",
+ "opskey-vault",
  "proptest",
  "rpm-version",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

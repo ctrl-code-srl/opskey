@@ -1,0 +1,80 @@
+{
+  "findings": [
+    {
+      "id": "ssh.kbd-interactive",
+      "rule": "ssh.kbd-interactive",
+      "severity": "warning",
+      "category": "hardening",
+      "subject": "",
+      "title": "SSH accetta ancora le password tramite keyboard-interactive",
+      "detail": "PasswordAuthentication è «no» ma KbdInteractiveAuthentication è «yes (predefinito)»: con PAM la password resta utilizzabile.",
+      "evidence": {
+        "values": {
+          "sshd.kbdinteractiveauthentication": "<assente>",
+          "sshd.passwordauthentication": "no",
+          "sshd.source": "config"
+        },
+        "fingerprint": "af6e1a477f2de1b5"
+      },
+      "remediation": "Imposta anche KbdInteractiveAuthentication no (ChallengeResponseAuthentication no sulle versioni vecchie).",
+      "priority": 0
+    },
+    {
+      "id": "updates.auto-disabled",
+      "rule": "updates.auto-disabled",
+      "severity": "warning",
+      "category": "config",
+      "subject": "",
+      "title": "Aggiornamenti di sicurezza automatici non attivi",
+      "detail": "Né unattended-upgrades né dnf-automatic risultano attivi: le correzioni di sicurezza arrivano solo con un aggiornamento manuale.",
+      "evidence": {
+        "values": {
+          "updates.auto": "<assente>"
+        },
+        "fingerprint": "11849258ef88b61b"
+      },
+      "remediation": "Installa e attiva unattended-upgrades (Debian/Ubuntu) o dnf-automatic (famiglia RHEL), oppure pianifica gli aggiornamenti.",
+      "priority": 0
+    },
+    {
+      "id": "kernel.ip-forward",
+      "rule": "kernel.ip-forward",
+      "severity": "info",
+      "category": "config",
+      "subject": "",
+      "title": "Inoltro IP attivo senza container",
+      "detail": "net.ipv4.ip_forward è 1 ma Docker e Podman non sono installati: il server instrada pacchetti fra le interfacce.",
+      "evidence": {
+        "values": {
+          "docker": "<assente>",
+          "podman": "<assente>",
+          "sysctl.net.ipv4.ip_forward": "1"
+        },
+        "fingerprint": "f25355a36ba18b73"
+      },
+      "remediation": "Se il server non fa da router o VPN, imposta net.ipv4.ip_forward = 0.",
+      "priority": 0
+    },
+    {
+      "id": "ssh.max-auth-tries",
+      "rule": "ssh.max-auth-tries",
+      "severity": "info",
+      "category": "hardening",
+      "subject": "",
+      "title": "SSH concede molti tentativi di autenticazione",
+      "detail": "MaxAuthTries è «6 (predefinito)» per connessione.",
+      "evidence": {
+        "values": {
+          "sshd.maxauthtries": "<assente>",
+          "sshd.source": "config"
+        },
+        "fingerprint": "c824c7a01f61824b"
+      },
+      "remediation": "Imposta MaxAuthTries 4 o meno.",
+      "priority": 0
+    }
+  ],
+  "not_evaluable": [
+    "firewall.inactive"
+  ]
+}

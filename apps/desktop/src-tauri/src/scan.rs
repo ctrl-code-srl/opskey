@@ -846,6 +846,25 @@ mod golden {
         assert_eq!(serde_json::from_str::<ServerInventory>(&serde_json::to_string(&new).unwrap()).unwrap(), new);
     }
 
+    /// Uscita grezza dello script → inventario → regole, confrontata byte per byte con
+    /// `testdata/scan/findings/<caso>.json`. Per rigenerare: `OPSKEY_BLESS=1 cargo test golden_findings`.
+    #[test]
+    fn golden_findings() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/scan");
+        for name in ["debian12", "debian12utente", "ubuntu2204", "ubuntu2404", "alma9", "alpine320", "noperm"] {
+            let out = std::fs::read_to_string(format!("{dir}/{name}.txt")).unwrap();
+            let ev = opskey_secscan::engine::scan(&parse(&out), opskey_secscan::rules::EXAMPLE_NOW);
+            let got = serde_json::to_string_pretty(&ev).unwrap() + "\n";
+            let path = format!("{dir}/findings/{name}.json");
+            if std::env::var_os("OPSKEY_BLESS").is_some() {
+                std::fs::create_dir_all(format!("{dir}/findings")).unwrap();
+                std::fs::write(&path, &got).unwrap();
+            }
+            let want = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+            assert_eq!(got, want, "{name}: riscontri diversi dal golden");
+        }
+    }
+
     /// Stampa le dimensioni degli inventari (`cargo test dimensioni -- --nocapture`).
     #[test]
     fn dimensioni() {
