@@ -71,6 +71,7 @@ non dipendono dalla password e quindi non vanno ridistribuite agli altri membri.
   entries/<id>.json             uno per nodo, voce, e "settings"
   blobs/<collezione>/<id>.enc   contenuto dei file allegati
   tombstones/<collezione>/<id>.json  lapidi di voci eliminate o spostate (dal v3)
+  conflicts-resolved/           copie in conflitto già fuse (vedi "Cartella sincronizzata")
   v1-backup/                    solo dopo una migrazione dal v1 (vedi sotto)
 ```
 
@@ -188,6 +189,28 @@ sync (deve sopravvivere a ogni dispositivo che non l'ha ancora vista).
 Un blob si scrive una volta sola per `(collezione, id)`: `import_file` crea
 sempre una voce nuova, e l'AAD del blob non contiene la revisione. Uno
 spostamento fra collezioni lo ricifra nella nuova.
+
+### Cartella sincronizzata
+
+Se la cartella del vault sta in Dropbox, Syncthing o OneDrive, allo sblocco (e
+con "Ricarica dalla cartella") le copie in conflitto in `entries/` e
+`tombstones/<collezione>/` si fondono (`opskey-sync`, `folder`). Si riconosce
+come copia un file `<id><separatore>….json` che contiene una busta di `<id>`
+verificata come una remota (firma AEAD, collezione, limiti di
+`docs/SYNC-PROTOCOL.md`, 10). Le altre restano dove sono.
+
+- Voce in due versioni: vince la `rev` maggiore (a parità l'`h` maggiore),
+  l'altra diventa una voce "copia in conflitto" con un id derivato dal suo
+  contenuto, così ripetere la fusione non la moltiplica.
+- Nodo e impostazioni: vince la `rev` maggiore, con un avviso.
+- Una modifica vince sempre su un'eliminazione.
+
+Il file incorporato si sposta in `conflicts-resolved/`, dove finisce anche la
+versione di `entries/` che una copia ha sostituito (`<id>.prima-….json`): l'app
+non cancella mai niente da lì. Prima di sovrascrivere o togliere un file di
+`entries/` cambiato da fuori a vault aperto, lo salva come
+`<id>.sync-conflict-opskey-….json`, da fondere alla rilettura successiva.
+Senza manifest non c'è protezione dal rollback.
 
 ### Lettura tollerante
 

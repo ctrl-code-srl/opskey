@@ -3078,6 +3078,7 @@ name = "opskey-desktop"
 version = "0.1.0"
 dependencies = [
  "opskey-llm",
+ "opskey-sync",
  "opskey-vault",
  "portable-pty",
  "pulldown-cmark",

@@ -105,6 +105,21 @@ export const useApp = defineStore("app", () => {
     await refresh();
   }
 
+  // il modulo della voce aperta ha modifiche non salvate (lo scrive ItemDetail)
+  const unsaved = ref(false);
+  /** Rilegge il vault dalla cartella sincronizzata; chiude la voce aperta per non salvarne una copia vecchia. */
+  async function reloadVault() {
+    if (unsaved.value) {
+      notice.value = "Salva o chiudi la voce che stai modificando, poi ricarica.";
+      return;
+    }
+    const notices = await run(api.reload());
+    if (!notices) return;
+    selected.value = null;
+    await refresh();
+    notice.value = notices.join(" ") || "Vault ricaricato dalla cartella.";
+  }
+
   async function lock() {
     await api.lock();
     unlocked.value = false;
@@ -220,6 +235,6 @@ export const useApp = defineStore("app", () => {
     sessions, assistantOpen, assistBar, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, sftpWidth, duplicateTab,
     unlocked, notice, snap, scope, query, selected, section, tabs, layout, focusedGroup, activeTab, error,
     nodes, items, settings, results, securityFocus, tunnels, refreshTunnels, startTunnel, stopTunnel,
-    refresh, run, afterUnlock, lock, saveItem, duplicateItem, deleteItem, saveNode, deleteNode, saveSettings, openTab, openMap, editItem, closeTab, selectTab, moveTab,
+    refresh, run, afterUnlock, lock, unsaved, reloadVault, saveItem, duplicateItem, deleteItem, saveNode, deleteNode, saveSettings, openTab, openMap, editItem, closeTab, selectTab, moveTab,
   };
 });

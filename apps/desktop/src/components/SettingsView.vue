@@ -143,10 +143,20 @@ async function changePassword() {
   }
 }
 
+async function reloadVault() {
+  // le impostazioni non salvate andrebbero perse
+  if (JSON.stringify(s.value) !== JSON.stringify(clone(app.settings))) {
+    app.notice = "Salva le impostazioni modificate, poi ricarica.";
+    return;
+  }
+  await app.reloadVault();
+}
+
 const SECTIONS = [
   { id: "set-security", label: "Sicurezza" },
   { id: "ai-title", label: "Assistente AI" },
   { id: "set-password", label: "Password principale" },
+  { id: "set-sync", label: "Cartella sincronizzata" },
   { id: "set-shortcuts", label: "Scorciatoie" },
 ];
 function goTo(id: string) {
@@ -185,6 +195,14 @@ function goTo(id: string) {
         </div>
       </div>
       <Button @click="app.saveSettings(s)">Salva impostazioni</Button>
+    </section>
+
+    <section class="space-y-3" aria-labelledby="set-sync">
+      <h2 id="set-sync" class="scroll-mt-4 text-lg font-semibold">Cartella sincronizzata</h2>
+      <p class="text-[12px] text-muted-foreground">
+        Se il vault è in Dropbox, Syncthing o OneDrive, rilegge le modifiche arrivate da altri dispositivi e fonde le copie in conflitto. Succede anche a ogni sblocco.
+      </p>
+      <Button variant="ghost" @click="reloadVault">Ricarica dalla cartella</Button>
     </section>
 
     <section class="space-y-4" aria-labelledby="ai-title">

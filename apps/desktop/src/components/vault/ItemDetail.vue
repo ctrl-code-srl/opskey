@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { save as saveDialog, ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Boxes, Copy, Download, GripVertical, Eye, FolderOpen, KeyRound, Loader2, Network, Pencil, Play, Plus, Square, SquareTerminal, Trash2, X } from "lucide-vue-next";
-import { computed, defineAsyncComponent, nextTick, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onUnmounted, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import { api, blankItem, type Item, type ItemKind, type SshKey, type TunnelDef } from "@/lib/api";
 import { copy } from "@/lib/clipboard";
@@ -55,6 +55,8 @@ const dirty = computed(() => {
   if (!item.value) return false;
   return JSON.stringify({ ...item.value, tags: splitTags(tagText.value) }) !== original.value;
 });
+watch(dirty, (d) => (app.unsaved = d), { immediate: true });
+onUnmounted(() => (app.unsaved = false));
 // cartella cambiata da fuori (rinomina/elimina cartella): si allinea solo se non ci sono modifiche non salvate
 watch(
   () => app.items.find((i) => i.id === props.id)?.folder,

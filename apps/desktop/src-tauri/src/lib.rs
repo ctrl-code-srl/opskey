@@ -126,7 +126,15 @@ async fn vault_create(app: AppHandle, state: State<'_, AppState>, password: Stri
 #[tauri::command]
 async fn vault_unlock(app: AppHandle, state: State<'_, AppState>, password: String) -> Res<Vec<String>> {
     let dir = vault_dir(&app)?;
-    let v = tauri::async_runtime::spawn_blocking(move || Vault::unlock(&dir, &password)).await.map_err(err)?.map_err(err)?;
+    let (v, synced) = tauri::async_runtime::spawn_blocking(move || {
+        let mut v = Vault::unlock(&dir, &password)?;
+        // copie in conflitto di Dropbox, Syncthing, OneDrive: un errore non blocca lo sblocco
+        let synced = opskey_sync::folder::resolve(&mut v).unwrap_or_else(|e| vec![format!("Copie in conflitto non fuse: {e}.")]);
+        Ok::<_, opskey_vault::Error>((v, synced))
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
     let skipped: Vec<String> = v.migration_skipped_files().iter().map(|id| v.item(id).map(|i| i.title.clone()).unwrap_or_else(|_| id.clone())).collect();
     let mut notices = Vec::new();
     if !skipped.is_empty() {
@@ -136,9 +144,19 @@ async fn vault_unlock(app: AppHandle, state: State<'_, AppState>, password: Stri
             skipped.join(", ")
         ));
     }
+    notices.extend(synced);
     notices.extend(v.open_warnings().iter().cloned());
     *state.vault.lock().unwrap() = Some(v);
     Ok(notices)
+}
+
+/// Rilegge il vault dalla cartella (modificata da un servizio di sincronizzazione)
+/// e fonde le copie in conflitto. Restituisce gli avvisi.
+#[tauri::command]
+fn vault_reload(state: State<AppState>) -> Res<Vec<String>> {
+    let mut guard = state.vault.lock().unwrap();
+    let vault = guard.as_mut().ok_or("il vault è bloccato")?;
+    opskey_sync::folder::reload(vault).map_err(err)
 }
 
 #[tauri::command]
@@ -761,6 +779,7 @@ pub fn run() {
             vault_create,
             vault_unlock,
             vault_lock,
+            vault_reload,
             clipboard_copy,
             vault_change_password,
             vault_snapshot,

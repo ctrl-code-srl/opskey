@@ -21,6 +21,7 @@ tauri-plugin-clipboard-manager = "~2.3"
 serde.workspace = true
 serde_json.workspace = true
 opskey-vault.workspace = true
+opskey-sync.workspace = true
 opskey-llm.workspace = true
 tokio = { version = "1", features = ["sync", "rt", "macros", "time", "net", "io-util"] }
 # backend ring: aws-lc-rs su Windows richiede cmake e NASM

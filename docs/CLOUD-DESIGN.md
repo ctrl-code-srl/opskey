@@ -832,6 +832,15 @@ Restano a P7 e oltre:
 L'AAD della busta (`id`, collezione, `rev`, `modified`) non lega dati locali e
 va bene com'è; gli id sono UUID casuali e quindi globali.
 
+**Stato dopo P7** (`crates/sync/src/folder.rs`, `crates/vault/src/folder.rs`,
+"Cartella sincronizzata" di `FORMAT.md`): nessun cambio al formato del vault.
+Fusione delle copie in conflitto allo sblocco e con "Ricarica dalla cartella".
+Non si tiene una base locale: senza, una copia vecchia di una voce eliminata la
+ripristina e una copia vecchia di una voce modificata diventa una "copia in
+conflitto" (in entrambi i casi nulla si perde). Una busta oltre i limiti delle
+buste remote non si fonde e resta dov'è. I conflitti su `vault.json`,
+`collections/` e `blobs/` non si toccano.
+
 ## 12. Ipotesi non verificate
 
 - Prezzi AWS, soglia gratuita di Cognito e commissioni dei rivenditori sono

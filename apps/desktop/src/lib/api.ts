@@ -228,6 +228,7 @@ export const api = {
   create: (password: string) => invoke<void>("vault_create", { password }),
   unlock: (password: string) => invoke<string[]>("vault_unlock", { password }),
   lock: () => invoke<void>("vault_lock"),
+  reload: () => invoke<string[]>("vault_reload"),
   changePassword: (old: string, next: string) => invoke<void>("vault_change_password", { old, new: next }),
   snapshot: () => invoke<Snapshot>("vault_snapshot"),
   searchContent: (query: string) => invoke<string[]>("vault_search_content", { query }),
