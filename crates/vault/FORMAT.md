@@ -205,6 +205,10 @@ verificata come una remota (firma AEAD, collezione, limiti di
 - Nodo e impostazioni: vince la `rev` maggiore, con un avviso.
 - Una modifica vince sempre su un'eliminazione.
 
+Una voce illeggibile (o una lapide illeggibile) blocca la fusione delle copie
+della sua collezione che richiedono di scrivere o confrontare versioni: restano
+in `entries/`, con un avviso, finché il file non viene ripristinato.
+
 Il file incorporato si sposta in `conflicts-resolved/`, dove finisce anche la
 versione di `entries/` che una copia ha sostituito (`<id>.prima-….json`): l'app
 non cancella mai niente da lì. Prima di sovrascrivere o togliere un file di
