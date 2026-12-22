@@ -3118,6 +3118,8 @@ name = "opskey-secscan"
 version = "0.1.0"
 dependencies = [
  "debversion",
+ "ed25519-dalek",
+ "flate2",
  "opskey-vault",
  "proptest",
  "rpm-version",

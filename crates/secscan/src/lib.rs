@@ -4,3 +4,7 @@
 pub mod vercmp;
 pub mod rules;
 pub mod engine;
+pub mod pack;
+pub mod cve;
+#[doc(hidden)]
+pub mod fuzzing;

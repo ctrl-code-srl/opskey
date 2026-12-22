@@ -16,6 +16,8 @@ libfuzzer-sys = "0.4"
 opskey-vault = { path = ".." }
 # stato locale del sync (target sync_state): il suo parser sta nel crate sync
 opskey-sync = { path = "../../sync" }
+# pacchetto dati di sicurezza (target secpack): il parser sta nel crate secscan
+opskey-secscan = { path = "../../secscan" }
 
 [profile.release]
 debug = 1
@@ -65,6 +67,13 @@ bench = false
 [[bin]]
 name = "manifest"
 path = "fuzz_targets/manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "secpack"
+path = "fuzz_targets/secpack.rs"
 test = false
 doc = false
 bench = false

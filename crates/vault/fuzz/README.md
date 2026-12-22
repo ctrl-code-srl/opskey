@@ -6,7 +6,8 @@ Un target per superficie letta dal disco (`src/fuzzing.rs`): `header` (vault.jso
 ricevute dal sync, anche con contenuto arbitrario cifrato con la chiave giusta, e
 portachiavi sigillato con una chiave casuale), `manifest` (manifest ricevuti dal server e file
 dello stato locale del sync), `sync_state` (corpo dello stato locale del sync, nel crate
-`opskey-sync`).
+`opskey-sync`), `secpack` (manifest, gzip e file di rilascio del pacchetto dati di sicurezza, nel
+crate `opskey-secscan`).
 Nessun target deriva chiavi con Argon2id: i parametri dell'header sono solo validati.
 
 ```

@@ -1,6 +1,6 @@
 [package]
 name = "opskey-secscan"
-description = "Analisi di sicurezza deterministica: confronto versioni dpkg, rpm e apk e regole dichiarative"
+description = "Analisi di sicurezza deterministica: confronto versioni dpkg, rpm e apk, regole dichiarative, pacchetto dati firmato e corrispondenza CVE"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,12 +8,16 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-# Tipi dell'inventario (`ServerInventory`, `Alert`): il crate dipende dal vault come l'app.
+# Tipi dell'inventario (`ServerInventory`, `Alert`, `Package`): il crate dipende dal vault come l'app.
 opskey-vault.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# Impronta dell'evidenza dei riscontri: stessa crate del vault.
+# Impronta dell'evidenza dei riscontri, firma del manifest del pacchetto dati e hash dei file:
+# stesse crate del vault.
+ed25519-dalek = { version = "3", default-features = false }
 sha2 = { version = "0.11", default-features = false }
+# gzip dei file del pacchetto: già nel grafo tramite russh, backend Rust puro (miniz_oxide).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 # Solo test: proprietà su versioni casuali, confrontate con le implementazioni di riferimento.
 [dev-dependencies]
