@@ -703,6 +703,8 @@ va bene com'è; gli id sono UUID casuali e quindi globali.
 
 ## 13. Decisioni aperte per l'utente
 
+Decise il 22 dicembre 2026: password principale **per dispositivo** (1), rivenditore **Paddle** (3), **un solo account AWS** con risorse separate per ambiente (4). Le altre restano aperte.
+
 1. **Password principale per dispositivo** (raccomandato, il server non ha
    nulla da attaccare) oppure copia dell'header sul server (una password
    ovunque, ma esposta a tentativi offline se il database viene rubato).

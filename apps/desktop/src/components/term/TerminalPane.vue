@@ -80,6 +80,10 @@ onMounted(async () => {
     return;
   }
   app.sessions[props.tab.id] = sid;
+  // i fit fatti mentre la sessione si apriva (font caricato, scheda mostrata) non sono arrivati alla shell:
+  // senza questo la shell resta alla dimensione iniziale e il testo si sovrappone finché non si ridimensiona
+  if (props.visible) fit?.fit();
+  api.termResize(sid, term.cols, term.rows).catch(() => {});
   app.termSnapshot[props.tab.id] = () => {
     const b = term!.buffer.active; // testo già reso: niente sequenze ANSI
     const lines: string[] = [];

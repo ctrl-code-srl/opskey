@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { FolderLock, Lock, Server, Settings, SquareTerminal } from "lucide-vue-next";
-import { onBeforeUnmount, onMounted, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import LockScreen from "@/components/LockScreen.vue";
 import SettingsView from "@/components/SettingsView.vue";
 import TitleBar from "@/components/TitleBar.vue";
@@ -9,6 +9,7 @@ import TerminalsView from "@/components/term/TerminalsView.vue";
 import VaultView from "@/components/vault/VaultView.vue";
 import { useApp } from "@/stores/app";
 import { cn } from "@/lib/utils";
+import { copied } from "@/lib/clipboard";
 
 const app = useApp();
 
@@ -36,6 +37,16 @@ onBeforeUnmount(() => {
   clearInterval(timer);
 });
 watch(() => app.unlocked, touch);
+
+// conferma della copia, visibile per poco
+const copyMsg = ref("");
+let copyTimer: ReturnType<typeof setTimeout>;
+watch(copied, (c) => {
+  if (!c) return;
+  copyMsg.value = c.msg;
+  clearTimeout(copyTimer);
+  copyTimer = setTimeout(() => (copyMsg.value = ""), 1800);
+});
 
 function onKey(e: KeyboardEvent) {
   if (e.ctrlKey && e.key.toLowerCase() === "l" && app.unlocked) {
@@ -88,6 +99,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
       >
         <span class="selectable min-w-0 flex-1 text-warning">{{ app.notice }}</span>
         <button class="text-muted-foreground hover:text-foreground" aria-label="Chiudi" @click="app.notice = ''">✕</button>
+      </div>
+      <div
+        role="status"
+        aria-live="polite"
+        :class="cn('pointer-events-none absolute bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-full border border-border bg-surface-3 px-4 py-1.5 text-[12px] shadow-lg transition-opacity', copyMsg ? 'opacity-100' : 'opacity-0')"
+      >
+        {{ copyMsg }}
       </div>
       <div
         v-if="app.error"
