@@ -29,7 +29,7 @@ const graph = computed(() => (scan.value ? buildMap(scan.value.inventory, view.v
 const nodes = ref<MapNode[]>([]);
 const edges = ref<MapEdge[]>([]);
 watch(graph, (g) => ((nodes.value = g.nodes), (edges.value = g.edges)), { immediate: true });
-const busy = ref<"" | "scan" | "ai" | "security">("");
+const busy = ref<"" | "scan" | "ai" | "security" | "review">("");
 const err = ref("");
 /** Esito dell'ultima azione andata a buon fine, accanto agli errori. */
 const status = ref("");
@@ -64,7 +64,7 @@ onMounted(async () => {
 watch(graph, fit);
 watch(() => props.visible, (v) => v && fit());
 
-async function task(kind: "scan" | "ai" | "security", p: () => Promise<unknown>) {
+async function task(kind: "scan" | "ai" | "security" | "review", p: () => Promise<unknown>) {
   busy.value = kind;
   err.value = "";
   status.value = "";
@@ -121,14 +121,22 @@ watch(
 );
 
 async function analyzeSecurity() {
-  // senza provider valgono comunque le regole locali: il backend salva quelle e riporta l'errore
-  if (provider.value && !(await confirmAiSend(provider.value, includeHosts.value, { extra: ["indirizzo di bind delle porte (tutte le interfacce / loopback / specifico)", "kernel, uso di disco e memoria"] }))) return;
   panel.value = "security";
+  const id = props.tab.target;
+  // prima le regole locali, subito visibili; la revisione AI si aggiunge dopo
   await task("security", async () => {
-    const res = await api.aiSecurity(props.tab.target, includeHosts.value);
-    const n = res.report.alerts.length;
-    status.value = `Analisi sicurezza salvata: ${n} alert${res.report.provider_model ? ` (regole locali + ${res.report.provider_model})` : " dalle regole locali"}.`;
-    if (res.ai_error) err.value = `Analisi AI non riuscita: ${res.ai_error}. Salvati solo gli alert delle regole locali.`;
+    const n = (await api.securityScan(id)).alerts.length;
+    status.value = `Analisi sicurezza salvata: ${n} alert.`;
+  });
+  if (err.value || !provider.value) return;
+  if (!(await confirmAiSend(provider.value, includeHosts.value, { extra: ["indirizzo di bind delle porte (tutte le interfacce / loopback / specifico)", "kernel, uso di disco e memoria"] }))) return;
+  await task("review", async () => {
+    try {
+      const report = await api.securityReview(id, includeHosts.value);
+      status.value = `Revisione AI aggiunta: ${report.alerts.length} alert (regole locali + ${report.provider_model}).`;
+    } catch (e) {
+      throw `Revisione AI non riuscita: ${e}. Restano gli alert delle regole locali.`;
+    }
   });
 }
 
@@ -172,7 +180,7 @@ const sides = [["top", Position.Top], ["right", Position.Right], ["bottom", Posi
         <Loader2 v-if="busy === 'ai'" class="animate-spin" /><Sparkles v-else /> Analizza con AI
       </Button>
       <Button size="sm" variant="secondary" :disabled="!!busy || !scan" title="Regole locali e, se configurato, revisione dell'AI" @click="analyzeSecurity">
-        <Loader2 v-if="busy === 'security'" class="animate-spin" /><ShieldAlert v-else /> Analisi sicurezza
+        <Loader2 v-if="busy === 'security' || busy === 'review'" class="animate-spin" /><ShieldAlert v-else /> Analisi sicurezza
       </Button>
       <Button size="sm" variant="secondary" :disabled="!scan" @click="exportJson"><Download /> Esporta JSON</Button>
       <div v-if="scan?.graph" class="flex rounded-md border border-border text-[11px]" role="group" aria-label="Mappa mostrata">
@@ -190,8 +198,8 @@ const sides = [["top", Position.Top], ["right", Position.Right], ["bottom", Posi
     </header>
     <p v-if="err" role="alert" class="selectable border-b border-border px-3 py-2 text-[12px] text-danger">{{ err }}</p>
     <p v-if="status" role="status" class="border-b border-border px-3 py-1.5 text-[12px] text-ok">{{ status }}</p>
-    <p v-else-if="busy === 'ai' || busy === 'security'" role="status" class="border-b border-border px-3 py-1.5 text-[12px] text-muted-foreground">
-      {{ busy === "ai" ? "L'AI sta ricostruendo la mappa…" : "Analisi di sicurezza in corso…" }} (fino a 2 minuti)
+    <p v-else-if="busy === 'ai' || busy === 'review'" role="status" class="border-b border-border px-3 py-1.5 text-[12px] text-muted-foreground">
+      {{ busy === "ai" ? "L'AI sta ricostruendo la mappa…" : "Revisione AI in corso: gli alert delle regole locali sono già visibili…" }} (fino a 2 minuti)
     </p>
     <details :open="showScript" class="border-b border-border px-3 py-1.5 text-[12px]" @toggle="showScript = ($event.target as HTMLDetailsElement).open">
       <summary class="cursor-pointer text-muted-foreground select-none">Comandi eseguiti (script in sola lettura via SSH)</summary>

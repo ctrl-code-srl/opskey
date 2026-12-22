@@ -40,7 +40,7 @@ export interface Server {
   os?: ServerOs | null;
   /** Ultima scansione dell'architettura (`server_scan`); `item_save` la ignora. */
   scan?: ServerScan | null;
-  /** Ultima analisi di sicurezza (`ai_security`); `item_save` la ignora. */
+  /** Ultima analisi di sicurezza (`security_scan`, `security_review`); `item_save` la ignora. */
   security?: SecurityReport | null;
 }
 /** Specchio di `TunnelDef` in `crates/vault/src/model.rs`: ascolto su 127.0.0.1:local_port. */
@@ -286,8 +286,10 @@ export const api = {
   serverScan: (itemId: string) => invoke<ServerScan>("server_scan", { itemId }),
   scanExport: (itemId: string, path: string) => invoke<void>("scan_export", { itemId, path }),
   aiMap: (itemId: string, includeHosts: boolean) => invoke<ServerScan>("ai_map", { itemId, includeHosts }),
-  /** Regole locali + AI; con l'AI non disponibile salva le sole regole e riporta `ai_error`. */
-  aiSecurity: (itemId: string, includeHosts: boolean) => invoke<{ report: SecurityReport; ai_error: string | null }>("ai_security", { itemId, includeHosts }),
+  /** Sole regole locali: risponde subito, senza provider AI. */
+  securityScan: (itemId: string) => invoke<SecurityReport>("security_scan", { itemId }),
+  /** Aggiunge la revisione dell'AI; se fallisce resta il report delle regole. */
+  securityReview: (itemId: string, includeHosts: boolean) => invoke<SecurityReport>("security_review", { itemId, includeHosts }),
   ollamaModels: () => invoke<string[]>("ollama_models"),
   ollamaPull: (model: string, onProgress: Channel<OllamaProgress>) => invoke<void>("ollama_pull", { model, onProgress }),
 };

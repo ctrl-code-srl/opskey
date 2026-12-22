@@ -47,15 +47,14 @@ async function scan(id: string) {
   scanning.delete(id);
   await app.refresh();
 }
-/** Regole locali + AI; senza AI salva comunque le regole e segna l'errore sulla riga. */
-async function secure(id: string, includeHosts: boolean) {
+/** Un passo dell'analisi (regole o revisione AI) su un server; l'errore resta segnato sulla riga. */
+async function analyzeStep(id: string, label: string, step: () => Promise<unknown>) {
   scanning.add(id);
   failed.delete(id);
   try {
-    const res = await api.aiSecurity(id, includeHosts);
-    if (res.ai_error) failed.set(id, { label: "AI non riuscita", msg: `Salvati solo gli alert delle regole locali. ${res.ai_error}` });
+    await step();
   } catch (e) {
-    failed.set(id, { label: "Analisi fallita", msg: String(e) });
+    failed.set(id, { label, msg: String(e) });
   }
   scanning.delete(id);
   await app.refresh();
@@ -81,16 +80,23 @@ async function runBulk(label: string, ids: string[], step: (id: string) => Promi
     await step(id);
     bulk.value.done++;
   }
+  const stopped = bulk.value.stop;
   bulk.value = null;
+  return stopped;
 }
 const scanAll = () => runBulk("Scansione", targets().map((r) => r.id), scan);
 const includeHosts = ref(false);
 async function secureAll() {
   // solo i server già scansionati: l'analisi lavora sull'inventario salvato
   const ids = targets().filter((r) => !r.noScan).map((r) => r.id);
+  if (!ids.length) return;
+  // prima le regole locali su tutti, poi la revisione AI dove sono andate a buon fine
+  if (await runBulk("Analisi", ids, (id) => analyzeStep(id, "Analisi fallita", () => api.securityScan(id)))) return;
+  const reviewable = ids.filter((id) => !failed.has(id));
   const provider = app.settings.ai?.provider ?? "";
-  if (!ids.length || (provider && !(await confirmAiSend(provider, includeHosts.value, { extra: ["indirizzo di bind delle porte (tutte le interfacce / loopback / specifico)", "kernel, uso di disco e memoria"], servers: ids.length })))) return;
-  await runBulk("Analisi", ids, (id) => secure(id, includeHosts.value));
+  if (!provider || !reviewable.length || !(await confirmAiSend(provider, includeHosts.value, { extra: ["indirizzo di bind delle porte (tutte le interfacce / loopback / specifico)", "kernel, uso di disco e memoria"], servers: reviewable.length }))) return;
+  const hosts = includeHosts.value;
+  await runBulk("Revisione AI", reviewable, (id) => analyzeStep(id, "AI non riuscita (restano le regole locali)", () => api.securityReview(id, hosts)));
 }
 const securable = computed(() => targets().filter((r) => !r.noScan).length);
 

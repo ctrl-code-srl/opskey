@@ -4,7 +4,7 @@
 //! corrente: mai output del terminale né valori del vault. Le chiavi API stanno
 //! cifrate in `VaultData::ai_keys` e non tornano mai all'interfaccia.
 //!
-//! Eccezione esplicita: [`ai_map`] e [`ai_security`] inviano l'inventario ripulito di una scansione
+//! Eccezione esplicita: [`ai_map`] e [`security_review`] inviano l'inventario ripulito di una scansione
 //! (nomi, versioni, porte, immagini; host e indirizzi solo se richiesto),
 //! dopo conferma dell'utente nell'interfaccia per i provider cloud. Lo stesso vale per
 //! [`ai_chat`] con l'output del terminale o l'inventario: solo su opt-in per messaggio.
@@ -148,41 +148,28 @@ pub fn security_inventory(inv: &opskey_vault::ServerInventory, include_hosts: bo
     v
 }
 
-#[derive(Serialize)]
-pub struct SecurityOutcome {
-    report: opskey_vault::SecurityReport,
-    /// Errore dell'AI: il report contiene comunque gli alert delle regole locali.
-    ai_error: Option<String>,
-}
-
-/// Regole locali + revisione AI dell'ultima scansione; salva il report sulla voce.
-/// Se l'AI non è configurata o fallisce salva solo le regole e riporta l'errore.
+/// Revisione AI dell'ultima scansione, su richiesta: salva il report con le regole locali più
+/// gli alert del modello. In caso di errore resta salvato quello di `security_scan`.
 #[tauri::command]
-pub async fn ai_security(app: AppHandle, state: State<'_, AppState>, item_id: String, include_hosts: bool) -> Res<SecurityOutcome> {
-    let inv = with_vault(&state, |v| {
-        v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.as_ref()).map(|s| s.inventory.clone()).ok_or(opskey_vault::Error::Invalid("esegui prima una scansione".into()))
-    })?;
-    let mut alerts = opskey_vault::security_rules(&inv);
+pub async fn security_review(app: AppHandle, state: State<'_, AppState>, item_id: String, include_hosts: bool) -> Res<opskey_vault::SecurityReport> {
+    let cfg = config(&app, &state)?;
+    let scan = with_vault(&state, |v| crate::last_scan(v, &item_id))?;
+    let inv = &scan.inventory;
     let known: Vec<String> = inv.components.iter().map(|c| c.id.clone()).chain(inv.containers.iter().map(|c| c.id.clone())).collect();
-    let ai = async {
-        let cfg = config(&app, &state)?;
-        let found = opskey_llm::security_review(&cfg, &security_inventory(&inv, include_hosts), &known).await.map_err(err)?;
-        let found: Vec<opskey_vault::Alert> = found.into_iter().filter_map(|a| serde_json::from_value(a).ok()).collect();
-        Ok::<_, String>((format!("{} {}", provider_label(&cfg), cfg.model).trim().to_string(), found))
-    };
-    let (provider_model, ai_error) = match ai.await {
-        Ok((pm, found)) => {
-            alerts.extend(found);
-            (pm, None)
-        }
-        Err(e) => (String::new(), Some(e)),
-    };
+    let found = opskey_llm::security_review(&cfg, &security_inventory(inv, include_hosts), &known).await.map_err(err)?;
+    let mut alerts = opskey_vault::security_rules(inv);
+    alerts.extend(found.into_iter().filter_map(|a| serde_json::from_value::<opskey_vault::Alert>(a).ok()));
+    let provider_model = format!("{} {}", provider_label(&cfg), cfg.model).trim().to_string();
     let report = with_vault(&state, |v| {
+        // la chiamata al modello è lunga: una revisione di un inventario superato non va salvata
+        if crate::last_scan(v, &item_id)?.scanned_at != scan.scanned_at {
+            return Err(opskey_vault::Error::Invalid("il server è stato riscansionato durante la revisione: rilanciala".into()));
+        }
         v.set_server_security(&item_id, opskey_vault::SecurityReport { analyzed_at: 0, provider_model, alerts })?;
         Ok(v.item(&item_id)?.server.as_ref().and_then(|s| s.security.clone()).unwrap_or_default())
     })?;
     let _ = app.emit("vault-changed", ());
-    Ok(SecurityOutcome { report, ai_error })
+    Ok(report)
 }
 
 fn provider_label(cfg: &ProviderConfig) -> &'static str {
@@ -219,7 +206,7 @@ mod tests {
 pub async fn ai_map(app: AppHandle, state: State<'_, AppState>, item_id: String, include_hosts: bool) -> Res<opskey_vault::ServerScan> {
     let cfg = config(&app, &state)?;
     let inv = with_vault(&state, |v| {
-        v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.as_ref()).map(|s| s.inventory.clone()).ok_or(opskey_vault::Error::Invalid("esegui prima una scansione".into()))
+        crate::last_scan(v, &item_id).map(|s| s.inventory)
     })?;
     let known: Vec<String> = inv.components.iter().map(|c| c.id.clone()).chain(inv.containers.iter().map(|c| c.id.clone())).collect();
     let (graph, notes) = opskey_llm::map_architecture(&cfg, &sanitized_inventory(&inv, include_hosts), &known).await.map_err(err)?;

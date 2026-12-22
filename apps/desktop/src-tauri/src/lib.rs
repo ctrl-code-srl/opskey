@@ -539,6 +539,36 @@ async fn server_scan(app: AppHandle, state: State<'_, AppState>, item_id: String
     Ok(scan)
 }
 
+/// Ultima scansione salvata sulla voce server.
+fn last_scan(v: &Vault, item_id: &str) -> Result<opskey_vault::ServerScan, opskey_vault::Error> {
+    v.item(item_id)?.server.as_ref().and_then(|s| s.scan.clone()).ok_or(opskey_vault::Error::Invalid("esegui prima una scansione".into()))
+}
+
+/// Report delle sole regole locali. Gli alert dell'AI della revisione precedente restano
+/// se riguardano ancora la stessa scansione (es. invio al provider annullato).
+fn rules_report(scan: &opskey_vault::ServerScan, previous: Option<&opskey_vault::SecurityReport>) -> opskey_vault::SecurityReport {
+    let mut alerts = opskey_vault::security_rules(&scan.inventory);
+    let mut provider_model = String::new();
+    if let Some(p) = previous.filter(|p| !p.provider_model.is_empty() && p.analyzed_at >= scan.scanned_at) {
+        provider_model = p.provider_model.clone();
+        alerts.extend(p.alerts.iter().filter(|a| a.source == "ai").cloned());
+    }
+    opskey_vault::SecurityReport { analyzed_at: 0, provider_model, alerts }
+}
+
+/// Regole locali sull'ultima scansione, senza rete né AI; salva il report sulla voce.
+#[tauri::command]
+fn security_scan(app: AppHandle, state: State<'_, AppState>, item_id: String) -> Res<opskey_vault::SecurityReport> {
+    let report = with_vault(&state, |v| {
+        let scan = last_scan(v, &item_id)?;
+        let report = rules_report(&scan, v.item(&item_id)?.server.as_ref().and_then(|s| s.security.as_ref()));
+        v.set_server_security(&item_id, report)?;
+        Ok(v.item(&item_id)?.server.as_ref().and_then(|s| s.security.clone()).unwrap_or_default())
+    })?;
+    let _ = app.emit("vault-changed", ());
+    Ok(report)
+}
+
 /// Rileva l'OS sul canale `ch` e lo registra nella voce; ogni errore è ignorato.
 async fn detect_os(app: AppHandle, item_id: String, mut ch: russh::Channel<russh::client::Msg>) {
     let out = ssh::exec_capture(&mut ch, ssh::OS_PROBE, &[], 64 * 1024, std::time::Duration::from_secs(5)).await;
@@ -762,7 +792,8 @@ pub fn run() {
             scan_script,
             server_scan,
             ai::ai_map,
-            ai::ai_security,
+            security_scan,
+            ai::security_review,
             term_write,
             term_resize,
             term_close,
@@ -813,6 +844,18 @@ fn nav_allowed(url: &tauri::Url) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ai_alerts_survive_only_on_the_same_scan() {
+        use opskey_vault::{Alert, SecurityReport, ServerScan};
+        let alert = |source: &str| Alert { source: source.into(), ..Default::default() };
+        let previous = SecurityReport { analyzed_at: 100, provider_model: "locale x".into(), alerts: vec![alert("rule"), alert("ai")] };
+        let same = super::rules_report(&ServerScan { scanned_at: 100, ..Default::default() }, Some(&previous));
+        assert_eq!(same.alerts.iter().filter(|a| a.source == "ai").count(), 1);
+        assert_eq!(same.provider_model, "locale x");
+        let newer = super::rules_report(&ServerScan { scanned_at: 101, ..Default::default() }, Some(&previous));
+        assert!(newer.alerts.iter().all(|a| a.source != "ai") && newer.provider_model.is_empty());
+    }
+
     use super::*;
 
     #[test]
