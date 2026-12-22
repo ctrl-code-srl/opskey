@@ -8,7 +8,6 @@ import { rects, resize, type Rect, type SepRect, type Zone } from "@/lib/layout"
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
 import AssistantChat from "@/components/AssistantChat.vue";
-import AssistantPanel from "@/components/AssistantPanel.vue";
 import SftpPane from "./SftpPane.vue";
 import TerminalPane from "./TerminalPane.vue";
 
@@ -100,14 +99,8 @@ const previewCls: Record<Zone, string> = {
   bottom: "inset-x-0 bottom-0 h-1/2",
 };
 
-// assistente: shell della scheda attiva (id profilo locale o "ssh"); SFTP non ha shell
+// chat dell'assistente per la scheda attiva (il suggerimento rapido sta sotto ogni terminale)
 const activeMeta = computed(() => app.tabs.find((t) => t.id === app.activeTab));
-const assistantShell = computed(() => (activeMeta.value?.kind === "local" ? activeMeta.value.target : activeMeta.value?.kind === "ssh" ? "ssh" : ""));
-const assistantMode = ref<"quick" | "chat">("quick");
-function insertCommand(cmd: string) {
-  const sid = app.activeTab ? app.sessions[app.activeTab] : undefined;
-  if (sid) app.run(api.termWrite(sid, cmd)).then(() => app.focusTick++);
-}
 </script>
 
 <template>
@@ -188,7 +181,7 @@ function insertCommand(cmd: string) {
       <button
         v-if="!app.assistantOpen && isTopRight(r)"
         class="ml-auto grid size-7 shrink-0 place-items-center rounded-full bg-lime text-lime-foreground transition-opacity hover:opacity-90"
-        title="Assistente AI per i comandi"
+        title="Chat con l'assistente AI"
         aria-label="Apri l'assistente AI"
         @click="app.assistantOpen = true"
       >
@@ -266,33 +259,17 @@ function insertCommand(cmd: string) {
     </div>
   </div>
   </div>
-  <aside v-if="app.assistantOpen" :class="cn('flex shrink-0 flex-col border-l border-border bg-surface-1', assistantMode === 'chat' ? 'w-96' : 'w-80')" aria-label="Assistente AI">
+  <aside v-if="app.assistantOpen" class="flex w-96 shrink-0 flex-col border-l border-border bg-surface-1" aria-label="Assistente AI">
     <header class="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
       <Bot class="size-4 text-blue" />
       <div class="min-w-0 flex-1">
         <h2 class="text-[13px] font-semibold">Assistente</h2>
-        <p class="truncate text-[11px] text-muted-foreground">{{ assistantMode === "chat" ? "Chat su" : "Comandi per" }} {{ activeMeta?.title ?? "la scheda attiva" }}</p>
-      </div>
-      <div class="flex rounded-full bg-surface-2 p-0.5" role="radiogroup" aria-label="Modalità dell'assistente">
-        <button
-          v-for="m in [{ id: 'quick', label: 'Rapido' }, { id: 'chat', label: 'Chat' }] as const"
-          :key="m.id"
-          role="radio"
-          :aria-checked="assistantMode === m.id"
-          :class="cn('h-6 rounded-full px-2.5 text-[12px] text-muted-foreground', assistantMode === m.id && 'bg-surface-3 text-foreground')"
-          @click="assistantMode = m.id"
-        >
-          {{ m.label }}
-        </button>
+        <p class="truncate text-[11px] text-muted-foreground">Chat su {{ activeMeta?.title ?? "la scheda attiva" }}</p>
       </div>
       <Button variant="ghost" size="icon-sm" title="Chiudi" aria-label="Chiudi l'assistente" @click="app.assistantOpen = false"><X /></Button>
     </header>
-    <template v-if="assistantMode === 'chat'">
-      <AssistantChat v-if="activeMeta && activeMeta.kind !== 'sftp'" :tab="activeMeta" />
-      <p v-else class="p-4 text-[12px] text-muted-foreground">Apri o seleziona un terminale o una mappa per conversare.</p>
-    </template>
-    <AssistantPanel v-else-if="assistantShell" :shell="assistantShell" os="" @insert="insertCommand" />
-    <p v-else class="p-4 text-[12px] text-muted-foreground">Apri o seleziona un terminale per chiedere un comando.</p>
+    <AssistantChat v-if="activeMeta && activeMeta.kind !== 'sftp'" :tab="activeMeta" />
+    <p v-else class="p-4 text-[12px] text-muted-foreground">Apri o seleziona un terminale o una mappa per conversare.</p>
   </aside>
   </div>
 </template>

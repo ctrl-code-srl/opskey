@@ -308,7 +308,7 @@ function goTo(id: string) {
     <section class="space-y-1 text-[12px] text-muted-foreground">
       <h2 id="set-shortcuts" class="scroll-mt-4 text-lg font-semibold text-foreground">Scorciatoie</h2>
       <p><kbd class="font-mono">Ctrl+L</kbd> blocca · <kbd class="font-mono">Ctrl+F</kbd> cerca nel vault</p>
-      <p><kbd class="font-mono">Ctrl+Shift+C / V</kbd> copia / incolla nel terminale · clic centrale chiude una scheda</p>
+      <p><kbd class="font-mono">Ctrl+Shift+C / V</kbd> copia / incolla nel terminale · <kbd class="font-mono">Ctrl+Shift+Space</kbd> barra dell'assistente (<kbd class="font-mono">Esc</kbd> torna al terminale) · clic centrale chiude una scheda</p>
       <p><kbd class="font-mono">Ctrl + / Ctrl − / Ctrl 0</kbd> zoom dei terminali · <kbd class="font-mono">Ctrl+Shift+D</kbd> o clic destro sulla scheda per duplicarla</p>
     </section>
   </div>

@@ -26,6 +26,9 @@ export const useApp = defineStore("app", () => {
   // id scheda → id sessione backend (per scrivere nel terminale dall'assistente)
   const sessions = ref<Record<string, string>>({});
   const assistantOpen = ref(false);
+  // barra dell'assistente rapido sotto i terminali, ricordata tra un avvio e l'altro
+  const assistBar = ref(localStorage.getItem("assistBar") !== "0");
+  watch(assistBar, (v) => localStorage.setItem("assistBar", v ? "1" : "0"));
   // chat dell'assistente per scheda: solo in memoria, mai su disco
   const chats = ref<Record<string, ChatMessage[]>>({});
   // id scheda → testo visibile del terminale (registrato da TerminalPane)
@@ -214,7 +217,7 @@ export const useApp = defineStore("app", () => {
   }
 
   return {
-    sessions, assistantOpen, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, sftpWidth, duplicateTab,
+    sessions, assistantOpen, assistBar, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, sftpWidth, duplicateTab,
     unlocked, notice, snap, scope, query, selected, section, tabs, layout, focusedGroup, activeTab, error,
     nodes, items, settings, results, securityFocus, tunnels, refreshTunnels, startTunnel, stopTunnel,
     refresh, run, afterUnlock, lock, saveItem, duplicateItem, deleteItem, saveNode, deleteNode, saveSettings, openTab, openMap, editItem, closeTab, selectTab, moveTab,

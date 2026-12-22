@@ -3,13 +3,15 @@ import { Channel } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { Terminal } from "@xterm/xterm";
-import { PanelRightClose, PanelRightOpen, X } from "lucide-vue-next";
+import { ClipboardPaste, Copy, PanelRightClose, PanelRightOpen, Sparkles, X } from "lucide-vue-next";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
+import { barShortcut } from "@/lib/assistBar";
 import { copy } from "@/lib/clipboard";
 import { clampDock, DOCK_MIN, dockMax, followScript, parseOsc7 } from "@/lib/sftpDock";
 import { type Tab, useApp } from "@/stores/app";
+import AssistantBar from "./AssistantBar.vue";
 import ServerNav from "./ServerNav.vue";
 import SftpPane from "./SftpPane.vue";
 
@@ -39,9 +41,37 @@ function toggleSftp() {
   if (!sftpOpen.value) nextTick(() => term?.focus());
 }
 function onKey(e: KeyboardEvent) {
-  if (!e.ctrlKey || !e.shiftKey || e.altKey || e.code !== "KeyE") return;
+  if (!e.ctrlKey || !e.shiftKey || e.altKey || (e.code !== "KeyE" && e.code !== "Space")) return;
   e.preventDefault();
-  toggleSftp();
+  if (e.code === "KeyE") return toggleSftp();
+  const action = barShortcut(app.assistBar, !!barBox.value?.contains(document.activeElement));
+  if (action === "focus") bar.value?.focus();
+  else toggleBar();
+}
+
+// barra dell'assistente rapido: visibilità globale, stato (richiesta e risposta) per scheda
+const barBox = ref<HTMLDivElement>();
+const bar = ref<InstanceType<typeof AssistantBar>>();
+function toggleBar() {
+  app.assistBar = !app.assistBar;
+  nextTick(() => (app.assistBar ? bar.value?.focus() : term?.focus()));
+}
+async function writeFromBar(data: string) {
+  if (!sid) return void app.run(Promise.reject(new Error("terminale non connesso")));
+  await app.run(api.termWrite(sid, data));
+  term?.focus();
+}
+
+const hasSelection = ref(false);
+function copySelection() {
+  if (term?.hasSelection()) app.run(copy(term.getSelection()));
+  term?.focus();
+}
+function paste() {
+  readText()
+    .then((t) => t && term?.paste(t))
+    .catch(() => {});
+  term?.focus();
 }
 
 // cartella della shell (OSC 7); `followChoice` null = segue solo se la shell la emette già da sola
@@ -98,6 +128,7 @@ onMounted(async () => {
   term.loadAddon(fit);
   term.open(el.value!);
   fit.fit();
+  term.onSelectionChange(() => (hasSelection.value = !!term?.hasSelection()));
   bodyRo = new ResizeObserver(([r]) => r!.contentRect.width && (total.value = r!.contentRect.width));
   bodyRo.observe(body.value!);
   term.parser.registerOscHandler(7, (data) => {
@@ -122,7 +153,7 @@ onMounted(async () => {
     }
     if (!e.shiftKey) return true;
     // gestita da onKey sul riquadro: qui si evita solo che arrivi alla shell
-    if (e.code === "KeyE" && props.tab.kind === "ssh") return false;
+    if (e.code === "Space" || (e.code === "KeyE" && props.tab.kind === "ssh")) return false;
     if (e.code === "KeyD") {
       e.preventDefault();
       app.duplicateTab(props.tab.id);
@@ -134,9 +165,7 @@ onMounted(async () => {
     }
     if (e.code === "KeyV") {
       e.preventDefault(); // senza, segue anche l'evento paste nativo e il testo arriva due volte
-      readText()
-        .then((t) => t && term!.paste(t))
-        .catch(() => {});
+      paste();
       return false;
     }
     return true;
@@ -182,7 +211,8 @@ watch(
     if (!v) return;
     requestAnimationFrame(() => {
       fit?.fit();
-      if (f) term?.focus();
+      // chi ha cliccato nella barra di un riquadro non attivo deve restarci
+      if (f && !barBox.value?.contains(document.activeElement)) term?.focus();
     });
   },
 );
@@ -209,10 +239,23 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex h-full min-w-0 flex-col" @keydown="onKey">
-    <header v-if="server" class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
-      <h2 class="min-w-0 flex-1 truncate text-[13px] font-semibold">{{ server.title }}</h2>
-      <ServerNav :id="server.id" :title="server.title" current="ssh" />
+    <header class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
+      <h2 class="min-w-0 flex-1 truncate text-[13px] font-semibold">{{ server?.title ?? tab.title }}</h2>
+      <ServerNav v-if="server" :id="server.id" :title="server.title" current="ssh" />
+      <Button size="icon-sm" variant="ghost" :disabled="!hasSelection" title="Copia la selezione (Ctrl+Shift+C)" aria-label="Copia la selezione" @click="copySelection"><Copy /></Button>
+      <Button size="icon-sm" variant="ghost" title="Incolla (Ctrl+Shift+V)" aria-label="Incolla" @click="paste"><ClipboardPaste /></Button>
       <Button
+        size="icon-sm"
+        :variant="app.assistBar ? 'secondary' : 'ghost'"
+        :title="`${app.assistBar ? 'Nascondi' : 'Mostra'} la barra dell'assistente (Ctrl+Shift+Space)`"
+        aria-label="Barra dell'assistente"
+        :aria-pressed="app.assistBar"
+        @click="toggleBar"
+      >
+        <Sparkles />
+      </Button>
+      <Button
+        v-if="tab.kind === 'ssh'"
         size="icon-sm"
         :variant="sftpOpen ? 'secondary' : 'ghost'"
         :title="`${sftpOpen ? 'Chiudi' : 'Apri'} la colonna SFTP (Ctrl+Shift+E)`"
@@ -225,8 +268,13 @@ onBeforeUnmount(() => {
     </header>
     <div ref="body" class="flex min-h-0 flex-1">
       <!-- padding sul contenitore esterno: FitAddon misura il genitore di xterm compreso il suo padding e taglierebbe l'ultima riga -->
-      <div class="min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-1 p-2">
-        <div ref="el" class="h-full w-full" />
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div class="min-h-24 flex-1 overflow-hidden bg-surface-1 p-2">
+          <div ref="el" class="h-full w-full" />
+        </div>
+        <div v-show="app.assistBar" ref="barBox">
+          <AssistantBar ref="bar" :shell="tab.kind === 'ssh' ? 'ssh' : tab.target" @write="writeFromBar" @leave="term?.focus()" />
+        </div>
       </div>
       <template v-if="sftpOpen">
         <div
