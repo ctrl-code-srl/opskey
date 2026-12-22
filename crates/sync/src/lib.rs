@@ -14,6 +14,7 @@
 //! giro non finisce, `save` non sposta voci fra collezioni in base a un albero
 //! incompleto. Con un 409 il giro finisce con `retry`: se ne fa un altro.
 
+pub mod folder;
 pub mod merge;
 pub mod remote;
 pub mod state;
