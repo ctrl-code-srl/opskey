@@ -63,6 +63,11 @@ firma = Ed25519(chiave privata, "opskey/secpack/manifest/v1\0" || byte esatti di
   e la successiva, per ruotare senza un rilascio d'emergenza. **Oggi l'elenco è vuoto**: la
   chiave di produzione non esiste ancora e finché non c'è ogni pacchetto è rifiutato. La sua
   creazione (chiave non esportabile nel cloud) va chiesta all'utente.
+- Prove in locale: `opskey-secpack keygen <file>` crea una chiave **di prova** (seme esadecimale,
+  da non committare) e stampa la pubblica; `opskey-secpack build --key <file>` (oppure la
+  variabile `OPSKEY_SECPACK_KEY`) firma con quella. L'app la accetta solo nelle build di debug,
+  se la pubblica è in `OPSKEY_SECPACK_DEV_KEY` (`apps/desktop/src-tauri/src/secdata.rs`): in
+  `--release` il codice che legge la variabile non è compilato.
 
 ### Ordine dei controlli sul client
 
@@ -133,8 +138,24 @@ esplicito.
 | `adv`, `note` | avviso della distribuzione e nota (`no-dsa`…), mostrati così come sono |
 | `cves` | dati per CVE: `kev` (in CISA KEV), `epss` in millesimi (0–1000), sommario |
 
-Le voci che la distribuzione marca come trascurabili (per esempio `unimportant` su Debian) il
-compilatore **non** le scrive: sono migliaia e coprirebbero i problemi veri.
+Le voci che la distribuzione marca come trascurabili (`unimportant` su Debian, `negligible` su
+Ubuntu) il compilatore **non** le scrive: sono migliaia e coprirebbero i problemi veri.
+
+Come le scrive il compilatore oggi (Debian e Ubuntu, `crates/secpack`):
+
+| Rilascio | Ecosistema OSV letto | Gravità `sev` | `adv` |
+|---|---|---|---|
+| `debian-12`, `debian-13` | `Debian:12`, `Debian:13` | `urgency` del tracker (`low`, `medium`, `high`); se `not yet assigned` o assente, la fascia del CVSS 3.x del record; vuota se manca. `end-of-life` → fascia CVSS e `note: "end-of-life"` | DSA, DLA o DTSA con la stessa versione corretta |
+| `ubuntu-22.04`, `ubuntu-24.04` | `Ubuntu:22.04:LTS`, `Ubuntu:24.04:LTS` | `ubuntu_priority` del pacchetto, altrimenti la priorità Ubuntu della CVE, altrimenti la fascia CVSS 3.x | USN con la stessa versione corretta |
+
+- Solo i record `DEBIAN-CVE-…` e `UBUNTU-CVE-…` danno voci; gli avvisi danno solo `adv`. I
+  record ritirati (`withdrawn`) e le patch live del kernel (`LSN-…`) non entrano.
+- `suffix` non si scrive per Debian e Ubuntu: le versioni originali del rilascio non hanno
+  `deb12` o `ubuntu0.24.04`, e sono proprio quelle vulnerabili.
+- Ubuntu Pro (`Ubuntu:Pro:24.04:LTS`, FIPS, Realtime) non entra: S14.
+- Gli intervalli diversi da `ECOSYSTEM` e gli eventi `last_affected`/`limit` non si traducono;
+  il compilatore li conta e avvisa (zero nei dump di Debian e Ubuntu del 22-12-2026).
+- A parità di dati il file è identico byte per byte: chiunque ricompila e confronta gli hash.
 
 ### Perché JSON e gzip
 

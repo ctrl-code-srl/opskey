@@ -1,0 +1,25 @@
+Fixture dei test di opskey-secpack: piccoli estratti dei dati pubblici, scaricati il 22-12-2026.
+
+Modifiche rispetto agli originali: tenute solo le voci `affected` di Debian:12 e
+Ubuntu:24.04:LTS, tolti `references` e `versions`, riformattato il JSON. Il CSV EPSS e
+kev.json contengono solo le righe delle CVE usate qui.
+
+osv/Debian/*.json
+  Fonte: OSV.dev, dump https://osv-vulnerabilities.storage.googleapis.com/Debian/all.zip
+  (convertito da osv.dev dal Debian Security Tracker e dagli avvisi DSA).
+  Licenza: CC-BY 4.0, https://creativecommons.org/licenses/by/4.0/
+  (https://github.com/google/osv.dev/blob/master/vulnfeeds/DATA_LICENSE.md).
+
+osv/Ubuntu/*.json
+  Fonte: OSV.dev, dump https://osv-vulnerabilities.storage.googleapis.com/Ubuntu/all.zip
+  (dati di Canonical, https://github.com/canonical/ubuntu-security-notices).
+  Licenza: CC-BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/
+  Copyright Canonical Ltd. Questi estratti modificati restano sotto CC-BY-SA 4.0.
+
+kev.json
+  Fonte: CISA Known Exploited Vulnerabilities Catalog,
+  https://www.cisa.gov/known-exploited-vulnerabilities-catalog. Licenza: CC0 1.0.
+
+epss.csv
+  Fonte: EPSS di FIRST, https://www.first.org/epss/ (file epss_scores-2026-12-22.csv.gz).
+  Uso libero con attribuzione a FIRST.

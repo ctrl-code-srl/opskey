@@ -1,0 +1,94 @@
+{
+ "schema_version": "1.9.2",
+ "id": "USN-6859-1",
+ "published": "2024-07-01T09:06:31Z",
+ "modified": "2026-11-24T14:52:28.653222073Z",
+ "related": [
+  "UBUNTU-CVE-2024-6387"
+ ],
+ "upstream": [
+  "CVE-2024-6387",
+  "UBUNTU-CVE-2024-6387"
+ ],
+ "summary": "openssh vulnerability",
+ "details": "It was discovered that OpenSSH incorrectly handled signal management. A\nremote attacker could use this issue to bypass authentication and remotely\naccess systems without proper credentials.\n",
+ "affected": [
+  {
+   "package": {
+    "name": "openssh",
+    "ecosystem": "Ubuntu:24.04:LTS",
+    "purl": "pkg:deb/ubuntu/openssh?arch=source&distro=noble"
+   },
+   "ranges": [
+    {
+     "type": "ECOSYSTEM",
+     "events": [
+      {
+       "introduced": "0"
+      },
+      {
+       "fixed": "1:9.6p1-3ubuntu13.3"
+      }
+     ]
+    }
+   ],
+   "ecosystem_specific": {
+    "availability": "No subscription required",
+    "binaries": [
+     {
+      "binary_name": "openssh-client",
+      "binary_version": "1:9.6p1-3ubuntu13.3"
+     },
+     {
+      "binary_name": "openssh-server",
+      "binary_version": "1:9.6p1-3ubuntu13.3"
+     },
+     {
+      "binary_name": "openssh-sftp-server",
+      "binary_version": "1:9.6p1-3ubuntu13.3"
+     },
+     {
+      "binary_name": "openssh-tests",
+      "binary_version": "1:9.6p1-3ubuntu13.3"
+     },
+     {
+      "binary_name": "ssh",
+      "binary_version": "1:9.6p1-3ubuntu13.3"
+     },
+     {
+      "binary_name": "ssh-askpass-gnome",
+      "binary_version": "1:9.6p1-3ubuntu13.3"
+     }
+    ]
+   },
+   "database_specific": {
+    "cves_map": {
+     "cves": [
+      {
+       "id": "CVE-2024-6387",
+       "severity": [
+        {
+         "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
+         "source": "NVD",
+         "type": "CVSS_V3"
+        },
+        {
+         "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
+         "source": "CNA",
+         "type": "CVSS_V3"
+        },
+        {
+         "score": "high",
+         "source": "SELF",
+         "type": "Ubuntu"
+        }
+       ]
+      }
+     ],
+     "ecosystem": "Ubuntu:24.04:LTS"
+    },
+    "source": "https://github.com/canonical/ubuntu-security-notices/blob/main/osv/usn/USN-6859-1.json"
+   }
+  }
+ ]
+}

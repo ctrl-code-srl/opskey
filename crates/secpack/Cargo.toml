@@ -1,0 +1,30 @@
+[package]
+name = "opskey-secpack"
+description = "Compilatore del pacchetto dati di sicurezza: dump OSV, CISA KEV ed EPSS → pacchetto firmato (docs/SECPACK-FORMAT.md)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "opskey-secpack"
+path = "src/main.rs"
+
+[dependencies]
+# Tipi del formato (`ReleaseDb`, `Manifest`, `SIGN_LABEL`): gli stessi che legge il client.
+opskey-secscan.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
+sha2 = { version = "0.11", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Lettura degli `all.zip` di OSV: solo deflate, sopra il flate2 Rust puro già nel grafo.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# `keygen`: 32 byte casuali dal sistema operativo per il seme della chiave di prova.
+getrandom = "0.3"
+zeroize = "1"
+
+[dev-dependencies]
+opskey-vault.workspace = true
+tempfile = "3"
