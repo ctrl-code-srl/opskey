@@ -1,0 +1,65 @@
+[
+  {
+    "id": "eol.os",
+    "rev": 1,
+    "severity": "high",
+    "category": "version",
+    "when": { "eol": { "products": ["os:ubuntu", "os:debian", "os:centos", "os:almalinux", "os:rocky", "os:alpine"] } },
+    "title": "{name} {cycle} fuori supporto",
+    "detail": "La versione rilevata ({version}) non riceve aggiornamenti di sicurezza dal {eol}.",
+    "remediation": "Pianifica l'aggiornamento a una versione supportata della distribuzione.",
+    "examples": [
+      { "inventory": { "os_release": { "id": "ubuntu", "version_id": "18.04" } }, "expect": "fail" },
+      { "inventory": { "os": "Debian GNU/Linux 10 (buster)" }, "expect": "fail" },
+      { "inventory": { "os_release": { "id": "debian", "version_id": "12" } }, "expect": "pass" },
+      { "inventory": { "os_release": { "id": "debian", "version_id": "99" } }, "expect": "unknown" },
+      { "inventory": { "os": "Distribuzione sconosciuta" }, "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "eol.php",
+    "rev": 1,
+    "severity": "high",
+    "category": "version",
+    "when": { "eol": { "products": ["php", "php-fpm"] } },
+    "title": "{name} {cycle} fuori supporto",
+    "detail": "La versione rilevata ({version}) non riceve aggiornamenti di sicurezza dal progetto dal {eol}; la distribuzione può continuare a correggere quella dei suoi pacchetti.",
+    "remediation": "Aggiorna PHP a un ramo supportato e verifica la compatibilità dell'applicazione.",
+    "examples": [
+      { "inventory": { "components": [{ "id": "php", "name": "PHP", "version": "8.0.30" }] }, "expect": "fail" },
+      { "inventory": { "components": [{ "id": "php-fpm", "name": "PHP-FPM", "version": "8.4.2" }] }, "expect": "pass" },
+      { "inventory": { "components": [{ "id": "nginx", "name": "nginx", "version": "1.22.1" }] }, "expect": "pass" },
+      { "inventory": { "components": [{ "id": "php", "name": "PHP", "version": "n/d" }] }, "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "eol.runtime",
+    "rev": 1,
+    "severity": "warning",
+    "category": "version",
+    "when": { "eol": { "products": ["node", "python"] } },
+    "title": "{name} {cycle} fuori supporto",
+    "detail": "La versione rilevata ({version}) non riceve aggiornamenti di sicurezza dal progetto dal {eol}; la distribuzione può continuare a correggere quella dei suoi pacchetti.",
+    "remediation": "Aggiorna il runtime a una versione supportata.",
+    "examples": [
+      { "inventory": { "components": [{ "id": "node", "name": "Node.js", "version": "v16.20.2" }] }, "expect": "fail" },
+      { "inventory": { "components": [{ "id": "python", "name": "Python", "version": "3.12.3" }] }, "expect": "pass" },
+      { "inventory": { "components": [{ "id": "node", "name": "Node.js", "version": "v99.0.0" }] }, "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "eol.database",
+    "rev": 1,
+    "severity": "warning",
+    "category": "version",
+    "when": { "eol": { "products": ["mysql", "postgres"] } },
+    "title": "{name} {cycle} fuori supporto",
+    "detail": "La versione rilevata ({version}) non riceve aggiornamenti di sicurezza dal progetto dal {eol}; la distribuzione può continuare a correggere quella dei suoi pacchetti.",
+    "remediation": "Pianifica la migrazione del database a una versione supportata, con backup verificato.",
+    "examples": [
+      { "inventory": { "components": [{ "id": "mysql", "name": "MySQL / MariaDB", "version": "5.7.44" }] }, "expect": "fail" },
+      { "inventory": { "components": [{ "id": "postgres", "name": "PostgreSQL", "version": "16.4" }] }, "expect": "pass" },
+      { "inventory": { "components": [{ "id": "mysql", "name": "MySQL / MariaDB", "version": "10.11.6" }] }, "expect": "unknown" }
+    ]
+  }
+]

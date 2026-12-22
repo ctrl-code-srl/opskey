@@ -1,0 +1,169 @@
+[
+  {
+    "id": "firewall.inactive",
+    "rev": 1,
+    "severity": "high",
+    "category": "config",
+    "when": { "fact": "firewall.active", "op": "eq", "value": "no" },
+    "title": "Nessun firewall attivo",
+    "detail": "Né ufw, né firewalld, né nftables sono attivi e le regole lette non filtrano il traffico in ingresso.",
+    "remediation": "Attiva un firewall (ufw, firewalld o nftables) che lasci aperte solo le porte necessarie.",
+    "refs": ["CIS Debian 12 4.1"],
+    "examples": [
+      { "facts": { "firewall.active": "no" }, "expect": "fail" },
+      { "facts": { "firewall.active": "yes" }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "updates.auto-disabled",
+    "rev": 1,
+    "severity": "warning",
+    "category": "config",
+    "when": { "fact": "updates.auto", "op": "in", "value": ["no"], "default": "no" },
+    "title": "Aggiornamenti di sicurezza automatici non attivi",
+    "detail": "Né unattended-upgrades né dnf-automatic risultano attivi: le correzioni di sicurezza arrivano solo con un aggiornamento manuale.",
+    "remediation": "Installa e attiva unattended-upgrades (Debian/Ubuntu) o dnf-automatic (famiglia RHEL), oppure pianifica gli aggiornamenti.",
+    "examples": [
+      { "facts": { "updates.auto": "no" }, "expect": "fail" },
+      { "facts": { "updates.auto": null }, "expect": "fail" },
+      { "facts": { "updates.auto": "yes" }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "updates.index-stale",
+    "rev": 1,
+    "severity": "warning",
+    "category": "config",
+    "when": { "fact": "updates.index_time", "op": "age_gt", "value": 30 },
+    "title": "Indici dei pacchetti non aggiornati da oltre 30 giorni",
+    "detail": "Ultimo aggiornamento degli indici: {updates.index_time}.",
+    "remediation": "Esegui l'aggiornamento degli indici e dei pacchetti (apt update && apt upgrade, dnf upgrade, apk upgrade).",
+    "examples": [
+      { "facts": { "updates.index_time": "1700000000" }, "now": 1797897600, "expect": "fail" },
+      { "facts": { "updates.index_time": "1797800000" }, "now": 1797897600, "expect": "pass" },
+      { "facts": { "updates.index_time": "ieri" }, "expect": "unknown" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "kernel.reboot-pending",
+    "rev": 1,
+    "severity": "warning",
+    "category": "version",
+    "when": { "fact": "kernel.reboot_required", "op": "eq", "value": "yes" },
+    "title": "Riavvio in sospeso dopo un aggiornamento",
+    "detail": "Il sistema segnala che serve un riavvio: il kernel o le librerie aggiornate non sono ancora in uso.",
+    "remediation": "Pianifica un riavvio per caricare il kernel e le librerie aggiornate.",
+    "examples": [
+      { "facts": { "kernel.reboot_required": "yes" }, "expect": "fail" },
+      { "facts": { "kernel.reboot_required": null }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "kernel.aslr-weak",
+    "rev": 1,
+    "severity": "high",
+    "category": "hardening",
+    "when": { "fact": "sysctl.kernel.randomize_va_space", "op": "in", "value": ["0", "1"] },
+    "title": "Randomizzazione degli indirizzi (ASLR) ridotta o disattivata",
+    "detail": "kernel.randomize_va_space è {sysctl.kernel.randomize_va_space} (atteso 2).",
+    "remediation": "Imposta kernel.randomize_va_space = 2 in /etc/sysctl.d/ e applica con sysctl --system.",
+    "refs": ["CIS Debian 12 1.5.1"],
+    "examples": [
+      { "facts": { "sysctl.kernel.randomize_va_space": "0" }, "expect": "fail" },
+      { "facts": { "sysctl.kernel.randomize_va_space": "2" }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "kernel.unprivileged-bpf",
+    "rev": 1,
+    "severity": "warning",
+    "category": "hardening",
+    "when": { "fact": "sysctl.kernel.unprivileged_bpf_disabled", "op": "eq", "value": "0" },
+    "title": "eBPF consentito agli utenti non privilegiati",
+    "detail": "kernel.unprivileged_bpf_disabled è 0: eBPF è stato usato in diverse escalation di privilegi.",
+    "remediation": "Imposta kernel.unprivileged_bpf_disabled = 1 (o 2) in /etc/sysctl.d/.",
+    "examples": [
+      { "facts": { "sysctl.kernel.unprivileged_bpf_disabled": "0" }, "expect": "fail" },
+      { "facts": { "sysctl.kernel.unprivileged_bpf_disabled": "2" }, "expect": "pass" },
+      { "facts": { "sysctl.kernel.unprivileged_bpf_disabled": null }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "kernel.rp-filter-off",
+    "rev": 1,
+    "severity": "info",
+    "category": "hardening",
+    "when": { "fact": "sysctl.net.ipv4.conf.all.rp_filter", "op": "eq", "value": "0" },
+    "title": "Filtro sul percorso inverso disattivato",
+    "detail": "net.ipv4.conf.all.rp_filter è 0: il kernel accetta pacchetti con indirizzo sorgente falsificato.",
+    "remediation": "Imposta net.ipv4.conf.all.rp_filter = 1 (o 2 con routing asimmetrico).",
+    "refs": ["CIS Debian 12 3.3.7"],
+    "examples": [
+      { "facts": { "sysctl.net.ipv4.conf.all.rp_filter": "0" }, "expect": "fail" },
+      { "facts": { "sysctl.net.ipv4.conf.all.rp_filter": "1" }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "kernel.ip-forward",
+    "rev": 1,
+    "severity": "info",
+    "category": "config",
+    "when": { "all": [
+      { "fact": "sysctl.net.ipv4.ip_forward", "op": "eq", "value": "1" },
+      { "fact": "docker", "op": "absent" },
+      { "fact": "podman", "op": "absent" }
+    ] },
+    "title": "Inoltro IP attivo senza container",
+    "detail": "net.ipv4.ip_forward è 1 ma Docker e Podman non sono installati: il server instrada pacchetti fra le interfacce.",
+    "remediation": "Se il server non fa da router o VPN, imposta net.ipv4.ip_forward = 0.",
+    "refs": ["CIS Debian 12 3.3.1"],
+    "examples": [
+      { "facts": { "sysctl.net.ipv4.ip_forward": "1", "docker": null, "podman": null }, "expect": "fail" },
+      { "facts": { "sysctl.net.ipv4.ip_forward": "1", "docker": "ok", "podman": null }, "expect": "pass" },
+      { "facts": { "sysctl.net.ipv4.ip_forward": "0" }, "expect": "pass" },
+      { "facts": { "sysctl.net.ipv4.ip_forward": "1" }, "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "accounts.extra-uid0",
+    "rev": 1,
+    "severity": "critical",
+    "category": "config",
+    "when": { "fact": "accounts.uid0", "op": "gt", "value": 1 },
+    "title": "Più account con uid 0",
+    "detail": "{accounts.uid0} account in /etc/passwd hanno uid 0: ognuno ha i poteri di root.",
+    "remediation": "Lascia uid 0 solo a root; gli altri account usino sudo.",
+    "refs": ["CIS Debian 12 7.2.8"],
+    "examples": [
+      { "facts": { "accounts.uid0": "2" }, "expect": "fail" },
+      { "facts": { "accounts.uid0": "1" }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "accounts.system-login-shell",
+    "rev": 1,
+    "severity": "warning",
+    "category": "config",
+    "when": { "fact": "accounts.login", "op": "any_in", "value": [
+      "daemon", "bin", "sys", "games", "man", "lp", "mail", "news", "uucp", "proxy",
+      "www-data", "backup", "list", "irc", "gnats", "nobody", "apache", "nginx", "ftp", "operator"
+    ] },
+    "title": "Account di sistema con shell di login",
+    "detail": "Account di servizio con una shell di login: {accounts.login}.",
+    "remediation": "Assegna a questi account /usr/sbin/nologin (usermod -s /usr/sbin/nologin <account>).",
+    "refs": ["CIS Debian 12 5.4.2.7"],
+    "examples": [
+      { "facts": { "accounts.login": "root,www-data,mario" }, "expect": "fail" },
+      { "facts": { "accounts.login": "root,mario" }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  }
+]

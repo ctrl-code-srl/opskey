@@ -1,0 +1,146 @@
+[
+  {
+    "id": "net.data-port-exposed",
+    "rev": 1,
+    "severity": "critical",
+    "category": "exposure",
+    "when": { "port": { "ports": {
+      "3306": "MySQL/MariaDB", "5432": "PostgreSQL", "6379": "Redis", "27017": "MongoDB",
+      "9200": "Elasticsearch", "5672": "RabbitMQ", "15672": "RabbitMQ management", "11211": "Memcached",
+      "9042": "Cassandra", "5984": "CouchDB", "8086": "InfluxDB", "7687": "Neo4j"
+    } } },
+    "title": "{service} in ascolto su tutte le interfacce ({bind}:{port})",
+    "detail": "Un archivio dati raggiungibile da ogni interfaccia è esposto a scansioni e attacchi se il firewall non lo filtra.",
+    "remediation": "Limita il bind a 127.0.0.1 o alla rete privata e filtra la porta nel firewall.",
+    "examples": [
+      { "inventory": { "ports": [{ "port": 6379, "addr": "0.0.0.0" }, { "port": 6379, "addr": "::" }] }, "expect": "fail" },
+      { "inventory": { "ports": [{ "port": 5432, "addr": "127.0.0.1" }, { "port": 8080, "addr": "0.0.0.0" }] }, "expect": "pass" },
+      { "facts": { "ports": "ok" }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "net.docker-api-exposed",
+    "rev": 1,
+    "severity": "critical",
+    "category": "exposure",
+    "when": { "port": { "ports": { "2375": "API Docker senza TLS" } } },
+    "title": "API Docker senza TLS su {bind}:{port}",
+    "detail": "L'API Docker in chiaro dà il controllo completo dell'host a chi la raggiunge.",
+    "remediation": "Disattiva il listener TCP o usa TLS con certificati client (porta 2376) e firewall.",
+    "examples": [
+      { "inventory": { "ports": [{ "port": 2375, "addr": "::" }] }, "expect": "fail" },
+      { "inventory": { "ports": [{ "port": 2375, "addr": "127.0.0.1" }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "net.ssh-exposed",
+    "rev": 1,
+    "severity": "info",
+    "category": "hardening",
+    "when": { "port": { "ports": { "22": "SSH" } } },
+    "title": "SSH in ascolto su tutte le interfacce ({bind}:{port})",
+    "detail": "Normale per l'accesso remoto, ma esposto a tentativi di accesso.",
+    "remediation": "Solo chiavi (PasswordAuthentication no), niente login root, fail2ban o accesso via VPN.",
+    "examples": [
+      { "inventory": { "ports": [{ "port": 22, "addr": "*" }] }, "expect": "fail" },
+      { "inventory": { "ports": [{ "port": 22, "addr": "10.0.0.5" }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "net.admin-port-exposed",
+    "rev": 1,
+    "severity": "high",
+    "category": "exposure",
+    "when": { "port": { "ports": {
+      "10000": "Webmin", "9090": "Cockpit/Prometheus", "8500": "Consul", "10250": "Kubelet",
+      "2379": "etcd", "2380": "etcd (peer)", "8200": "Vault", "4243": "API Docker"
+    } } },
+    "title": "{service} in ascolto su tutte le interfacce ({bind}:{port})",
+    "detail": "Un pannello o un'API di amministrazione raggiungibile da ogni interfaccia è un bersaglio diretto.",
+    "remediation": "Pubblica la porta solo su loopback o sulla VPN e filtrala nel firewall.",
+    "examples": [
+      { "inventory": { "ports": [{ "port": 10250, "addr": "0.0.0.0", "process": "kubelet" }] }, "expect": "fail" },
+      { "inventory": { "ports": [{ "port": 9090, "addr": "127.0.0.1" }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "net.telnet-exposed",
+    "rev": 1,
+    "severity": "critical",
+    "category": "exposure",
+    "when": { "port": { "ports": { "23": "Telnet" } } },
+    "title": "Telnet in ascolto su {bind}:{port}",
+    "detail": "Telnet trasmette credenziali e sessioni in chiaro.",
+    "remediation": "Disattiva telnetd e usa SSH.",
+    "examples": [
+      { "inventory": { "ports": [{ "port": 23, "addr": "0.0.0.0" }] }, "expect": "fail" },
+      { "inventory": { "ports": [{ "port": 22, "addr": "0.0.0.0" }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "net.ftp-exposed",
+    "rev": 1,
+    "severity": "warning",
+    "category": "exposure",
+    "when": { "port": { "ports": { "21": "FTP" } } },
+    "title": "FTP in ascolto su {bind}:{port}",
+    "detail": "FTP senza TLS trasmette le credenziali in chiaro.",
+    "remediation": "Passa a SFTP (già fornito da SSH) o abilita FTPS e filtra la porta.",
+    "examples": [
+      { "inventory": { "ports": [{ "port": 21, "addr": "::" }] }, "expect": "fail" },
+      { "inventory": { "ports": [{ "port": 21, "addr": "127.0.0.1" }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "net.remote-desktop-exposed",
+    "rev": 1,
+    "severity": "high",
+    "category": "exposure",
+    "when": { "port": { "ports": { "3389": "RDP", "5900": "VNC", "5901": "VNC" } } },
+    "title": "{service} in ascolto su tutte le interfacce ({bind}:{port})",
+    "detail": "I desktop remoti esposti sono fra i servizi più attaccati con forza bruta.",
+    "remediation": "Raggiungi il desktop remoto tramite tunnel SSH o VPN e chiudi la porta.",
+    "examples": [
+      { "inventory": { "ports": [{ "port": 5900, "addr": "0.0.0.0" }] }, "expect": "fail" },
+      { "inventory": { "ports": [{ "port": 5900, "addr": "127.0.0.1" }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "net.file-share-exposed",
+    "rev": 1,
+    "severity": "high",
+    "category": "exposure",
+    "when": { "port": { "ports": { "445": "SMB", "139": "NetBIOS", "2049": "NFS" } } },
+    "title": "Condivisione file {service} in ascolto su tutte le interfacce ({bind}:{port})",
+    "detail": "SMB e NFS non sono pensati per essere raggiungibili da Internet.",
+    "remediation": "Limita il servizio alla rete privata e filtra la porta nel firewall.",
+    "examples": [
+      { "inventory": { "ports": [{ "port": 445, "addr": "0.0.0.0" }] }, "expect": "fail" },
+      { "inventory": { "ports": [{ "port": 445, "addr": "192.168.1.2" }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "net.udp-amplification",
+    "rev": 1,
+    "severity": "high",
+    "category": "exposure",
+    "when": { "port": { "proto": "udp", "ports": { "11211": "Memcached", "161": "SNMP", "1900": "SSDP", "19": "chargen", "389": "CLDAP" } } },
+    "title": "{service} su UDP in ascolto su tutte le interfacce ({bind}:{port})",
+    "detail": "Un servizio UDP con risposte più grandi delle richieste può essere usato per attacchi di amplificazione.",
+    "remediation": "Disattiva il listener UDP o limitalo alla rete privata e filtralo nel firewall.",
+    "examples": [
+      { "inventory": { "udp_ports": [{ "port": 161, "addr": "0.0.0.0", "process": "snmpd" }] }, "expect": "fail" },
+      { "facts": { "udp": "ok" }, "inventory": { "udp_ports": [{ "port": 68, "addr": "0.0.0.0" }] }, "expect": "pass" },
+      { "facts": { "udp": "ok" }, "expect": "pass" },
+      { "inventory": { "ports": [{ "port": 22, "addr": "0.0.0.0" }] }, "expect": "unknown" }
+    ]
+  }
+]

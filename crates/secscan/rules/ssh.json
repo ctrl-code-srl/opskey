@@ -1,0 +1,159 @@
+[
+  {
+    "id": "ssh.root-login",
+    "rev": 1,
+    "severity": "high",
+    "category": "hardening",
+    "when": { "all": [
+      { "fact": "sshd.source", "op": "in", "value": ["effective", "config"] },
+      { "fact": "sshd.permitrootlogin", "op": "in", "value": ["yes"], "default": "prohibit-password" }
+    ] },
+    "title": "SSH accetta il login diretto di root",
+    "detail": "PermitRootLogin è «{sshd.permitrootlogin}»: root può entrare anche con la password.",
+    "remediation": "Imposta PermitRootLogin no (o prohibit-password) e ricarica sshd.",
+    "refs": ["CIS Debian 12 5.1.20"],
+    "examples": [
+      { "facts": { "sshd.source": "effective", "sshd.permitrootlogin": "yes" }, "expect": "fail" },
+      { "facts": { "sshd.source": "effective", "sshd.permitrootlogin": "without-password" }, "expect": "pass" },
+      { "facts": { "sshd.source": "config", "sshd.permitrootlogin": null }, "expect": "pass" },
+      { "facts": { "sshd.source": null, "sshd.permitrootlogin": null }, "expect": "pass" },
+      { "facts": { "sshd.source": "config" }, "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "ssh.password-auth",
+    "rev": 1,
+    "severity": "warning",
+    "category": "hardening",
+    "when": { "all": [
+      { "fact": "sshd.source", "op": "in", "value": ["effective", "config"] },
+      { "fact": "sshd.passwordauthentication", "op": "in", "value": ["yes"], "default": "yes" }
+    ] },
+    "title": "SSH accetta l'accesso con password",
+    "detail": "PasswordAuthentication è «{sshd.passwordauthentication}»: il server è esposto a tentativi di indovinare le password.",
+    "remediation": "Usa solo chiavi: PasswordAuthentication no, dopo aver verificato che la tua chiave funzioni.",
+    "refs": ["CIS Debian 12 5.1.18"],
+    "examples": [
+      { "facts": { "sshd.source": "effective", "sshd.passwordauthentication": "yes" }, "expect": "fail" },
+      { "facts": { "sshd.source": "config", "sshd.passwordauthentication": null }, "expect": "fail" },
+      { "facts": { "sshd.source": "effective", "sshd.passwordauthentication": "no" }, "expect": "pass" },
+      { "facts": { "sshd.source": "effective" }, "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "ssh.empty-passwords",
+    "rev": 1,
+    "severity": "critical",
+    "category": "hardening",
+    "when": { "all": [
+      { "fact": "sshd.source", "op": "in", "value": ["effective", "config"] },
+      { "fact": "sshd.permitemptypasswords", "op": "in", "value": ["yes"], "default": "no" }
+    ] },
+    "title": "SSH accetta account con password vuota",
+    "detail": "PermitEmptyPasswords è «{sshd.permitemptypasswords}».",
+    "remediation": "Imposta PermitEmptyPasswords no e ricarica sshd.",
+    "refs": ["CIS Debian 12 5.1.19"],
+    "examples": [
+      { "facts": { "sshd.source": "effective", "sshd.permitemptypasswords": "yes" }, "expect": "fail" },
+      { "facts": { "sshd.source": "effective", "sshd.permitemptypasswords": "no" }, "expect": "pass" },
+      { "facts": { "sshd.source": "config", "sshd.permitemptypasswords": null }, "expect": "pass" },
+      { "facts": { "sshd.source": "effective" }, "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "ssh.pubkey-disabled",
+    "rev": 1,
+    "severity": "warning",
+    "category": "hardening",
+    "when": { "all": [
+      { "fact": "sshd.source", "op": "in", "value": ["effective", "config"] },
+      { "fact": "sshd.pubkeyauthentication", "op": "in", "value": ["no"], "default": "yes" }
+    ] },
+    "title": "SSH non accetta le chiavi pubbliche",
+    "detail": "PubkeyAuthentication è «{sshd.pubkeyauthentication}»: restano solo metodi basati su password.",
+    "remediation": "Imposta PubkeyAuthentication yes e passa all'accesso con chiave.",
+    "examples": [
+      { "facts": { "sshd.source": "effective", "sshd.pubkeyauthentication": "no" }, "expect": "fail" },
+      { "facts": { "sshd.source": "effective", "sshd.pubkeyauthentication": "yes" }, "expect": "pass" },
+      { "facts": { "sshd.source": "effective" }, "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "ssh.x11-forwarding",
+    "rev": 1,
+    "severity": "info",
+    "category": "hardening",
+    "when": { "all": [
+      { "fact": "sshd.source", "op": "in", "value": ["effective", "config"] },
+      { "fact": "sshd.x11forwarding", "op": "in", "value": ["yes"], "default": "no" }
+    ] },
+    "title": "SSH inoltra X11",
+    "detail": "X11Forwarding è «{sshd.x11forwarding}»: su un server di solito non serve e allarga la superficie d'attacco.",
+    "remediation": "Imposta X11Forwarding no se non usi applicazioni grafiche remote.",
+    "refs": ["CIS Debian 12 5.1.22"],
+    "examples": [
+      { "facts": { "sshd.source": "effective", "sshd.x11forwarding": "yes" }, "expect": "fail" },
+      { "facts": { "sshd.source": "effective", "sshd.x11forwarding": "no" }, "expect": "pass" },
+      { "facts": { "sshd.source": "effective" }, "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "ssh.max-auth-tries",
+    "rev": 1,
+    "severity": "info",
+    "category": "hardening",
+    "when": { "all": [
+      { "fact": "sshd.source", "op": "in", "value": ["effective", "config"] },
+      { "fact": "sshd.maxauthtries", "op": "gt", "value": 4, "default": "6" }
+    ] },
+    "title": "SSH concede molti tentativi di autenticazione",
+    "detail": "MaxAuthTries è «{sshd.maxauthtries}» per connessione.",
+    "remediation": "Imposta MaxAuthTries 4 o meno.",
+    "refs": ["CIS Debian 12 5.1.16"],
+    "examples": [
+      { "facts": { "sshd.source": "effective", "sshd.maxauthtries": "6" }, "expect": "fail" },
+      { "facts": { "sshd.source": "effective", "sshd.maxauthtries": "3" }, "expect": "pass" },
+      { "facts": { "sshd.source": "effective", "sshd.maxauthtries": "molti" }, "expect": "unknown" },
+      { "facts": { "sshd.source": "effective" }, "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "ssh.protocol-1",
+    "rev": 1,
+    "severity": "critical",
+    "category": "hardening",
+    "when": { "all": [
+      { "fact": "sshd.source", "op": "in", "value": ["effective", "config"] },
+      { "fact": "sshd.protocol", "op": "in", "value": ["1", "1,2", "2,1"], "default": "2" }
+    ] },
+    "title": "SSH accetta il protocollo 1",
+    "detail": "Protocol è «{sshd.protocol}»: il protocollo SSH 1 è insicuro da anni.",
+    "remediation": "Imposta Protocol 2 o aggiorna OpenSSH (dalla 7.4 il protocollo 1 non esiste più).",
+    "examples": [
+      { "facts": { "sshd.source": "config", "sshd.protocol": "2,1" }, "expect": "fail" },
+      { "facts": { "sshd.source": "effective", "sshd.protocol": null }, "expect": "pass" },
+      { "facts": { "sshd.source": "effective", "sshd.protocol": "2" }, "expect": "pass" },
+      { "facts": { "sshd.source": "effective" }, "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "ssh.kbd-interactive",
+    "rev": 1,
+    "severity": "warning",
+    "category": "hardening",
+    "when": { "all": [
+      { "fact": "sshd.source", "op": "in", "value": ["effective", "config"] },
+      { "fact": "sshd.passwordauthentication", "op": "in", "value": ["no"], "default": "yes" },
+      { "fact": "sshd.kbdinteractiveauthentication", "op": "in", "value": ["yes"], "default": "yes" }
+    ] },
+    "title": "SSH accetta ancora le password tramite keyboard-interactive",
+    "detail": "PasswordAuthentication è «{sshd.passwordauthentication}» ma KbdInteractiveAuthentication è «{sshd.kbdinteractiveauthentication}»: con PAM la password resta utilizzabile.",
+    "remediation": "Imposta anche KbdInteractiveAuthentication no (ChallengeResponseAuthentication no sulle versioni vecchie).",
+    "examples": [
+      { "facts": { "sshd.source": "effective", "sshd.passwordauthentication": "no", "sshd.kbdinteractiveauthentication": "yes" }, "expect": "fail" },
+      { "facts": { "sshd.source": "effective", "sshd.passwordauthentication": "no", "sshd.kbdinteractiveauthentication": "no" }, "expect": "pass" },
+      { "facts": { "sshd.source": "effective", "sshd.passwordauthentication": "yes", "sshd.kbdinteractiveauthentication": "yes" }, "expect": "pass" },
+      { "facts": { "sshd.source": "effective", "sshd.passwordauthentication": "no" }, "expect": "unknown" }
+    ]
+  }
+]

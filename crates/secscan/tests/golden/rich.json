@@ -1,0 +1,427 @@
+{
+  "findings": [
+    {
+      "id": "accounts.extra-uid0",
+      "rule": "accounts.extra-uid0",
+      "severity": "critical",
+      "category": "config",
+      "subject": "",
+      "title": "Più account con uid 0",
+      "detail": "2 account in /etc/passwd hanno uid 0: ognuno ha i poteri di root.",
+      "evidence": {
+        "values": {
+          "accounts.uid0": "2"
+        },
+        "fingerprint": "649bf2838418819d"
+      },
+      "remediation": "Lascia uid 0 solo a root; gli altri account usino sudo.",
+      "priority": 0
+    },
+    {
+      "id": "container.privileged:ct:traefik",
+      "rule": "container.privileged",
+      "severity": "critical",
+      "category": "config",
+      "subject": "ct:traefik",
+      "title": "Container traefik in modalità privilegiata",
+      "detail": "Un container privilegiato ha accesso a tutti i dispositivi dell'host: chi lo compromette controlla l'host.",
+      "evidence": {
+        "values": {
+          "privileged": "true"
+        },
+        "fingerprint": "36d6a81bd67ec563"
+      },
+      "remediation": "Togli --privileged (privileged: true in compose) e concedi solo le capability necessarie con --cap-add.",
+      "priority": 0,
+      "component": "ct:traefik"
+    },
+    {
+      "id": "net.data-port-exposed:3306",
+      "rule": "net.data-port-exposed",
+      "severity": "critical",
+      "category": "exposure",
+      "subject": "3306",
+      "title": "MySQL/MariaDB in ascolto su tutte le interfacce (0.0.0.0:3306)",
+      "detail": "Un archivio dati raggiungibile da ogni interfaccia è esposto a scansioni e attacchi se il firewall non lo filtra.",
+      "evidence": {
+        "values": {
+          "addr": "0.0.0.0",
+          "port": "3306",
+          "proto": "tcp"
+        },
+        "fingerprint": "d27046f2c5f81338"
+      },
+      "remediation": "Limita il bind a 127.0.0.1 o alla rete privata e filtra la porta nel firewall.",
+      "priority": 0,
+      "component": "ct:db",
+      "port": 3306
+    },
+    {
+      "id": "net.data-port-exposed:6379",
+      "rule": "net.data-port-exposed",
+      "severity": "critical",
+      "category": "exposure",
+      "subject": "6379",
+      "title": "Redis in ascolto su tutte le interfacce (0.0.0.0:6379)",
+      "detail": "Un archivio dati raggiungibile da ogni interfaccia è esposto a scansioni e attacchi se il firewall non lo filtra.",
+      "evidence": {
+        "values": {
+          "addr": "0.0.0.0",
+          "port": "6379",
+          "proto": "tcp"
+        },
+        "fingerprint": "3e3027680829bc77"
+      },
+      "remediation": "Limita il bind a 127.0.0.1 o alla rete privata e filtra la porta nel firewall.",
+      "priority": 0,
+      "component": "redis",
+      "port": 6379
+    },
+    {
+      "id": "net.docker-api-exposed:2375",
+      "rule": "net.docker-api-exposed",
+      "severity": "critical",
+      "category": "exposure",
+      "subject": "2375",
+      "title": "API Docker senza TLS su :::2375",
+      "detail": "L'API Docker in chiaro dà il controllo completo dell'host a chi la raggiunge.",
+      "evidence": {
+        "values": {
+          "addr": "::",
+          "port": "2375",
+          "proto": "tcp"
+        },
+        "fingerprint": "dc3720429b97ed9d"
+      },
+      "remediation": "Disattiva il listener TCP o usa TLS con certificati client (porta 2376) e firewall.",
+      "priority": 0,
+      "port": 2375
+    },
+    {
+      "id": "container.docker-socket:ct:traefik",
+      "rule": "container.docker-socket",
+      "severity": "high",
+      "category": "config",
+      "subject": "ct:traefik",
+      "title": "Container traefik con il socket del motore container montato",
+      "detail": "Il container monta /var/run/docker.sock: può creare container privilegiati e quindi controllare l'host.",
+      "evidence": {
+        "values": {
+          "mounts": "/var/run/docker.sock"
+        },
+        "fingerprint": "ef4f67f10b69f3a6"
+      },
+      "remediation": "Togli il mount del socket o passa da un proxy che espone solo le API in lettura necessarie.",
+      "priority": 0,
+      "component": "ct:traefik"
+    },
+    {
+      "id": "eol.os",
+      "rule": "eol.os",
+      "severity": "high",
+      "category": "version",
+      "subject": "",
+      "title": "Ubuntu 18.04 fuori supporto",
+      "detail": "La versione rilevata (Ubuntu 18.04.6 LTS) non riceve aggiornamenti di sicurezza dal 2023-05-31.",
+      "evidence": {
+        "values": {
+          "cycle": "18.04",
+          "eol": "2023-05-31",
+          "product": "os:ubuntu",
+          "version": "Ubuntu 18.04.6 LTS"
+        },
+        "fingerprint": "985d6a88d08a68ea"
+      },
+      "remediation": "Pianifica l'aggiornamento a una versione supportata della distribuzione.",
+      "priority": 0
+    },
+    {
+      "id": "eol.php:php",
+      "rule": "eol.php",
+      "severity": "high",
+      "category": "version",
+      "subject": "php",
+      "title": "PHP 8.0 fuori supporto",
+      "detail": "La versione rilevata (8.0.30) non riceve aggiornamenti di sicurezza dal progetto dal 2023-11-26; la distribuzione può continuare a correggere quella dei suoi pacchetti.",
+      "evidence": {
+        "values": {
+          "cycle": "8.0",
+          "eol": "2023-11-26",
+          "product": "php",
+          "version": "8.0.30"
+        },
+        "fingerprint": "1a0139db7059d7fc"
+      },
+      "remediation": "Aggiorna PHP a un ramo supportato e verifica la compatibilità dell'applicazione.",
+      "priority": 0,
+      "component": "php"
+    },
+    {
+      "id": "firewall.inactive",
+      "rule": "firewall.inactive",
+      "severity": "high",
+      "category": "config",
+      "subject": "",
+      "title": "Nessun firewall attivo",
+      "detail": "Né ufw, né firewalld, né nftables sono attivi e le regole lette non filtrano il traffico in ingresso.",
+      "evidence": {
+        "values": {
+          "firewall.active": "no"
+        },
+        "fingerprint": "78d72b661c590a11"
+      },
+      "remediation": "Attiva un firewall (ufw, firewalld o nftables) che lasci aperte solo le porte necessarie.",
+      "priority": 0
+    },
+    {
+      "id": "net.udp-amplification:161/udp",
+      "rule": "net.udp-amplification",
+      "severity": "high",
+      "category": "exposure",
+      "subject": "161/udp",
+      "title": "SNMP su UDP in ascolto su tutte le interfacce (0.0.0.0:161)",
+      "detail": "Un servizio UDP con risposte più grandi delle richieste può essere usato per attacchi di amplificazione.",
+      "evidence": {
+        "values": {
+          "addr": "0.0.0.0",
+          "port": "161",
+          "process": "snmpd",
+          "proto": "udp"
+        },
+        "fingerprint": "dff7e1e8b0486bc7"
+      },
+      "remediation": "Disattiva il listener UDP o limitalo alla rete privata e filtralo nel firewall.",
+      "priority": 0,
+      "port": 161
+    },
+    {
+      "id": "ssh.root-login",
+      "rule": "ssh.root-login",
+      "severity": "high",
+      "category": "hardening",
+      "subject": "",
+      "title": "SSH accetta il login diretto di root",
+      "detail": "PermitRootLogin è «yes»: root può entrare anche con la password.",
+      "evidence": {
+        "values": {
+          "sshd.permitrootlogin": "yes",
+          "sshd.source": "effective"
+        },
+        "fingerprint": "7dd5318a33d02589"
+      },
+      "remediation": "Imposta PermitRootLogin no (o prohibit-password) e ricarica sshd.",
+      "priority": 0
+    },
+    {
+      "id": "accounts.system-login-shell",
+      "rule": "accounts.system-login-shell",
+      "severity": "warning",
+      "category": "config",
+      "subject": "",
+      "title": "Account di sistema con shell di login",
+      "detail": "Account di servizio con una shell di login: root,www-data.",
+      "evidence": {
+        "values": {
+          "accounts.login": "root,www-data"
+        },
+        "fingerprint": "68c3c8c11688f6d4"
+      },
+      "remediation": "Assegna a questi account /usr/sbin/nologin (usermod -s /usr/sbin/nologin <account>).",
+      "priority": 0
+    },
+    {
+      "id": "container.host-network:ct:traefik",
+      "rule": "container.host-network",
+      "severity": "warning",
+      "category": "config",
+      "subject": "ct:traefik",
+      "title": "Container traefik nella rete dell'host",
+      "detail": "Con la rete dell'host il container non è isolato e le sue porte sono quelle dell'host.",
+      "evidence": {
+        "values": {
+          "network_mode": "host"
+        },
+        "fingerprint": "a7ff35aac0465c42"
+      },
+      "remediation": "Usa una rete bridge e pubblica solo le porte necessarie.",
+      "priority": 0,
+      "component": "ct:traefik"
+    },
+    {
+      "id": "container.sensitive-mount:ct:traefik",
+      "rule": "container.sensitive-mount",
+      "severity": "warning",
+      "category": "config",
+      "subject": "ct:traefik",
+      "title": "Container traefik con una cartella di sistema dell'host montata",
+      "detail": "Il container monta /etc dell'host.",
+      "evidence": {
+        "values": {
+          "mounts": "/etc"
+        },
+        "fingerprint": "d18c51f1ed707ec9"
+      },
+      "remediation": "Monta solo i file necessari, in sola lettura, o copiali nell'immagine.",
+      "priority": 0,
+      "component": "ct:traefik"
+    },
+    {
+      "id": "eol.runtime:node",
+      "rule": "eol.runtime",
+      "severity": "warning",
+      "category": "version",
+      "subject": "node",
+      "title": "Node.js 20 fuori supporto",
+      "detail": "La versione rilevata (v20.11.0) non riceve aggiornamenti di sicurezza dal progetto dal 2026-04-30; la distribuzione può continuare a correggere quella dei suoi pacchetti.",
+      "evidence": {
+        "values": {
+          "cycle": "20",
+          "eol": "2026-04-30",
+          "product": "node",
+          "version": "v20.11.0"
+        },
+        "fingerprint": "88cc7c24bf03882b"
+      },
+      "remediation": "Aggiorna il runtime a una versione supportata.",
+      "priority": 0,
+      "component": "node"
+    },
+    {
+      "id": "res.disk-full:/",
+      "rule": "res.disk-full",
+      "severity": "warning",
+      "category": "resources",
+      "subject": "/",
+      "title": "Disco / al 93%",
+      "detail": "19G usati su 20G.",
+      "evidence": {
+        "values": {
+          "mount": "/",
+          "use_pct": "93%"
+        },
+        "fingerprint": "24ddbbab0cb943a8"
+      },
+      "remediation": "Libera spazio (log, immagini Docker, backup) o amplia il volume.",
+      "priority": 0
+    },
+    {
+      "id": "res.memory-full",
+      "rule": "res.memory-full",
+      "severity": "warning",
+      "category": "resources",
+      "subject": "",
+      "title": "RAM al 95%",
+      "detail": "950 MB usati su 1000 MB al momento della scansione.",
+      "evidence": {
+        "values": {
+          "mem_pct": ">=90"
+        },
+        "fingerprint": "61e50b3a9aad974c"
+      },
+      "remediation": "Verifica i processi più pesanti o aumenta la memoria.",
+      "priority": 0
+    },
+    {
+      "id": "ssh.password-auth",
+      "rule": "ssh.password-auth",
+      "severity": "warning",
+      "category": "hardening",
+      "subject": "",
+      "title": "SSH accetta l'accesso con password",
+      "detail": "PasswordAuthentication è «yes»: il server è esposto a tentativi di indovinare le password.",
+      "evidence": {
+        "values": {
+          "sshd.passwordauthentication": "yes",
+          "sshd.source": "effective"
+        },
+        "fingerprint": "a8ff674aca2dcf47"
+      },
+      "remediation": "Usa solo chiavi: PasswordAuthentication no, dopo aver verificato che la tua chiave funzioni.",
+      "priority": 0
+    },
+    {
+      "id": "updates.auto-disabled",
+      "rule": "updates.auto-disabled",
+      "severity": "warning",
+      "category": "config",
+      "subject": "",
+      "title": "Aggiornamenti di sicurezza automatici non attivi",
+      "detail": "Né unattended-upgrades né dnf-automatic risultano attivi: le correzioni di sicurezza arrivano solo con un aggiornamento manuale.",
+      "evidence": {
+        "values": {
+          "updates.auto": "<assente>"
+        },
+        "fingerprint": "11849258ef88b61b"
+      },
+      "remediation": "Installa e attiva unattended-upgrades (Debian/Ubuntu) o dnf-automatic (famiglia RHEL), oppure pianifica gli aggiornamenti.",
+      "priority": 0
+    },
+    {
+      "id": "container.root-user:ct:traefik",
+      "rule": "container.root-user",
+      "severity": "info",
+      "category": "hardening",
+      "subject": "ct:traefik",
+      "title": "Container traefik eseguito come root",
+      "detail": "Utente del container: predefinito dell'immagine (di norma root).",
+      "evidence": {
+        "values": {
+          "user": ""
+        },
+        "fingerprint": "74351d55bc363e51"
+      },
+      "remediation": "Imposta un utente non privilegiato (USER nel Dockerfile o user: in compose).",
+      "priority": 0,
+      "component": "ct:traefik"
+    },
+    {
+      "id": "net.ssh-exposed:22",
+      "rule": "net.ssh-exposed",
+      "severity": "info",
+      "category": "hardening",
+      "subject": "22",
+      "title": "SSH in ascolto su tutte le interfacce (*:22)",
+      "detail": "Normale per l'accesso remoto, ma esposto a tentativi di accesso.",
+      "evidence": {
+        "values": {
+          "addr": "*",
+          "port": "22",
+          "proto": "tcp"
+        },
+        "fingerprint": "9b8caae3cc618864"
+      },
+      "remediation": "Solo chiavi (PasswordAuthentication no), niente login root, fail2ban o accesso via VPN.",
+      "priority": 0,
+      "port": 22
+    },
+    {
+      "id": "ssh.max-auth-tries",
+      "rule": "ssh.max-auth-tries",
+      "severity": "info",
+      "category": "hardening",
+      "subject": "",
+      "title": "SSH concede molti tentativi di autenticazione",
+      "detail": "MaxAuthTries è «6» per connessione.",
+      "evidence": {
+        "values": {
+          "sshd.maxauthtries": "6",
+          "sshd.source": "effective"
+        },
+        "fingerprint": "08dd2017c731c814"
+      },
+      "remediation": "Imposta MaxAuthTries 4 o meno.",
+      "priority": 0
+    }
+  ],
+  "not_evaluable": [
+    "eol.database",
+    "kernel.reboot-pending",
+    "kernel.rp-filter-off",
+    "kernel.unprivileged-bpf",
+    "ssh.empty-passwords",
+    "ssh.protocol-1",
+    "ssh.pubkey-disabled",
+    "ssh.x11-forwarding",
+    "updates.index-stale"
+  ]
+}

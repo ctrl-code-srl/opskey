@@ -1,0 +1,113 @@
+[
+  {
+    "id": "container.privileged",
+    "rev": 1,
+    "severity": "critical",
+    "category": "config",
+    "when": { "container": { "privileged": true } },
+    "title": "Container {container} in modalità privilegiata",
+    "detail": "Un container privilegiato ha accesso a tutti i dispositivi dell'host: chi lo compromette controlla l'host.",
+    "remediation": "Togli --privileged (privileged: true in compose) e concedi solo le capability necessarie con --cap-add.",
+    "refs": ["CIS Docker 5.5"],
+    "examples": [
+      { "inventory": { "containers": [{ "id": "ct:app", "name": "app", "security": { "privileged": true } }] }, "expect": "fail" },
+      { "inventory": { "containers": [{ "id": "ct:app", "name": "app", "security": { "privileged": false } }] }, "expect": "pass" },
+      { "facts": { "docker": null, "podman": null }, "expect": "pass" },
+      { "inventory": { "containers": [{ "id": "ct:app", "name": "app" }] }, "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "container.docker-socket",
+    "rev": 1,
+    "severity": "high",
+    "category": "config",
+    "when": { "container": { "mount": ["/var/run/docker.sock", "/run/docker.sock", "/run/podman/podman.sock", "/var/run/podman/podman.sock"] } },
+    "title": "Container {container} con il socket del motore container montato",
+    "detail": "Il container monta {mount}: può creare container privilegiati e quindi controllare l'host.",
+    "remediation": "Togli il mount del socket o passa da un proxy che espone solo le API in lettura necessarie.",
+    "refs": ["CIS Docker 5.31"],
+    "examples": [
+      { "inventory": { "containers": [{ "id": "ct:traefik", "name": "traefik", "security": { "mounts": ["/var/run/docker.sock"] } }] }, "expect": "fail" },
+      { "inventory": { "containers": [{ "id": "ct:db", "name": "db", "security": { "mounts": ["/srv/db"] } }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "container.host-root-mount",
+    "rev": 1,
+    "severity": "high",
+    "category": "config",
+    "when": { "container": { "mount": ["/"] } },
+    "title": "Container {container} con l'intero filesystem dell'host montato",
+    "detail": "Il container monta la radice dell'host ({mount}).",
+    "remediation": "Monta solo le cartelle necessarie, possibilmente in sola lettura.",
+    "examples": [
+      { "inventory": { "containers": [{ "id": "ct:agent", "name": "agent", "security": { "mounts": ["/"] } }] }, "expect": "fail" },
+      { "inventory": { "containers": [{ "id": "ct:agent", "name": "agent", "security": { "mounts": ["/srv"] } }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "container.sensitive-mount",
+    "rev": 1,
+    "severity": "warning",
+    "category": "config",
+    "when": { "container": { "mount": ["/etc", "/root", "/boot", "/proc", "/sys", "/var/lib/docker", "/etc/ssh", "/etc/shadow"] } },
+    "title": "Container {container} con una cartella di sistema dell'host montata",
+    "detail": "Il container monta {mount} dell'host.",
+    "remediation": "Monta solo i file necessari, in sola lettura, o copiali nell'immagine.",
+    "refs": ["CIS Docker 5.6"],
+    "examples": [
+      { "inventory": { "containers": [{ "id": "ct:x", "name": "x", "security": { "mounts": ["/etc"] } }] }, "expect": "fail" },
+      { "inventory": { "containers": [{ "id": "ct:x", "name": "x", "security": { "mounts": ["/etc/nginx/conf.d"] } }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "container.host-network",
+    "rev": 1,
+    "severity": "warning",
+    "category": "config",
+    "when": { "container": { "network": "host" } },
+    "title": "Container {container} nella rete dell'host",
+    "detail": "Con la rete dell'host il container non è isolato e le sue porte sono quelle dell'host.",
+    "remediation": "Usa una rete bridge e pubblica solo le porte necessarie.",
+    "refs": ["CIS Docker 5.10"],
+    "examples": [
+      { "inventory": { "containers": [{ "id": "ct:x", "name": "x", "security": { "network_mode": "host" } }] }, "expect": "fail" },
+      { "inventory": { "containers": [{ "id": "ct:x", "name": "x", "security": { "network_mode": "bridge" } }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "container.root-user",
+    "rev": 1,
+    "severity": "info",
+    "category": "hardening",
+    "when": { "container": { "user_root": true } },
+    "title": "Container {container} eseguito come root",
+    "detail": "Utente del container: {user}.",
+    "remediation": "Imposta un utente non privilegiato (USER nel Dockerfile o user: in compose).",
+    "refs": ["CIS Docker 4.1"],
+    "examples": [
+      { "inventory": { "containers": [{ "id": "ct:x", "name": "x", "security": { "user": "" } }] }, "expect": "fail" },
+      { "inventory": { "containers": [{ "id": "ct:x", "name": "x", "security": { "user": "1000:1000" } }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "accounts.root-session",
+    "rev": 1,
+    "severity": "info",
+    "category": "hardening",
+    "when": { "fact": "user.uid", "op": "eq", "value": "0" },
+    "title": "Collegamento SSH diretto come root",
+    "detail": "La scansione è stata eseguita con l'utente root: l'accesso quotidiano come root amplifica gli errori e le compromissioni.",
+    "remediation": "Collegati con un utente personale e usa sudo quando serve.",
+    "examples": [
+      { "facts": { "user.uid": "0" }, "expect": "fail" },
+      { "facts": { "user.uid": "1000" }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  }
+]

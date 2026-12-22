@@ -15,6 +15,7 @@ serde_json = "1"
 opskey-vault = { path = "crates/vault" }
 opskey-sync = { path = "crates/sync" }
 opskey-llm = { path = "crates/llm" }
+opskey-secscan = { path = "crates/secscan" }
 
 # Argon2 in debug impiega secondi: ottimizzato anche in dev e nei test.
 [profile.dev.package.argon2]

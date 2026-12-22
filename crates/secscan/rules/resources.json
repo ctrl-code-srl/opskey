@@ -1,0 +1,32 @@
+[
+  {
+    "id": "res.disk-full",
+    "rev": 1,
+    "severity": "warning",
+    "category": "resources",
+    "when": { "resource": { "disk_pct": 90 } },
+    "title": "Disco {mount} al {use_pct}",
+    "detail": "{used} usati su {size}.",
+    "remediation": "Libera spazio (log, immagini Docker, backup) o amplia il volume.",
+    "examples": [
+      { "inventory": { "disks": [{ "mount": "/", "size": "20G", "used": "19G", "use_pct": "93%" }] }, "expect": "fail" },
+      { "inventory": { "disks": [{ "mount": "/boot", "use_pct": "40%" }] }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  },
+  {
+    "id": "res.memory-full",
+    "rev": 1,
+    "severity": "warning",
+    "category": "resources",
+    "when": { "resource": { "mem_pct": 90 } },
+    "title": "RAM al {pct}%",
+    "detail": "{used_mb} MB usati su {total_mb} MB al momento della scansione.",
+    "remediation": "Verifica i processi più pesanti o aumenta la memoria.",
+    "examples": [
+      { "inventory": { "mem_total_mb": 1000, "mem_used_mb": 950 }, "expect": "fail" },
+      { "inventory": { "mem_total_mb": 1000, "mem_used_mb": 500 }, "expect": "pass" },
+      { "expect": "unknown" }
+    ]
+  }
+]
