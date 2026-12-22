@@ -287,3 +287,87 @@ fn eliminare_un_allegato_modificato_da_fuori_non_perde_il_blob() {
     assert_eq!(titles(&a), ["rinominato da fuori"]);
     assert_eq!(&**a.read_file(&id).unwrap(), b"contenuto");
 }
+
+/// Nessuna copia "esterna" creata e nulla spostato.
+fn assert_clean(dir: &Path) {
+    let extra: Vec<String> = fs::read_dir(dir.join("entries")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.contains("sync-conflict")).collect();
+    assert!(extra.is_empty(), "{extra:?}");
+    assert!(!dir.join("conflicts-resolved").exists());
+}
+
+#[test]
+fn salvare_senza_modifiche_esterne_non_crea_copie() {
+    let (f, mut a) = Folders::new();
+    let n = a.save_node(node("progetto")).unwrap();
+    let id = a.save_item(item("uno")).unwrap().id;
+    let mut a = f.open();
+    edit(&mut a, &id, "due");
+    edit(&mut a, &id, "tre");
+    // spostamento in un'altra collezione e ritorno
+    a.create_collection(&n.id).unwrap();
+    a.save().unwrap();
+    for node_id in [Some(n.id.clone()), None] {
+        let mut i = a.item(&id).unwrap().clone();
+        i.node_id = node_id;
+        a.save_item(i).unwrap();
+    }
+    a.note_remote_rev(&id, 40);
+    a.save().unwrap();
+    assert_clean(&f.a());
+
+    // apertura con una lapide di `rev` non minore della voce viva
+    let kept = fs::read(f.a().join("entries").join(format!("{id}.json"))).unwrap();
+    a.delete_item(&id).unwrap();
+    assert_clean(&f.a());
+    fs::write(f.a().join("entries").join(format!("{id}.json")), kept).unwrap();
+    let mut a = f.open();
+    a.save().unwrap();
+    assert_clean(&f.a());
+    a.delete_item(&id).unwrap();
+    assert_clean(&f.a());
+}
+
+#[test]
+fn una_voce_eliminata_due_volte_non_ricompare() {
+    for save_first in [false, true] {
+        let (f, mut a) = Folders::new();
+        let id = a.save_item(item("uno")).unwrap().id;
+        let mut b = f.fork();
+        a.delete_item(&id).unwrap();
+        edit(&mut b, &id, "di B");
+        // Dropbox porta in A il file di B con il suo nome
+        fs::copy(f.b().join("entries").join(format!("{id}.json")), f.a().join("entries").join(format!("{id}.json"))).unwrap();
+        let mut a = f.open();
+        if save_first {
+            a.save().unwrap();
+        }
+        a.delete_item(&id).unwrap();
+        assert_clean(&f.a());
+        reload(&mut a).unwrap();
+        assert!(titles(&a).is_empty(), "{:?}", titles(&a));
+    }
+}
+
+#[test]
+fn fusa_ma_non_spostata_si_salva_e_si_sposta_al_giro_dopo() {
+    let (f, mut a) = Folders::new();
+    let id = a.save_item(item("uno")).unwrap().id;
+    let mut b = f.fork();
+    edit(&mut b, &id, "di B");
+    edit(&mut a, &id, "x");
+    edit(&mut a, &id, "di A"); // `rev` maggiore: la copia di B perde
+    let copy = f.conflict(Syncthing, &id);
+    // un file al posto della cartella: lo spostamento fallisce
+    let blocker = f.a().join("conflicts-resolved");
+    fs::write(&blocker, b"").unwrap();
+
+    let notes = resolve(&mut a).unwrap().join(" ");
+    assert!(notes.contains("fusa ma non spostata"), "{notes}");
+    assert_eq!(titles(&f.open()).len(), 2);
+    assert!(copy.exists());
+
+    fs::remove_file(blocker).unwrap();
+    resolve(&mut a).unwrap();
+    assert!(!copy.exists());
+    assert_eq!(titles(&a).len(), 2);
+}

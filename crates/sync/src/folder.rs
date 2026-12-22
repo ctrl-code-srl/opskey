@@ -23,10 +23,14 @@ pub fn resolve(vault: &mut Vault) -> Result<Vec<String>, SyncError> {
     let mut merged = 0;
     for c in &conflicts {
         let name = c.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        match merge(vault, c).and_then(|note| Ok(vault.archive_conflict(c).map(|()| note)?)) {
+        match merge(vault, c) {
             Ok(note) => {
                 merged += 1;
                 notes.extend(note.map(|n| format!("{n} (da {name}).")));
+                // il contenuto è già nel vault: va salvato comunque
+                if let Err(e) = vault.archive_conflict(c) {
+                    notes.push(format!("Copia in conflitto fusa ma non spostata, verrà spostata al prossimo giro: {name} ({e})."));
+                }
             }
             Err(e) => notes.push(format!("Copia in conflitto lasciata com'è: {name} ({e}).")),
         }
@@ -38,7 +42,7 @@ pub fn resolve(vault: &mut Vault) -> Result<Vec<String>, SyncError> {
         }
         vault.save()?;
         vault.reload()?;
-        notes.push(format!("Copie in conflitto fuse: {merged}. Gli originali sono nella cartella conflicts-resolved del vault."));
+        notes.push(format!("Copie in conflitto fuse: {merged}. Gli originali spostati sono nella cartella conflicts-resolved del vault."));
     }
     Ok(notes)
 }
