@@ -521,7 +521,7 @@ async fn server_scan(app: AppHandle, state: State<'_, AppState>, item_id: String
     let handle = connect_item(&app, &state, &item_id).await?;
     let mut ch = handle.channel_open_session().await.map_err(err)?;
     // `sh -s` legge lo script da stdin: niente quoting e funziona anche con login shell non POSIX
-    let out = ssh::exec_capture(&mut ch, "sh -s", scan::SCRIPT.as_bytes(), scan::MAX_OUTPUT, std::time::Duration::from_secs(40)).await?;
+    let out = ssh::exec_capture(&mut ch, "sh -s", scan::SCRIPT.as_bytes(), scan::MAX_OUTPUT, std::time::Duration::from_secs(60)).await?;
     drop(handle);
     let inv = scan::parse(&String::from_utf8_lossy(&out));
     if inv.hostname.is_empty() && inv.kernel.is_empty() && inv.components.is_empty() {

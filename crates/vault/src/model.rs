@@ -1,5 +1,7 @@
 //! Contenuto del vault: albero libero (gruppo, cliente, brand, progetto) e voci.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
@@ -139,6 +141,94 @@ pub struct ServerInventory {
     pub services: Vec<String>,
     pub components: Vec<Component>,
     pub containers: Vec<Container>,
+    // Campi dell'inventario di sicurezza: assenti nelle scansioni più vecchie.
+    pub os_release: OsRelease,
+    /// Tutti i pacchetti installati, ordinati per nome. Vuoto non significa
+    /// "nessun pacchetto": conta [`ServerInventory::fact`] di `packages`.
+    pub packages: Vec<Package>,
+    pub kernel_info: KernelInfo,
+    /// Fatti di configurazione (`sshd.permitrootlogin`, `firewall.active`…).
+    pub facts: BTreeMap<String, Fact>,
+    /// Porte UDP in ascolto, separate da `ports` (solo TCP, usate da mappa e regole).
+    pub udp_ports: Vec<ListenPort>,
+}
+
+impl ServerInventory {
+    /// Il fatto `key`; uno mai raccolto è [`Fact::Unknown`].
+    pub fn fact(&self, key: &str) -> Fact {
+        self.facts.get(key).cloned().unwrap_or_default()
+    }
+}
+
+/// Esito di una sonda: una regola su un fatto sconosciuto è "non valutabile",
+/// mai "superata".
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", content = "value", rename_all = "snake_case")]
+pub enum Fact {
+    Value(String),
+    /// Verificato che non c'è (chiave non impostata, programma non installato).
+    Absent,
+    /// Non permesso, comando mancante, tempo scaduto o mai raccolto.
+    #[default]
+    Unknown,
+}
+
+/// Campi di `/etc/os-release` che servono a scegliere gli avvisi.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OsRelease {
+    pub id: String,
+    pub id_like: String,
+    pub version_id: String,
+    pub codename: String,
+}
+
+/// Pacchetto installato. I campi vuoti non si salvano: tengono piccola la voce.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Package {
+    pub name: String,
+    /// Versione esatta (`[epoca:]versione[-rilascio]`).
+    pub version: String,
+    /// Pacchetto sorgente; vuoto se ha lo stesso nome del binario.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// Versione del sorgente; vuota se uguale a `version`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source_version: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub arch: String,
+    /// Solo rpm: distingue la distribuzione dai terzi.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub vendor: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct KernelInfo {
+    /// `uname -r`: il kernel in esecuzione, che può essere più vecchio di quello installato.
+    pub running: String,
+    /// `uname -v`.
+    pub build: String,
+    /// `/proc/version_signature` (Ubuntu), "" se assente.
+    pub signature: String,
+    /// Versione del pacchetto del kernel in esecuzione, "" se non identificato.
+    pub package_version: String,
+    /// Marcatore `/var/run/reboot-required` (famiglia Debian).
+    pub reboot_required: Fact,
+}
+
+/// Opzioni di un container lette con un modello fisso di `inspect`: mai
+/// variabili d'ambiente, comando o etichette (possono contenere segreti).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ContainerSecurity {
+    pub privileged: bool,
+    pub network_mode: String,
+    /// "" = predefinito dell'immagine (di norma root).
+    pub user: String,
+    /// Sorgenti dei mount sull'host.
+    pub mounts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -195,6 +285,8 @@ pub struct Container {
     pub project: String,
     /// `docker` o `podman`.
     pub engine: String,
+    /// `None` = non ispezionato (sconosciuto).
+    pub security: Option<ContainerSecurity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

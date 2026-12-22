@@ -1,21 +1,26 @@
-//! Scansione in sola lettura di un server per la mappa dell'architettura.
+//! Scansione in sola lettura di un server: mappa dell'architettura e inventario di sicurezza.
 //!
 //! Un solo script fisso ([`SCRIPT`], mostrato all'utente prima della prima
 //! esecuzione) passato a `sh -s` su un canale exec: niente sudo, niente
-//! scritture, ogni sonda limitata da `timeout 3`. Non legge variabili d'ambiente,
-//! file di configurazione né righe di comando dei processi (possono contenere
-//! segreti): solo nomi, versioni, porte e risorse. L'uscita viene dal server e
-//! non è fidata: [`parse`] la ripulisce e la accorcia.
+//! scritture, ogni sonda limitata da `timeout`. Non legge variabili d'ambiente
+//! né righe di comando dei processi e non riporta contenuti di file: dai file di
+//! configurazione estrae solo le chiavi di una lista fissa (possono contenere
+//! segreti). L'uscita viene dal server e non è fidata: [`parse`] la ripulisce e
+//! la accorcia. Un fatto non letto resta sconosciuto, mai "assente".
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use opskey_vault::{Component, Container, Disk, ListenPort, NetAddr, ServerInventory};
+use opskey_vault::{Component, Container, ContainerSecurity, Disk, Fact, KernelInfo, ListenPort, NetAddr, OsRelease, Package, ServerInventory};
 
 /// Script eseguito sul server. Le sezioni iniziano con `### opskey:<nome>`.
 pub const SCRIPT: &str = r####"PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"
 t() { if command -v timeout >/dev/null 2>&1; then timeout 3 "$@"; else "$@"; fi; }
+tl() { if command -v timeout >/dev/null 2>&1; then timeout 30 "$@"; else "$@"; fi; }
+h() { command -v "$1" >/dev/null 2>&1; }
+# fatto: chiave, esito (v valore, a assente, u sconosciuto), valore
+f() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
 s() { echo "### opskey:$1"; }
-v() { n=$1; shift; command -v "$1" >/dev/null 2>&1 || return 0; printf '%s\t' "$n"; t "$@" 2>&1 | head -n 2 | tr '\n\t' '  '; echo; }
+v() { n=$1; shift; h "$1" || return 0; o=$(t "$@" 2>&1 | head -n 2 | tr '\n\t' '  ' | cut -c 1-300); printf '%s\t%s\n' "$n" "$o"; }
 s hostname; t hostname 2>/dev/null
 s uname; t uname -srm 2>/dev/null
 s os; cat /etc/os-release 2>/dev/null
@@ -32,41 +37,153 @@ s ports; t ss -tlnpH 2>/dev/null || t netstat -tlnp 2>/dev/null
 s services; t systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null
 s docker; t docker ps --format '{{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Status}}\t{{.Label "com.docker.compose.project"}}' 2>/dev/null
 s podman; t podman ps --format '{{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Status}}\t{{index .Labels "com.docker.compose.project"}}' 2>/dev/null
-s pkg
-t dpkg-query -W -f='${Package}\t${Version}\t${db:Status-Abbrev}\n' nginx nginx-core apache2 haproxy caddy 'php*-fpm' 'php*-cli' 'mysql-server*' 'mariadb-server*' 'postgresql-1*' redis-server 'mongodb*-server' rabbitmq-server elasticsearch docker-ce docker.io containerd containerd.io podman netbird wireguard-tools openssh-server certbot fail2ban 2>/dev/null
-t rpm -q --qf '%{NAME}\t%{VERSION}\tii\n' nginx httpd haproxy caddy php-fpm php-cli mysql-server mariadb-server postgresql-server redis mongodb-org-server rabbitmq-server elasticsearch docker-ce containerd.io podman netbird wireguard-tools openssh-server certbot fail2ban 2>/dev/null
 s bin
-v nginx nginx -v
-v apache apache2 -v
-v apache httpd -v
-v haproxy haproxy -v
-v traefik traefik version
-v caddy caddy version
-v php php -v
-v node node -v
-v python python3 --version
-v java java -version
-v dotnet dotnet --version
-v go go version
-v mysql mysqld --version
-v mysql mariadb --version
-v mysql mysql --version
-v postgres psql --version
-v redis redis-server --version
-v mongod mongod --version
-v docker docker --version
-v containerd containerd --version
-v podman podman --version
-v k3s k3s --version
-v kubectl kubectl version --client
-v netbird netbird version
-v wireguard wg --version
-v openssh ssh -V
-v certbot certbot --version
+# sonde in parallelo (ognuna stampa una riga sola); stesso componente = stesso gruppo, in ordine
+v nginx nginx -v &
+{ v apache apache2 -v; v apache httpd -v; } &
+v haproxy haproxy -v &
+v traefik traefik version &
+v caddy caddy version &
+v php php -v &
+v node node -v &
+v python python3 --version &
+v java java -version &
+v dotnet dotnet --version &
+v go go version &
+{ v mysql mysqld --version; v mysql mariadb --version; v mysql mysql --version; } &
+v postgres psql --version &
+v redis redis-server --version &
+v mongod mongod --version &
+v docker docker --version &
+v containerd containerd --version &
+v podman podman --version &
+v k3s k3s --version &
+v kubectl kubectl version --client &
+v netbird netbird version &
+v wireguard wg --version &
+v openssh ssh -V &
+v certbot certbot --version &
+wait
+s udp; t ss -ulnpH 2>/dev/null || t netstat -ulnp 2>/dev/null
+s facts
+uid=$(id -u 2>/dev/null)
+if [ -n "$uid" ]; then f user.uid v "$uid"; else f user.uid u; fi
+if h ss || h netstat; then f ports v ok; f udp v ok; else f ports u; f udp u; fi
+if h systemctl && t systemctl list-units --no-legend >/dev/null 2>&1; then f services v ok; else f services u; fi
+f kernel.running v "$(uname -r 2>/dev/null)"
+f kernel.build v "$(uname -v 2>/dev/null)"
+if [ -r /proc/version_signature ]; then f kernel.signature v "$(cat /proc/version_signature 2>/dev/null)"; fi
+if [ -e /var/run/reboot-required ]; then f kernel.reboot_required v yes
+elif h apt-get; then f kernel.reboot_required a
+else f kernel.reboot_required u; fi
+for k in kernel.randomize_va_space net.ipv4.ip_forward net.ipv4.conf.all.rp_filter kernel.unprivileged_bpf_disabled; do
+  p=/proc/sys/$(echo "$k" | tr . /)
+  if [ ! -d /proc/sys ]; then f "sysctl.$k" u
+  elif [ ! -e "$p" ]; then f "sysctl.$k" a
+  elif x=$(cat "$p" 2>/dev/null); then f "sysctl.$k" v "$x"
+  else f "sysctl.$k" u; fi
+done
+# account: solo da /etc/passwd, mai /etc/shadow
+if [ -r /etc/passwd ]; then
+  f accounts.uid0 v "$(awk -F: '$1!~/^#/ && $3=="0"{n++} END{print n+0}' /etc/passwd)"
+  f accounts.login v "$(awk -F: '$1!~/^#/ && NF>=7 && $7!~/(nologin|false|sync|shutdown|halt)$/{printf "%s%s",s,$1; s=","}' /etc/passwd)"
+else f accounts.uid0 u; f accounts.login u; fi
+# firewall: stato dei servizi; le regole solo se leggibili (di norma serve root)
+fw() {
+  if ! h "$1"; then f "firewall.$2" a; return; fi
+  x=; h systemctl && x=$(t systemctl is-active "$2" 2>/dev/null)
+  case $x in active) f "firewall.$2" v active;; inactive|failed) f "firewall.$2" v inactive;; *) f "firewall.$2" u;; esac
+}
+fw ufw ufw; fw firewall-cmd firewalld; fw nft nftables
+if ! h ufw; then f firewall.ufw.enabled a
+elif [ ! -r /etc/ufw/ufw.conf ]; then f firewall.ufw.enabled u
+elif grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf; then f firewall.ufw.enabled v yes
+else f firewall.ufw.enabled v no; fi
+if [ "$uid" = 0 ]; then
+  ok=; bad=
+  n=; if h nft; then if n=$(t nft list ruleset 2>/dev/null); then ok=1; else bad=1; fi; fi
+  i=; if h iptables; then if i=$(t iptables -S INPUT 2>/dev/null); then ok=1; else bad=1; fi; fi
+  if printf '%s\n%s\n' "$n" "$i" | grep -Eq 'hook input|^-A INPUT|^-P INPUT (DROP|REJECT)'; then f firewall.rules v yes
+  elif [ -n "$ok" ] && [ -z "$bad" ]; then f firewall.rules v no
+  else f firewall.rules u; fi
+else f firewall.rules u; fi
+# aggiornamenti automatici e data degli indici
+if h apt-config; then
+  if ! h unattended-upgrade; then f updates.auto a
+  else case $(t apt-config dump APT::Periodic::Unattended-Upgrade 2>/dev/null) in ''|*'"0"'*) f updates.auto v no;; *) f updates.auto v yes;; esac; fi
+elif h dnf; then
+  if ! h dnf-automatic; then f updates.auto a
+  elif ! h systemctl; then f updates.auto u
+  else case $(t systemctl is-active dnf-automatic.timer dnf-automatic-install.timer 2>/dev/null) in *inactive*active*|active*|*"
+active"*) f updates.auto v yes;; *inactive*) f updates.auto v no;; *) f updates.auto u;; esac; fi
+elif h apk; then f updates.auto a
+else f updates.auto u; fi
+x=$(stat -c %Y /var/lib/apt/periodic/update-success-stamp /var/lib/apt/lists/*Release /var/cache/dnf/*/repodata/repomd.xml /var/cache/apk/APKINDEX* 2>/dev/null | sort -n | tail -n 1)
+if [ -n "$x" ]; then f updates.index_time v "$x"; else f updates.index_time u; fi
+# sshd: configurazione effettiva se permessa, altrimenti le sole chiavi della lista dai file
+sshd_keys='^(permitrootlogin|passwordauthentication|permitemptypasswords|pubkeyauthentication|x11forwarding|maxauthtries|protocol|kbdinteractiveauthentication|challengeresponseauthentication)$'
+sc() {
+  [ -r "$1" ] || { f sshd.unreadable v 1; return; }
+  [ "$2" -lt 5 ] || return
+  awk -v keys="$sshd_keys" '{sub(/^[ \t]+/,""); sub(/\r$/,"")} /^#/||/^$/{next}
+    {k=$0; sub(/[ \t=].*$/,"",k); k=tolower(k); x=$0; sub(/^[^ \t=]+[ \t=]+/,"",x); sub(/[ \t]+#.*$/,"",x); gsub(/"/,"",x)}
+    k=="match"{exit}
+    k=="include"{print k, x; next}
+    k~keys{split(x,a,/[ \t]+/); print k, a[1]}' "$1" |
+  while read -r k x; do
+    if [ "$k" != include ]; then f "sshd.$k" v "$x"; continue; fi
+    set -f
+    for p in $x; do
+      set +f
+      case $p in /*) ;; *) p=/etc/ssh/$p;; esac
+      d=${p%/*}
+      if [ -d "$d" ] && { [ ! -r "$d" ] || [ ! -x "$d" ]; }; then f sshd.unreadable v 1; fi
+      for g in $p; do if [ -e "$g" ]; then (sc "$g" $(($2 + 1))); fi; done
+    done
+    set +f
+  done
+}
+sshd=$(command -v sshd)
+if [ -n "$sshd" ] && x=$(t "$sshd" -T 2>/dev/null) && [ -n "$x" ]; then
+  f sshd.source v effective
+  printf '%s\n' "$x" | awk -v keys="$sshd_keys" '$1~keys{printf "sshd.%s\tv\t%s\n",$1,$2}'
+elif [ -e /etc/ssh/sshd_config ]; then f sshd.source v config; sc /etc/ssh/sshd_config 0
+elif [ -n "$sshd" ]; then f sshd.source u
+else f sshd.source a; fi
+# container: del modello fisso di `inspect` niente ambiente, comando o etichette
+for e in docker podman; do
+  if ! h "$e"; then f "$e" a
+  elif ! t "$e" ps -q >/dev/null 2>&1; then f "$e" u
+  elif [ "$e" = podman ] && [ "$uid" != 0 ]; then f "$e" v rootless
+  else f "$e" v ok; fi
+done
+for e in docker podman; do
+  h "$e" || continue
+  ids=$(t "$e" ps -q 2>/dev/null)
+  [ -n "$ids" ] || continue
+  s "$e-inspect"; tl "$e" inspect --format '{{.Name}}{{"\t"}}{{.HostConfig.Privileged}}{{"\t"}}{{.HostConfig.NetworkMode}}{{"\t"}}{{.Config.User}}{{"\t"}}{{range .Mounts}}{{.Source}}|{{end}}' $ids 2>/dev/null
+done
+# tutti i pacchetti; `#rc` in coda dice se l'elenco è completo
+s pkgs
+if [ -s /var/lib/dpkg/status ] && h dpkg-query; then
+  echo '#manager dpkg'
+  tl dpkg-query -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\t${db:Status-Abbrev}\n' 2>/dev/null; echo "#rc $?"
+elif [ -e /lib/apk/db/installed ]; then
+  echo '#manager apk'
+  tl awk '/^P:/{p=substr($0,3)} /^V:/{v=substr($0,3)} /^o:/{o=substr($0,3)} /^A:/{a=substr($0,3)} /^$/{if(p!="")print p"\t"v"\t"o"\t"a; p=v=o=a=""} END{if(p!="")print p"\t"v"\t"o"\t"a}' /lib/apk/db/installed 2>/dev/null; echo "#rc $?"
+elif h rpm; then
+  echo '#manager rpm'
+  tl rpm -qa --qf '%{NAME}\t%{EPOCH}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{VENDOR}\n' 2>/dev/null; echo "#rc $?"
+else echo '#manager none'; fi
 "####;
 
 /// Uscita massima letta dal server.
-pub const MAX_OUTPUT: usize = 1024 * 1024;
+pub const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+
+/// Spazio massimo dell'elenco pacchetti nella voce salvata (JSON): la busta del
+/// sync accetta 256 KiB di testo cifrato per tutta la voce. Oltre, l'elenco non
+/// si salva e `packages` resta sconosciuto: mai un elenco parziale.
+const MAX_PACKAGES_JSON: usize = 180 * 1024;
 
 /// Componente noto: come riconoscerlo da pacchetti, processi in ascolto,
 /// servizi attivi e porte standard. `*` nei pattern vale "qualsiasi sequenza".
@@ -167,12 +284,143 @@ fn sections(out: &str) -> BTreeMap<&str, Vec<&str>> {
     map
 }
 
+/// `/etc/os-release`: solo i campi che servono a scegliere gli avvisi.
+fn os_release(lines: &[&str]) -> OsRelease {
+    let get = |key: &str| lines.iter().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('=')).map(|v| clean(v.trim().trim_matches(['"', '\'']), 100)).unwrap_or_default();
+    OsRelease { id: get("ID"), id_like: get("ID_LIKE"), version_id: get("VERSION_ID"), codename: get("VERSION_CODENAME") }
+}
+
+/// Righe `chiave\tesito\tvalore` della sezione `facts`. Per sshd vale la prima
+/// occorrenza; dopo un file illeggibile le chiavi mancanti restano sconosciute.
+fn facts(lines: &[&str]) -> BTreeMap<String, Fact> {
+    let mut map = BTreeMap::new();
+    if lines.is_empty() {
+        return map; // sezione non arrivata: tutto resta sconosciuto
+    }
+    let mut unreadable = false;
+    for l in lines.iter().take(500) {
+        let mut f = l.splitn(3, '\t');
+        let (Some(key), Some(state)) = (f.next(), f.next()) else { continue };
+        let mut key = clean(key, 80);
+        if key == "sshd.unreadable" {
+            unreadable = true;
+            continue;
+        }
+        if unreadable && key.starts_with("sshd.") && key != "sshd.source" {
+            continue;
+        }
+        if key == "sshd.challengeresponseauthentication" {
+            key = "sshd.kbdinteractiveauthentication".into();
+        }
+        let fact = match state {
+            "v" => Fact::Value(clean(f.next().unwrap_or(""), 2000)),
+            "a" => Fact::Absent,
+            _ => Fact::Unknown,
+        };
+        map.entry(key).or_insert(fact);
+    }
+    let source = map.get("sshd.source").cloned();
+    for k in SSHD_KEYS {
+        let missing = match source {
+            Some(Fact::Value(_)) if !unreadable => Fact::Absent,
+            Some(Fact::Absent) => Fact::Absent,
+            _ => Fact::Unknown,
+        };
+        map.entry(format!("sshd.{k}")).or_insert(missing);
+    }
+    // "no" solo se le regole sono state lette e nessun firewall è attivo
+    let is = |k: &str, v: &str| map.get(k) == Some(&Fact::Value(v.into()));
+    let active = if is("firewall.firewalld", "active") || is("firewall.nftables", "active") || is("firewall.ufw.enabled", "yes") || is("firewall.rules", "yes") {
+        Fact::Value("yes".into())
+    } else if is("firewall.rules", "no") {
+        Fact::Value("no".into())
+    } else {
+        Fact::Unknown
+    };
+    map.insert("firewall.active".into(), active);
+    map
+}
+
+const SSHD_KEYS: &[&str] = &["permitrootlogin", "passwordauthentication", "permitemptypasswords", "pubkeyauthentication", "x11forwarding", "maxauthtries", "protocol", "kbdinteractiveauthentication"];
+
+/// Sezione `pkgs` → (gestore, pacchetti ordinati). `None` = elenco non
+/// attendibile: comando fallito, scaduto o uscita troncata.
+fn packages(lines: &[&str]) -> Option<(&'static str, Vec<Package>)> {
+    let manager = match lines.first()?.strip_prefix("#manager ")?.trim() {
+        "dpkg" => "dpkg",
+        "rpm" => "rpm",
+        "apk" => "apk",
+        "none" => return Some(("", Vec::new())),
+        _ => return None,
+    };
+    if lines.last()?.trim() != "#rc 0" {
+        return None;
+    }
+    // il sorgente si salva solo se diverso dal binario
+    let differs = |a: String, b: &str| if a == b { String::new() } else { a };
+    let mut list: Vec<Package> = lines[1..lines.len() - 1]
+        .iter()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').map(str::trim).collect();
+            let field = |i: usize| f.get(i).map(|x| clean(x, 200)).filter(|x| x != "(none)").unwrap_or_default();
+            let mut p = Package { name: field(0), ..Default::default() };
+            match manager {
+                // `ii`, `hi` (bloccato)…: conta lo stato "installato", seconda lettera
+                "dpkg" if f.get(4)?.chars().nth(1) == Some('i') => {
+                    if let Some((name, arch)) = p.name.split_once(':') {
+                        (p.name, p.arch) = (name.to_string(), arch.to_string());
+                    }
+                    p.version = field(1);
+                    p.source = differs(field(2), &p.name);
+                    p.source_version = differs(field(3), &p.version);
+                }
+                "apk" if f.len() >= 4 => {
+                    p.version = field(1);
+                    p.source = differs(field(2), &p.name);
+                    p.arch = field(3);
+                }
+                "rpm" if f.len() >= 7 && p.name != "gpg-pubkey" => {
+                    let (epoch, version, release) = (field(1), field(2), field(3));
+                    let vr = format!("{version}-{release}");
+                    p.version = if epoch.is_empty() || epoch == "0" { vr.clone() } else { format!("{epoch}:{vr}") };
+                    p.arch = field(4);
+                    // `bash-5.1.8-9.el9.src.rpm` → sorgente `bash`, versione `5.1.8-9.el9`
+                    let src = field(5);
+                    let mut parts = src.strip_suffix(".src.rpm").unwrap_or("").rsplitn(3, '-');
+                    if let (Some(r), Some(v), Some(name)) = (parts.next(), parts.next(), parts.next()) {
+                        p.source = differs(name.to_string(), &p.name);
+                        p.source_version = differs(format!("{v}-{r}"), &vr);
+                    }
+                    p.vendor = field(6);
+                }
+                _ => return None,
+            }
+            (!p.name.is_empty() && !p.version.is_empty()).then_some(p)
+        })
+        .collect();
+    list.sort_by(|a, b| (&a.name, &a.arch, &a.version).cmp(&(&b.name, &b.arch, &b.version)));
+    Some((manager, list))
+}
+
+/// Versione del pacchetto del kernel in esecuzione, se fra gli installati.
+fn kernel_package(running: &str, manager: &str, list: &[Package]) -> String {
+    let found = list.iter().find(|p| match manager {
+        "dpkg" => p.name.strip_prefix("linux-image-").is_some_and(|r| r.strip_prefix("unsigned-").unwrap_or(r) == running),
+        "rpm" => matches!(p.name.as_str(), "kernel" | "kernel-core" | "kernel-uek" | "kernel-uek-core") && format!("{}.{}", p.version.rsplit(':').next().unwrap_or(""), p.arch) == running,
+        // `6.6.30-0-lts` in esecuzione = pacchetto `linux-lts` `6.6.30-r0`
+        "apk" => running.rsplit_once('-').is_some_and(|(_, flavor)| p.name.strip_prefix("linux-") == Some(flavor) && format!("{}-{flavor}", p.version.replace("-r", "-")) == running),
+        _ => false,
+    });
+    found.map(|p| p.version.clone()).unwrap_or_default()
+}
+
 /// Riga di `ss -tlnpH` o `netstat -tlnp` → porta in ascolto (solo nome del processo).
 fn parse_port(line: &str) -> Option<ListenPort> {
     let f: Vec<&str> = line.split_whitespace().collect();
     let (local, process) = match f.first()? {
-        &"LISTEN" => (*f.get(3)?, line.split_once("((\"").and_then(|(_, r)| r.split_once('"')).map(|(p, _)| p).unwrap_or("")),
-        t if t.starts_with("tcp") => (*f.get(3)?, f.get(6).and_then(|p| p.split_once('/')).map(|(_, n)| n.trim_end_matches(':')).unwrap_or("")),
+        &"LISTEN" | &"UNCONN" => (*f.get(3)?, line.split_once("((\"").and_then(|(_, r)| r.split_once('"')).map(|(p, _)| p).unwrap_or("")),
+        // netstat: per UDP manca la colonna dello stato
+        t if t.starts_with("tcp") || t.starts_with("udp") => (*f.get(3)?, f.iter().skip(5).find_map(|p| p.split_once('/')).map(|(_, n)| n.trim_end_matches(':')).unwrap_or("")),
         _ => return None,
     };
     let (addr, port) = local.rsplit_once(':')?;
@@ -185,6 +433,7 @@ pub fn parse(out: &str) -> ServerInventory {
     let lines = |name: &str| sec.get(name).cloned().unwrap_or_default();
     let first = |name: &str| lines(name).first().map(|l| clean(l, 200)).unwrap_or_default();
     let mut inv = ServerInventory { hostname: first("hostname"), kernel: first("uname"), uptime: first("uptime"), ..Default::default() };
+    inv.os_release = os_release(&lines("os"));
     let os_text = format!("{}\n{}", inv.kernel, lines("os").join("\n"));
     inv.os = crate::ssh::parse_os(&os_text).map(|o| o.pretty_name).unwrap_or_default();
     inv.cpus = first("cpu").parse().unwrap_or(0);
@@ -224,6 +473,9 @@ pub fn parse(out: &str) -> ServerInventory {
         }
     }
     inv.ports.sort_by_key(|p| p.port);
+    let mut seen = BTreeSet::new();
+    inv.udp_ports = lines("udp").iter().filter_map(|l| parse_port(l)).filter(|p| seen.insert((p.port, p.process.clone()))).take(200).collect();
+    inv.udp_ports.sort_by_key(|p| p.port);
     inv.services = lines("services").iter().filter_map(|l| l.split_whitespace().next()).map(|s| clean(s.trim_end_matches(".service"), 100)).take(300).collect();
 
     for (engine, sec_name) in [("docker", "docker"), ("podman", "podman")] {
@@ -234,10 +486,40 @@ pub fn parse(out: &str) -> ServerInventory {
             let (name, project) = (field(0, 200), field(4, 100));
             if f.len() >= 4 && !name.is_empty() {
                 let project = if project == "<no value>" { String::new() } else { project };
-                inv.containers.push(Container { id: format!("ct:{name}"), image: field(1, 200), ports: field(2, 300), status: field(3, 60), project, engine: engine.into(), name });
+                inv.containers.push(Container { id: format!("ct:{name}"), image: field(1, 200), ports: field(2, 300), status: field(3, 60), project, engine: engine.into(), name, security: None });
             }
         }
     }
+
+    for engine in ["docker", "podman"] {
+        for l in lines(&format!("{engine}-inspect")).iter().take(200) {
+            let f: Vec<&str> = l.split('\t').collect();
+            if f.len() < 5 || !matches!(f[1], "true" | "false") {
+                continue;
+            }
+            let name = clean(f[0].trim_start_matches('/'), 200);
+            if let Some(c) = inv.containers.iter_mut().find(|c| c.engine == engine && c.name == name) {
+                let mounts = f[4].split('|').map(|m| clean(m, 200)).filter(|m| !m.is_empty()).take(20).collect();
+                c.security = Some(ContainerSecurity { privileged: f[1] == "true", network_mode: clean(f[2], 100), user: clean(f[3], 100), mounts });
+            }
+        }
+    }
+
+    inv.facts = facts(&lines("facts"));
+    let pkgs = packages(&lines("pkgs"));
+    let (manager, list) = pkgs.clone().unwrap_or_default();
+    let fact = |k: &str| match inv.fact(k) {
+        Fact::Value(v) => v,
+        _ => String::new(),
+    };
+    inv.kernel_info = KernelInfo {
+        running: clean(&fact("kernel.running"), 100),
+        build: clean(&fact("kernel.build"), 200),
+        signature: clean(&fact("kernel.signature"), 200),
+        package_version: kernel_package(&fact("kernel.running"), manager, &list),
+        reboot_required: inv.fact("kernel.reboot_required"),
+    };
+    inv.facts.retain(|k, _| !k.starts_with("kernel."));
 
     // versioni: binari prima, poi pacchetti
     let mut versions: BTreeMap<&str, (String, &str)> = BTreeMap::new();
@@ -251,13 +533,9 @@ pub fn parse(out: &str) -> ServerInventory {
             }
         }
     }
-    for l in lines("pkg") {
-        let f: Vec<&str> = l.split('\t').collect();
-        if f.len() < 3 || !f[2].trim().starts_with("ii") || f[1].trim().is_empty() {
-            continue;
-        }
-        if let Some(d) = DEFS.iter().find(|d| d.pkgs.iter().any(|p| glob(p, f[0].trim()))) {
-            versions.entry(d.id).or_insert_with(|| (first_version(f[1]), "package"));
+    for p in &list {
+        if let Some(d) = DEFS.iter().find(|d| d.pkgs.iter().any(|pat| glob(pat, &p.name))) {
+            versions.entry(d.id).or_insert_with(|| (first_version(&p.version), "package"));
         }
     }
 
@@ -289,6 +567,21 @@ pub fn parse(out: &str) -> ServerInventory {
         comps.push(Component { id: format!("proc:{name}"), name, version: String::new(), kind: "app".into(), ports, source: "port".into() });
     }
     inv.components = comps;
+    let fits = serde_json::to_string(&list).is_ok_and(|j| j.len() <= MAX_PACKAGES_JSON);
+    let outcome = match pkgs {
+        Some(("", _)) => Fact::Absent,
+        Some(_) if fits && !list.is_empty() => Fact::Value(manager.into()),
+        _ => Fact::Unknown,
+    };
+    if !list.is_empty() {
+        inv.facts.insert("packages.count".into(), Fact::Value(list.len().to_string()));
+    }
+    if matches!(outcome, Fact::Value(_)) {
+        inv.packages = list;
+    }
+    if sec.contains_key("pkgs") {
+        inv.facts.insert("packages".into(), outcome);
+    }
     inv
 }
 
@@ -347,12 +640,14 @@ shop-db-1\tpostgres:16\t0.0.0.0:5432->5432/tcp\tUp 2 days\tshop
 riga sbagliata
 ### opskey:podman
 solo\tredis:7\t\tUp 1 hour\t<no value>
-### opskey:pkg
-nginx\t1.22.1-9\tii
-php8.2-fpm\t8.2.7-1~deb12u1\tii
-mariadb-server\t1:10.11.4-1~deb12u1\tii
-apache2\t\tun
-openssh-server\t1:9.2p1-2+deb12u1\tii
+### opskey:pkgs
+#manager dpkg
+nginx\t1.22.1-9\tnginx\t1.22.1-9\tii 
+php8.2-fpm\t8.2.7-1~deb12u1\tphp8.2\t8.2.7-1~deb12u1\thi 
+mariadb-server\t1:10.11.4-1~deb12u1\tmariadb\t1:10.11.4-1~deb12u1\tii 
+apache2\t\tapache2\t\tun 
+openssh-server\t1:9.2p1-2+deb12u1\topenssh\t1:9.2p1-2+deb12u1\tii 
+#rc 0
 ### opskey:bin
 nginx\tnginx version: nginx/1.22.1
 node\tv20.11.0
@@ -419,5 +714,146 @@ java\tbash: java: comando non trovato
         assert_eq!(inv.hostname, "x[31my");
         assert!(inv.ports.is_empty(), "porta fuori intervallo scartata");
         assert_eq!(inv.components[0].version, "1.2");
+    }
+}
+
+/// Uscite reali dello script, catturate in container (Docker) delle distribuzioni.
+#[cfg(test)]
+mod golden {
+    use super::*;
+
+    fn value(v: &str) -> Fact {
+        Fact::Value(v.into())
+    }
+
+    fn pkg<'a>(inv: &'a ServerInventory, name: &str) -> &'a Package {
+        inv.packages.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("manca {name}"))
+    }
+
+    fn check(out: &str, os: (&str, &str, &str), manager: &str) -> ServerInventory {
+        let inv = parse(out);
+        assert_eq!((inv.os_release.id.as_str(), inv.os_release.version_id.as_str(), inv.os_release.codename.as_str()), os);
+        assert_eq!(inv.fact("packages"), value(manager));
+        assert_eq!(inv.fact("packages.count"), value(&inv.packages.len().to_string()));
+        assert!(inv.packages.len() > 10 && inv.packages.windows(2).all(|w| w[0].name <= w[1].name), "ordinati per nome");
+        assert!(!inv.kernel_info.running.is_empty() && !inv.kernel_info.build.is_empty());
+        assert_eq!(inv.fact("accounts.uid0"), value("1"));
+        assert_eq!(inv.fact("sysctl.kernel.randomize_va_space"), value("2"));
+        inv
+    }
+
+    #[test]
+    fn debian_and_ubuntu() {
+        let inv = check(include_str!("../testdata/scan/debian12.txt"), ("debian", "12", "bookworm"), "dpkg");
+        let ssh = pkg(&inv, "openssh-server");
+        assert_eq!((ssh.source.as_str(), ssh.source_version.as_str()), ("openssh", ""), "stessa versione del binario");
+        assert_eq!(inv.fact("sshd.source"), value("effective"));
+        assert_eq!(inv.fact("sshd.permitrootlogin"), value("without-password"));
+        assert_eq!(inv.fact("sshd.protocol"), Fact::Absent);
+        assert_eq!(inv.fact("kernel.running"), Fact::Unknown, "i fatti del kernel stanno in kernel_info");
+        assert_eq!(inv.kernel_info.reboot_required, Fact::Absent);
+        assert_eq!(inv.fact("services"), Fact::Unknown, "nel container non c'è systemd");
+        assert_eq!(inv.fact("firewall.active"), Fact::Unknown, "root senza NET_ADMIN: regole illeggibili");
+        assert_eq!(inv.components.iter().find(|c| c.id == "nginx").map(|c| c.ports.as_slice()), Some(&[80][..]));
+
+        let inv = check(include_str!("../testdata/scan/ubuntu2204.txt"), ("ubuntu", "22.04", "jammy"), "dpkg");
+        assert_eq!(inv.fact("sshd.source"), value("effective"));
+        let inv = check(include_str!("../testdata/scan/ubuntu2404.txt"), ("ubuntu", "24.04", "noble"), "dpkg");
+        assert_eq!(inv.fact("firewall.ufw.enabled"), value("no"));
+        assert_eq!(inv.fact("firewall.ufw"), Fact::Unknown);
+        assert_eq!(inv.fact("updates.auto"), value("yes"));
+    }
+
+    #[test]
+    fn rpm_and_apk() {
+        let inv = check(include_str!("../testdata/scan/alma9.txt"), ("almalinux", "9.9", ""), "rpm");
+        let p = pkg(&inv, "python3-setuptools-wheel");
+        assert_eq!((p.version.as_str(), p.source.as_str(), p.source_version.as_str(), p.arch.as_str(), p.vendor.as_str()), ("53.0.0-15.el9", "python-setuptools", "", "noarch", "AlmaLinux"));
+        assert!(inv.packages.iter().all(|p| p.name != "gpg-pubkey"));
+        assert_eq!(inv.fact("sshd.source"), value("effective"));
+
+        let inv = check(include_str!("../testdata/scan/alpine320.txt"), ("alpine", "3.20.10", ""), "apk");
+        let p = pkg(&inv, "alpine-baselayout-data");
+        assert_eq!((p.source.as_str(), p.arch.as_str()), ("alpine-baselayout", "x86_64"));
+    }
+
+    #[test]
+    fn without_permissions_is_unknown_not_passed() {
+        // utente `nobody`, `sshd_config` con permessi 600, niente `ss`
+        let inv = parse(include_str!("../testdata/scan/noperm.txt"));
+        assert_eq!(inv.fact("sshd.source"), value("config"));
+        for k in SSHD_KEYS {
+            assert_eq!(inv.fact(&format!("sshd.{k}")), Fact::Unknown, "{k}");
+        }
+        for k in ["ports", "udp", "services", "firewall.rules", "firewall.active"] {
+            assert_eq!(inv.fact(k), Fact::Unknown, "{k}");
+        }
+        assert_eq!(inv.fact("docker"), Fact::Absent);
+
+        // utente `nobody`, configurazione leggibile: Include in testa, Match ignorato
+        let inv = parse(include_str!("../testdata/scan/debian12utente.txt"));
+        assert_eq!(inv.fact("sshd.source"), value("config"));
+        assert_eq!(inv.fact("sshd.passwordauthentication"), value("no"));
+        assert_eq!(inv.fact("sshd.permitrootlogin"), value("no"));
+        assert_eq!(inv.fact("sshd.x11forwarding"), Fact::Absent);
+        assert_eq!(inv.fact("firewall.rules"), Fact::Unknown);
+    }
+
+    #[test]
+    fn script_has_no_sudo_and_fixed_inspect() {
+        assert!(SCRIPT.lines().filter(|l| !l.trim_start().starts_with('#')).all(|l| !l.contains("sudo ") && !l.contains("shadow")));
+        for field in [".Config.Env", ".Config.Cmd", ".Config.Labels", ".Args"] {
+            assert!(!SCRIPT.contains(field), "{field}");
+        }
+    }
+
+    #[test]
+    fn containers_udp_kernel_and_truncation() {
+        let inv = parse("### opskey:docker\ndb\tpostgres:16\t\tUp\t\nweb\tnginx\t\tUp\t\n### opskey:docker-inspect\n/db\ttrue\thost\t\t/var/run/docker.sock|/srv/db|\n### opskey:udp\nUNCONN 0 0 0.0.0.0:68 0.0.0.0:* users:((\"dhclient\",pid=1,fd=6))\nudp 0 0 127.0.0.1:323 0.0.0.0:* 77/chronyd\n");
+        let sec = inv.containers[0].security.as_ref().unwrap();
+        assert!(sec.privileged && sec.network_mode == "host" && sec.mounts == ["/var/run/docker.sock", "/srv/db"]);
+        assert_eq!(inv.containers[1].security, None, "non ispezionato = sconosciuto");
+        assert_eq!(inv.udp_ports.iter().map(|p| (p.port, p.process.as_str())).collect::<Vec<_>>(), [(68, "dhclient"), (323, "chronyd")]);
+        assert!(inv.ports.is_empty() && inv.components.is_empty(), "UDP non entra nella mappa");
+
+        let dpkg = "### opskey:facts\nkernel.running\tv\t6.1.0-18-amd64\n### opskey:pkgs\n#manager dpkg\nlinux-image-6.1.0-18-amd64\t6.1.76-1\tlinux-signed-amd64\t6.1.76+1\tii \nlibc6:i386\t2.36-9\tglibc\t2.36-9\tii \n#rc 0\n";
+        let inv = parse(dpkg);
+        assert_eq!(inv.kernel_info.package_version, "6.1.76-1");
+        assert_eq!((pkg(&inv, "libc6").arch.as_str(), pkg(&inv, "libc6").source.as_str()), ("i386", "glibc"));
+        // comando scaduto o uscita troncata: mai un elenco parziale
+        for bad in [dpkg.replace("#rc 0", "#rc 124"), dpkg.replace("#rc 0\n", "")] {
+            let inv = parse(&bad);
+            assert_eq!((inv.packages.len(), inv.fact("packages")), (0, Fact::Unknown));
+        }
+        let list: Vec<Package> = ["kernel-core"].iter().map(|n| Package { name: n.to_string(), version: "5.14.0-427.el9".into(), arch: "x86_64".into(), ..Default::default() }).collect();
+        assert_eq!(kernel_package("5.14.0-427.el9.x86_64", "rpm", &list), "5.14.0-427.el9");
+        let list = [Package { name: "linux-lts".into(), version: "6.6.30-r0".into(), ..Default::default() }];
+        assert_eq!(kernel_package("6.6.30-0-lts", "apk", &list), "6.6.30-r0");
+        assert_eq!(kernel_package("6.6.31-0-lts", "apk", &list), "");
+
+        // oltre il limite di spazio: elenco non salvato, resta sconosciuto
+        let big: String = (0..5000).map(|i| format!("libpacchetto-lungo-{i}\t1.2.3-4ubuntu5\tsorgente-{i}\t1.2.3-4ubuntu5\tii \n")).collect();
+        let inv = parse(&format!("### opskey:pkgs\n#manager dpkg\n{big}#rc 0\n"));
+        assert_eq!((inv.packages.len(), inv.fact("packages"), inv.fact("packages.count")), (0, Fact::Unknown, value("5000")));
+    }
+
+    #[test]
+    fn old_saved_scan_still_loads() {
+        let old: ServerInventory = serde_json::from_str(r#"{"hostname":"x","containers":[{"id":"ct:a","name":"a"}]}"#).unwrap();
+        assert_eq!(old.containers[0].security, None);
+        assert_eq!(old.fact("sshd.permitrootlogin"), Fact::Unknown);
+        let new = parse(include_str!("../testdata/scan/debian12.txt"));
+        assert_eq!(serde_json::from_str::<ServerInventory>(&serde_json::to_string(&new).unwrap()).unwrap(), new);
+    }
+
+    /// Stampa le dimensioni degli inventari (`cargo test dimensioni -- --nocapture`).
+    #[test]
+    fn dimensioni() {
+        for (name, out) in [("debian12", include_str!("../testdata/scan/debian12.txt")), ("ubuntu2404", include_str!("../testdata/scan/ubuntu2404.txt")), ("alma9", include_str!("../testdata/scan/alma9.txt")), ("alpine320", include_str!("../testdata/scan/alpine320.txt"))] {
+            let inv = parse(out);
+            let json = serde_json::to_vec(&inv).unwrap().len();
+            println!("{name}: {} pacchetti, {} byte di uscita, {json} byte di inventario", inv.packages.len(), out.len());
+            assert!(json < MAX_PACKAGES_JSON);
+        }
     }
 }

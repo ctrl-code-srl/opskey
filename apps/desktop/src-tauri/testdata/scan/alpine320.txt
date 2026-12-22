@@ -1,0 +1,98 @@
+### opskey:hostname
+alpine320
+### opskey:uname
+Linux 6.6.87.2-microsoft-standard-WSL2 x86_64
+### opskey:os
+NAME="Alpine Linux"
+ID=alpine
+VERSION_ID=3.20.10
+PRETTY_NAME="Alpine Linux v3.20"
+HOME_URL="https://alpinelinux.org/"
+BUG_REPORT_URL="https://gitlab.alpinelinux.org/alpine/aports/-/issues"
+### opskey:uptime
+ 15:15:20 up  2:51,  0 users,  load average: 0.02, 0.02, 0.02
+### opskey:cpu
+4
+### opskey:cpuinfo
+model name	: Intel(R) Core(TM) i9-14900K
+### opskey:load
+0.02 0.03 0.02 6/571 47
+### opskey:virt
+### opskey:boot
+2026-12-22 12:23:22
+### opskey:mem
+              total        used        free      shared  buff/cache   available
+Mem:           7943        2658          95          88        5191        5005
+Swap:          2048           1        2047
+### opskey:disk
+### opskey:ip
+lo               UNKNOWN        127.0.0.1/8 ::1/128 
+eth0@if58        UP             172.17.0.2/16 
+### opskey:ports
+LISTEN 0      128    0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=20,fd=3))
+LISTEN 0      128       [::]:22    [::]:* users:(("sshd",pid=20,fd=4))
+### opskey:services
+### opskey:docker
+### opskey:podman
+### opskey:bin
+### opskey:udp
+### opskey:facts
+user.uid	v	0
+ports	v	ok
+udp	v	ok
+services	u	
+kernel.running	v	6.6.87.2-microsoft-standard-WSL2
+kernel.build	v	#1 SMP PREEMPT_DYNAMIC Thu Jun  5 18:30:46 UTC 2025
+kernel.reboot_required	u	
+sysctl.kernel.randomize_va_space	v	2
+sysctl.net.ipv4.ip_forward	v	1
+sysctl.net.ipv4.conf.all.rp_filter	v	2
+sysctl.kernel.unprivileged_bpf_disabled	v	2
+accounts.uid0	v	1
+accounts.login	v	root
+firewall.ufw	a	
+firewall.firewalld	a	
+firewall.nftables	a	
+firewall.ufw.enabled	a	
+firewall.rules	u	
+updates.auto	a	
+updates.index_time	u	
+sshd.source	v	effective
+sshd.maxauthtries	v	6
+sshd.permitrootlogin	v	without-password
+sshd.pubkeyauthentication	v	yes
+sshd.passwordauthentication	v	yes
+sshd.kbdinteractiveauthentication	v	yes
+sshd.x11forwarding	v	no
+sshd.permitemptypasswords	v	no
+docker	a	
+podman	a	
+### opskey:pkgs
+#manager apk
+alpine-baselayout	3.6.5-r0	alpine-baselayout	x86_64
+alpine-baselayout-data	3.6.5-r0	alpine-baselayout	x86_64
+alpine-keys	2.4-r1	alpine-keys	x86_64
+apk-tools	2.14.4-r1	apk-tools	x86_64
+busybox	1.36.1-r31	busybox	x86_64
+busybox-binsh	1.36.1-r31	busybox	x86_64
+ca-certificates-bundle	20260413-r0	ca-certificates	x86_64
+iproute2	6.9.0-r0	iproute2	x86_64
+iproute2-minimal	6.9.0-r0	iproute2	x86_64
+iproute2-ss	6.9.0-r0	iproute2	x86_64
+iproute2-tc	6.9.0-r0	iproute2	x86_64
+libcap2	2.78-r0	libcap	x86_64
+libcrypto3	3.3.7-r0	openssl	x86_64
+libelf	0.191-r0	elfutils	x86_64
+libmnl	1.0.5-r2	libmnl	x86_64
+libssl3	3.3.7-r0	openssl	x86_64
+libxtables	1.8.10-r3	iptables	x86_64
+musl	1.2.5-r3	musl	x86_64
+musl-utils	1.2.5-r3	musl	x86_64
+openssh-keygen	9.7_p1-r6	openssh	x86_64
+openssh-server	9.7_p1-r6	openssh	x86_64
+openssh-server-common	9.7_p1-r6	openssh	x86_64
+scanelf	1.3.7-r2	pax-utils	x86_64
+ssl_client	1.36.1-r31	busybox	x86_64
+zlib	1.3.2-r0	zlib	x86_64
+zstd-libs	1.5.6-r0	zstd	x86_64
+#rc 0

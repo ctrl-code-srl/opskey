@@ -1,0 +1,270 @@
+### opskey:hostname
+ubuntu2204
+### opskey:uname
+Linux 6.6.87.2-microsoft-standard-WSL2 x86_64
+### opskey:os
+PRETTY_NAME="Ubuntu 22.04.5 LTS"
+NAME="Ubuntu"
+VERSION_ID="22.04"
+VERSION="22.04.5 LTS (Jammy Jellyfish)"
+VERSION_CODENAME=jammy
+ID=ubuntu
+ID_LIKE=debian
+HOME_URL="https://www.ubuntu.com/"
+SUPPORT_URL="https://help.ubuntu.com/"
+BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"
+PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"
+UBUNTU_CODENAME=jammy
+### opskey:uptime
+up 2 hours, 52 minutes
+### opskey:cpu
+4
+### opskey:cpuinfo
+Architecture:                         x86_64
+CPU op-mode(s):                       32-bit, 64-bit
+Address sizes:                        46 bits physical, 48 bits virtual
+Byte Order:                           Little Endian
+CPU(s):                               4
+On-line CPU(s) list:                  0-3
+Vendor ID:                            GenuineIntel
+Model name:                           Intel(R) Core(TM) i9-14900K
+CPU family:                           6
+Model:                                183
+Thread(s) per core:                   2
+Core(s) per socket:                   2
+Socket(s):                            1
+Stepping:                             1
+BogoMIPS:                             6374.40
+Flags:                                fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology tsc_reliable nonstop_tsc cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves avx_vnni vnmi umip waitpkg gfni vaes vpclmulqdq rdpid movdiri movdir64b fsrm md_clear serialize flush_l1d arch_capabilities
+Virtualization:                       VT-x
+Hypervisor vendor:                    Microsoft
+Virtualization type:                  full
+L1d cache:                            96 KiB (2 instances)
+L1i cache:                            64 KiB (2 instances)
+L2 cache:                             4 MiB (2 instances)
+L3 cache:                             36 MiB (1 instance)
+NUMA node(s):                         1
+NUMA node0 CPU(s):                    0-3
+Vulnerability Gather data sampling:   Not affected
+Vulnerability Itlb multihit:          Not affected
+Vulnerability L1tf:                   Not affected
+Vulnerability Mds:                    Not affected
+Vulnerability Meltdown:               Not affected
+Vulnerability Mmio stale data:        Not affected
+Vulnerability Reg file data sampling: Vulnerable: No microcode
+Vulnerability Retbleed:               Mitigation; Enhanced IBRS
+Vulnerability Spec rstack overflow:   Not affected
+Vulnerability Spec store bypass:      Mitigation; Speculative Store Bypass disabled via prctl
+Vulnerability Spectre v1:             Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+Vulnerability Spectre v2:             Mitigation; Enhanced / Automatic IBRS; IBPB conditional; RSB filling; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S
+Vulnerability Srbds:                  Not affected
+Vulnerability Tsx async abort:        Not affected
+### opskey:load
+1.41 0.40 0.15 2/580 1005
+### opskey:virt
+### opskey:boot
+2026-12-22 12:23:24
+### opskey:mem
+               total        used        free      shared  buff/cache   available
+Mem:            7943        2763         474          88        4705        4899
+Swap:           2048           1        2046
+### opskey:disk
+Filesystem     Type  Size  Used Avail Use% Mounted on
+/dev/sde       ext4 1007G  293G  664G  31% /etc/hosts
+### opskey:ip
+lo               UNKNOWN        127.0.0.1/8 ::1/128 
+eth0@if60        UP             172.17.0.2/16 
+### opskey:ports
+LISTEN 0      128    0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=987,fd=3))
+LISTEN 0      128       [::]:22    [::]:* users:(("sshd",pid=987,fd=4))
+### opskey:services
+### opskey:docker
+### opskey:podman
+### opskey:bin
+nginx	nginx version: nginx/1.18.0 (Ubuntu) 
+openssh	OpenSSH_8.9p1 Ubuntu-3ubuntu0.18, OpenSSL 3.0.2 15 Mar 2022 
+### opskey:udp
+### opskey:facts
+user.uid	v	0
+ports	v	ok
+udp	v	ok
+services	u	
+kernel.running	v	6.6.87.2-microsoft-standard-WSL2
+kernel.build	v	#1 SMP PREEMPT_DYNAMIC Thu Jun  5 18:30:46 UTC 2025
+kernel.reboot_required	a	
+sysctl.kernel.randomize_va_space	v	2
+sysctl.net.ipv4.ip_forward	v	1
+sysctl.net.ipv4.conf.all.rp_filter	v	2
+sysctl.kernel.unprivileged_bpf_disabled	v	2
+accounts.uid0	v	1
+accounts.login	v	root
+firewall.ufw	a	
+firewall.firewalld	a	
+firewall.nftables	a	
+firewall.ufw.enabled	a	
+firewall.rules	u	
+updates.auto	a	
+updates.index_time	v	1797948421
+sshd.source	v	effective
+sshd.maxauthtries	v	6
+sshd.permitrootlogin	v	without-password
+sshd.pubkeyauthentication	v	yes
+sshd.passwordauthentication	v	yes
+sshd.kbdinteractiveauthentication	v	no
+sshd.x11forwarding	v	yes
+sshd.permitemptypasswords	v	no
+docker	a	
+podman	a	
+### opskey:pkgs
+#manager dpkg
+adduser	3.118ubuntu5	adduser	3.118ubuntu5	ii 
+apt	2.4.15ubuntu0.1	apt	2.4.15ubuntu0.1	ii 
+base-files	12ubuntu4.7	base-files	12ubuntu4.7	ii 
+base-passwd	3.5.52build1	base-passwd	3.5.52build1	ii 
+bash	5.1-6ubuntu1.1	bash	5.1-6ubuntu1.1	ii 
+bsdutils	1:2.37.2-4ubuntu3.6	util-linux	2.37.2-4ubuntu3.6	ii 
+coreutils	8.32-4.1ubuntu1.4	coreutils	8.32-4.1ubuntu1.4	ii 
+dash	0.5.11+git20210903+057cd650a4ed-3build1	dash	0.5.11+git20210903+057cd650a4ed-3build1	ii 
+debconf	1.5.79ubuntu1	debconf	1.5.79ubuntu1	ii 
+debianutils	5.5-1ubuntu2	debianutils	5.5-1ubuntu2	ii 
+diffutils	1:3.8-0ubuntu2.1	diffutils	1:3.8-0ubuntu2.1	ii 
+dpkg	1.21.1ubuntu2.6	dpkg	1.21.1ubuntu2.6	ii 
+e2fsprogs	1.46.5-2ubuntu1.2	e2fsprogs	1.46.5-2ubuntu1.2	ii 
+findutils	4.8.0-1ubuntu3	findutils	4.8.0-1ubuntu3	ii 
+fontconfig-config	2.13.1-4.2ubuntu5	fontconfig	2.13.1-4.2ubuntu5	ii 
+fonts-dejavu-core	2.37-2build1	fonts-dejavu	2.37-2build1	ii 
+gcc-12-base:amd64	12.3.0-1ubuntu1~22.04.5	gcc-12	12.3.0-1ubuntu1~22.04.5	ii 
+gpgv	2.2.27-3ubuntu2.5	gnupg2	2.2.27-3ubuntu2.5	ii 
+grep	3.7-1build1	grep	3.7-1build1	ii 
+gzip	1.10-4ubuntu4.2	gzip	1.10-4ubuntu4.2	ii 
+hostname	3.23ubuntu2	hostname	3.23ubuntu2	ii 
+init-system-helpers	1.62	init-system-helpers	1.62	ii 
+iproute2	5.15.0-1ubuntu2.2	iproute2	5.15.0-1ubuntu2.2	ii 
+libacl1:amd64	2.3.1-1	acl	2.3.1-1	ii 
+libapt-pkg6.0:amd64	2.4.15ubuntu0.1	apt	2.4.15ubuntu0.1	ii 
+libattr1:amd64	1:2.5.1-1ubuntu0.1	attr	1:2.5.1-1ubuntu0.1	ii 
+libaudit-common	1:3.0.7-1ubuntu0.1	audit	1:3.0.7-1ubuntu0.1	ii 
+libaudit1:amd64	1:3.0.7-1ubuntu0.1	audit	1:3.0.7-1ubuntu0.1	ii 
+libblkid1:amd64	2.37.2-4ubuntu3.6	util-linux	2.37.2-4ubuntu3.6	ii 
+libbpf0:amd64	1:0.5.0-1ubuntu22.04.2	libbpf	0.5.0-1ubuntu22.04.2	ii 
+libbrotli1:amd64	1.0.9-2ubuntu0.1	brotli	1.0.9-2ubuntu0.1	ii 
+libbsd0:amd64	0.11.5-1	libbsd	0.11.5-1	ii 
+libbz2-1.0:amd64	1.0.8-5ubuntu0.1	bzip2	1.0.8-5ubuntu0.1	ii 
+libc-bin	2.35-0ubuntu3.19	glibc	2.35-0ubuntu3.19	ii 
+libc6:amd64	2.35-0ubuntu3.19	glibc	2.35-0ubuntu3.19	ii 
+libcap-ng0:amd64	0.7.9-2.2build3	libcap-ng	0.7.9-2.2build3	ii 
+libcap2:amd64	1:2.44-1ubuntu0.22.04.3	libcap2	1:2.44-1ubuntu0.22.04.3	ii 
+libcap2-bin	1:2.44-1ubuntu0.22.04.3	libcap2	1:2.44-1ubuntu0.22.04.3	ii 
+libcbor0.8:amd64	0.8.0-2ubuntu1	libcbor	0.8.0-2ubuntu1	ii 
+libcom-err2:amd64	1.46.5-2ubuntu1.2	e2fsprogs	1.46.5-2ubuntu1.2	ii 
+libcrypt1:amd64	1:4.4.27-1	libxcrypt	1:4.4.27-1	ii 
+libdb5.3:amd64	5.3.28+dfsg1-0.8ubuntu3	db5.3	5.3.28+dfsg1-0.8ubuntu3	ii 
+libdebconfclient0:amd64	0.261ubuntu1	cdebconf	0.261ubuntu1	ii 
+libdeflate0:amd64	1.10-2	libdeflate	1.10-2	ii 
+libedit2:amd64	3.1-20210910-1build1	libedit	3.1-20210910-1build1	ii 
+libelf1:amd64	0.186-1ubuntu0.2	elfutils	0.186-1ubuntu0.2	ii 
+libexpat1:amd64	2.4.7-1ubuntu0.13	expat	2.4.7-1ubuntu0.13	ii 
+libext2fs2:amd64	1.46.5-2ubuntu1.2	e2fsprogs	1.46.5-2ubuntu1.2	ii 
+libffi8:amd64	3.4.2-4	libffi	3.4.2-4	ii 
+libfido2-1:amd64	1.10.0-1	libfido2	1.10.0-1	ii 
+libfontconfig1:amd64	2.13.1-4.2ubuntu5	fontconfig	2.13.1-4.2ubuntu5	ii 
+libfreetype6:amd64	2.11.1+dfsg-1ubuntu0.4	freetype	2.11.1+dfsg-1ubuntu0.4	ii 
+libgcc-s1:amd64	12.3.0-1ubuntu1~22.04.5	gcc-12	12.3.0-1ubuntu1~22.04.5	ii 
+libgcrypt20:amd64	1.9.4-3ubuntu3.3	libgcrypt20	1.9.4-3ubuntu3.3	ii 
+libgd3:amd64	2.3.0-2ubuntu2.4	libgd2	2.3.0-2ubuntu2.4	ii 
+libgmp10:amd64	2:6.2.1+dfsg-3ubuntu1	gmp	2:6.2.1+dfsg-3ubuntu1	ii 
+libgnutls30:amd64	3.7.3-4ubuntu1.9	gnutls28	3.7.3-4ubuntu1.9	ii 
+libgpg-error0:amd64	1.43-3	libgpg-error	1.43-3	ii 
+libgssapi-krb5-2:amd64	1.19.2-2ubuntu0.12	krb5	1.19.2-2ubuntu0.12	ii 
+libhogweed6:amd64	3.7.3-1build2	nettle	3.7.3-1build2	ii 
+libicu70:amd64	70.1-2ubuntu1.2	icu	70.1-2ubuntu1.2	ii 
+libidn2-0:amd64	2.3.2-2build1	libidn2	2.3.2-2build1	ii 
+libjbig0:amd64	2.1-3.1ubuntu0.22.04.1	jbigkit	2.1-3.1ubuntu0.22.04.1	ii 
+libjpeg-turbo8:amd64	2.1.2-0ubuntu1	libjpeg-turbo	2.1.2-0ubuntu1	ii 
+libjpeg8:amd64	8c-2ubuntu10	libjpeg8-empty	8c-2ubuntu10	ii 
+libk5crypto3:amd64	1.19.2-2ubuntu0.12	krb5	1.19.2-2ubuntu0.12	ii 
+libkeyutils1:amd64	1.6.1-2ubuntu3	keyutils	1.6.1-2ubuntu3	ii 
+libkrb5-3:amd64	1.19.2-2ubuntu0.12	krb5	1.19.2-2ubuntu0.12	ii 
+libkrb5support0:amd64	1.19.2-2ubuntu0.12	krb5	1.19.2-2ubuntu0.12	ii 
+liblz4-1:amd64	1.9.3-2build2	lz4	1.9.3-2build2	ii 
+liblzma5:amd64	5.2.5-2ubuntu1.2	xz-utils	5.2.5-2ubuntu1.2	ii 
+libmaxminddb0:amd64	1.5.2-1build2	libmaxminddb	1.5.2-1build2	ii 
+libmd0:amd64	1.0.4-1build1	libmd	1.0.4-1build1	ii 
+libmnl0:amd64	1.0.4-3build2	libmnl	1.0.4-3build2	ii 
+libmount1:amd64	2.37.2-4ubuntu3.6	util-linux	2.37.2-4ubuntu3.6	ii 
+libncurses6:amd64	6.3-2ubuntu0.4	ncurses	6.3-2ubuntu0.4	ii 
+libncursesw6:amd64	6.3-2ubuntu0.4	ncurses	6.3-2ubuntu0.4	ii 
+libnettle8:amd64	3.7.3-1build2	nettle	3.7.3-1build2	ii 
+libnginx-mod-http-geoip2	1.18.0-6ubuntu14.25	nginx	1.18.0-6ubuntu14.25	ii 
+libnginx-mod-http-image-filter	1.18.0-6ubuntu14.25	nginx	1.18.0-6ubuntu14.25	ii 
+libnginx-mod-http-xslt-filter	1.18.0-6ubuntu14.25	nginx	1.18.0-6ubuntu14.25	ii 
+libnginx-mod-mail	1.18.0-6ubuntu14.25	nginx	1.18.0-6ubuntu14.25	ii 
+libnginx-mod-stream	1.18.0-6ubuntu14.25	nginx	1.18.0-6ubuntu14.25	ii 
+libnginx-mod-stream-geoip2	1.18.0-6ubuntu14.25	nginx	1.18.0-6ubuntu14.25	ii 
+libnsl2:amd64	1.3.0-2build2	libnsl	1.3.0-2build2	ii 
+libp11-kit0:amd64	0.24.0-6ubuntu0.1	p11-kit	0.24.0-6ubuntu0.1	ii 
+libpam-modules:amd64	1.4.0-11ubuntu2.8	pam	1.4.0-11ubuntu2.8	ii 
+libpam-modules-bin	1.4.0-11ubuntu2.8	pam	1.4.0-11ubuntu2.8	ii 
+libpam-runtime	1.4.0-11ubuntu2.8	pam	1.4.0-11ubuntu2.8	ii 
+libpam0g:amd64	1.4.0-11ubuntu2.8	pam	1.4.0-11ubuntu2.8	ii 
+libpcre2-8-0:amd64	10.39-3ubuntu0.2	pcre2	10.39-3ubuntu0.2	ii 
+libpcre3:amd64	2:8.39-13ubuntu0.22.04.1	pcre3	2:8.39-13ubuntu0.22.04.1	ii 
+libpng16-16:amd64	1.6.37-3ubuntu0.7	libpng1.6	1.6.37-3ubuntu0.7	ii 
+libprocps8:amd64	2:3.3.17-6ubuntu2.1	procps	2:3.3.17-6ubuntu2.1	ii 
+libseccomp2:amd64	2.5.3-2ubuntu3~22.04.1	libseccomp	2.5.3-2ubuntu3~22.04.1	ii 
+libselinux1:amd64	3.3-1build2	libselinux	3.3-1build2	ii 
+libsemanage-common	3.3-1build2	libsemanage	3.3-1build2	ii 
+libsemanage2:amd64	3.3-1build2	libsemanage	3.3-1build2	ii 
+libsepol2:amd64	3.3-1build1	libsepol	3.3-1build1	ii 
+libsmartcols1:amd64	2.37.2-4ubuntu3.6	util-linux	2.37.2-4ubuntu3.6	ii 
+libss2:amd64	1.46.5-2ubuntu1.2	e2fsprogs	1.46.5-2ubuntu1.2	ii 
+libssl3:amd64	3.0.2-0ubuntu1.31	openssl	3.0.2-0ubuntu1.31	ii 
+libstdc++6:amd64	12.3.0-1ubuntu1~22.04.5	gcc-12	12.3.0-1ubuntu1~22.04.5	ii 
+libsystemd0:amd64	249.11-0ubuntu3.23	systemd	249.11-0ubuntu3.23	ii 
+libtasn1-6:amd64	4.18.0-4ubuntu0.2	libtasn1-6	4.18.0-4ubuntu0.2	ii 
+libtiff5:amd64	4.3.0-6ubuntu0.15	tiff	4.3.0-6ubuntu0.15	ii 
+libtinfo6:amd64	6.3-2ubuntu0.4	ncurses	6.3-2ubuntu0.4	ii 
+libtirpc-common	1.3.2-2ubuntu0.1	libtirpc	1.3.2-2ubuntu0.1	ii 
+libtirpc3:amd64	1.3.2-2ubuntu0.1	libtirpc	1.3.2-2ubuntu0.1	ii 
+libudev1:amd64	249.11-0ubuntu3.23	systemd	249.11-0ubuntu3.23	ii 
+libunistring2:amd64	1.0-1	libunistring	1.0-1	ii 
+libuuid1:amd64	2.37.2-4ubuntu3.6	util-linux	2.37.2-4ubuntu3.6	ii 
+libwebp7:amd64	1.2.2-2ubuntu0.22.04.2	libwebp	1.2.2-2ubuntu0.22.04.2	ii 
+libwrap0:amd64	7.6.q-31build2	tcp-wrappers	7.6.q-31build2	ii 
+libx11-6:amd64	2:1.7.5-1ubuntu0.4	libx11	2:1.7.5-1ubuntu0.4	ii 
+libx11-data	2:1.7.5-1ubuntu0.4	libx11	2:1.7.5-1ubuntu0.4	ii 
+libxau6:amd64	1:1.0.9-1build5	libxau	1:1.0.9-1build5	ii 
+libxcb1:amd64	1.14-3ubuntu3	libxcb	1.14-3ubuntu3	ii 
+libxdmcp6:amd64	1:1.1.3-0ubuntu5	libxdmcp	1:1.1.3-0ubuntu5	ii 
+libxml2:amd64	2.9.13+dfsg-1ubuntu0.14	libxml2	2.9.13+dfsg-1ubuntu0.14	ii 
+libxpm4:amd64	1:3.5.12-1ubuntu0.22.04.4	libxpm	1:3.5.12-1ubuntu0.22.04.4	ii 
+libxslt1.1:amd64	1.1.34-4ubuntu0.22.04.5	libxslt	1.1.34-4ubuntu0.22.04.5	ii 
+libxtables12:amd64	1.8.7-1ubuntu5.2	iptables	1.8.7-1ubuntu5.2	ii 
+libxxhash0:amd64	0.8.1-1	xxhash	0.8.1-1	ii 
+libzstd1:amd64	1.4.8+dfsg-3build1	libzstd	1.4.8+dfsg-3build1	ii 
+login	1:4.8.1-2ubuntu2.3	shadow	1:4.8.1-2ubuntu2.3	ii 
+logsave	1.46.5-2ubuntu1.2	e2fsprogs	1.46.5-2ubuntu1.2	ii 
+lsb-base	11.1.0ubuntu4	lsb	11.1.0ubuntu4	ii 
+mawk	1.3.4.20200120-3	mawk	1.3.4.20200120-3	ii 
+mount	2.37.2-4ubuntu3.6	util-linux	2.37.2-4ubuntu3.6	ii 
+ncurses-base	6.3-2ubuntu0.4	ncurses	6.3-2ubuntu0.4	ii 
+ncurses-bin	6.3-2ubuntu0.4	ncurses	6.3-2ubuntu0.4	ii 
+nginx	1.18.0-6ubuntu14.25	nginx	1.18.0-6ubuntu14.25	ii 
+nginx-common	1.18.0-6ubuntu14.25	nginx	1.18.0-6ubuntu14.25	ii 
+nginx-core	1.18.0-6ubuntu14.25	nginx	1.18.0-6ubuntu14.25	ii 
+openssh-client	1:8.9p1-3ubuntu0.18	openssh	1:8.9p1-3ubuntu0.18	ii 
+openssh-server	1:8.9p1-3ubuntu0.18	openssh	1:8.9p1-3ubuntu0.18	ii 
+openssh-sftp-server	1:8.9p1-3ubuntu0.18	openssh	1:8.9p1-3ubuntu0.18	ii 
+passwd	1:4.8.1-2ubuntu2.3	shadow	1:4.8.1-2ubuntu2.3	ii 
+perl-base	5.34.0-3ubuntu1.11	perl	5.34.0-3ubuntu1.11	ii 
+procps	2:3.3.17-6ubuntu2.1	procps	2:3.3.17-6ubuntu2.1	ii 
+sed	4.8-1ubuntu2.1	sed	4.8-1ubuntu2.1	ii 
+sensible-utils	0.0.17	sensible-utils	0.0.17	ii 
+sysvinit-utils	3.01-1ubuntu1	sysvinit	3.01-1ubuntu1	ii 
+tar	1.34+dfsg-1ubuntu0.1.22.04.7	tar	1.34+dfsg-1ubuntu0.1.22.04.7	ii 
+ubuntu-keyring	2021.03.26	ubuntu-keyring	2021.03.26	ii 
+ucf	3.0043	ucf	3.0043	ii 
+usrmerge	25ubuntu2	usrmerge	25ubuntu2	ii 
+util-linux	2.37.2-4ubuntu3.6	util-linux	2.37.2-4ubuntu3.6	ii 
+zlib1g:amd64	1:1.2.11.dfsg-2ubuntu9.2	zlib	1:1.2.11.dfsg-2ubuntu9.2	ii 
+#rc 0

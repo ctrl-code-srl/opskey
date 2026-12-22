@@ -1,0 +1,238 @@
+### opskey:hostname
+debian12
+### opskey:uname
+Linux 6.6.87.2-microsoft-standard-WSL2 x86_64
+### opskey:os
+PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+NAME="Debian GNU/Linux"
+VERSION_ID="12"
+VERSION="12 (bookworm)"
+VERSION_CODENAME=bookworm
+ID=debian
+HOME_URL="https://www.debian.org/"
+SUPPORT_URL="https://www.debian.org/support"
+BUG_REPORT_URL="https://bugs.debian.org/"
+### opskey:uptime
+up 2 hours, 52 minutes
+### opskey:cpu
+4
+### opskey:cpuinfo
+Architecture:                         x86_64
+CPU op-mode(s):                       32-bit, 64-bit
+Address sizes:                        46 bits physical, 48 bits virtual
+Byte Order:                           Little Endian
+CPU(s):                               4
+On-line CPU(s) list:                  0-3
+Vendor ID:                            GenuineIntel
+Model name:                           Intel(R) Core(TM) i9-14900K
+CPU family:                           6
+Model:                                183
+Thread(s) per core:                   2
+Core(s) per socket:                   2
+Socket(s):                            1
+Stepping:                             1
+BogoMIPS:                             6374.40
+Flags:                                fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology tsc_reliable nonstop_tsc cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves avx_vnni vnmi umip waitpkg gfni vaes vpclmulqdq rdpid movdiri movdir64b fsrm md_clear serialize flush_l1d arch_capabilities
+Virtualization:                       VT-x
+Hypervisor vendor:                    Microsoft
+Virtualization type:                  full
+L1d cache:                            96 KiB (2 instances)
+L1i cache:                            64 KiB (2 instances)
+L2 cache:                             4 MiB (2 instances)
+L3 cache:                             36 MiB (1 instance)
+NUMA node(s):                         1
+NUMA node0 CPU(s):                    0-3
+Vulnerability Gather data sampling:   Not affected
+Vulnerability Itlb multihit:          Not affected
+Vulnerability L1tf:                   Not affected
+Vulnerability Mds:                    Not affected
+Vulnerability Meltdown:               Not affected
+Vulnerability Mmio stale data:        Not affected
+Vulnerability Reg file data sampling: Vulnerable: No microcode
+Vulnerability Retbleed:               Mitigation; Enhanced IBRS
+Vulnerability Spec rstack overflow:   Not affected
+Vulnerability Spec store bypass:      Mitigation; Speculative Store Bypass disabled via prctl
+Vulnerability Spectre v1:             Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+Vulnerability Spectre v2:             Mitigation; Enhanced / Automatic IBRS; IBPB conditional; RSB filling; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S
+Vulnerability Srbds:                  Not affected
+Vulnerability Tsx async abort:        Not affected
+### opskey:load
+1.50 0.37 0.14 2/625 727
+### opskey:virt
+### opskey:boot
+2026-12-22 12:23:23
+### opskey:mem
+               total        used        free      shared  buff/cache   available
+Mem:            7943        3316         147          88        4760        4626
+Swap:           2048           1        2046
+### opskey:disk
+Filesystem     Type  Size  Used Avail Use% Mounted on
+/dev/sde       ext4 1007G  293G  664G  31% /etc/hosts
+### opskey:ip
+lo               UNKNOWN        127.0.0.1/8 ::1/128 
+eth0@if62        UP             172.17.0.4/16 
+### opskey:ports
+LISTEN 0      128    0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=709,fd=3)) 
+LISTEN 0      511    0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=701,fd=5))
+LISTEN 0      128       [::]:22    [::]:* users:(("sshd",pid=709,fd=4)) 
+LISTEN 0      511       [::]:80    [::]:* users:(("nginx",pid=701,fd=6))
+### opskey:services
+### opskey:docker
+### opskey:podman
+### opskey:bin
+nginx	nginx version: nginx/1.22.1 
+openssh	OpenSSH_9.2p1 Debian-2+deb12u10, OpenSSL 3.0.22 25 Aug 2026 
+### opskey:udp
+### opskey:facts
+user.uid	v	0
+ports	v	ok
+udp	v	ok
+services	u	
+kernel.running	v	6.6.87.2-microsoft-standard-WSL2
+kernel.build	v	#1 SMP PREEMPT_DYNAMIC Thu Jun  5 18:30:46 UTC 2025
+kernel.reboot_required	a	
+sysctl.kernel.randomize_va_space	v	2
+sysctl.net.ipv4.ip_forward	v	1
+sysctl.net.ipv4.conf.all.rp_filter	v	2
+sysctl.kernel.unprivileged_bpf_disabled	v	2
+accounts.uid0	v	1
+accounts.login	v	root
+firewall.ufw	a	
+firewall.firewalld	a	
+firewall.nftables	a	
+firewall.ufw.enabled	a	
+firewall.rules	u	
+updates.auto	a	
+updates.index_time	v	1797948694
+sshd.source	v	effective
+sshd.maxauthtries	v	6
+sshd.permitrootlogin	v	without-password
+sshd.pubkeyauthentication	v	yes
+sshd.passwordauthentication	v	yes
+sshd.kbdinteractiveauthentication	v	no
+sshd.x11forwarding	v	yes
+sshd.permitemptypasswords	v	no
+docker	a	
+podman	a	
+### opskey:pkgs
+#manager dpkg
+adduser	3.134	adduser	3.134	ii 
+apt	2.6.2	apt	2.6.2	ii 
+base-files	12.4+deb12u15	base-files	12.4+deb12u15	ii 
+base-passwd	3.6.1	base-passwd	3.6.1	ii 
+bash	5.2.15-2+b13	bash	5.2.15-2	ii 
+bsdutils	1:2.38.1-5+deb12u4	util-linux	2.38.1-5+deb12u4	ii 
+coreutils	9.1-1	coreutils	9.1-1	ii 
+dash	0.5.12-2	dash	0.5.12-2	ii 
+debconf	1.5.82	debconf	1.5.82	ii 
+debian-archive-keyring	2023.3+deb12u2	debian-archive-keyring	2023.3+deb12u2	ii 
+debianutils	5.7-0.5~deb12u1	debianutils	5.7-0.5~deb12u1	ii 
+diffutils	1:3.8-4	diffutils	1:3.8-4	ii 
+dpkg	1.21.23	dpkg	1.21.23	ii 
+e2fsprogs	1.47.0-2+b2	e2fsprogs	1.47.0-2	ii 
+findutils	4.9.0-4	findutils	4.9.0-4	ii 
+gcc-12-base:amd64	12.2.0-14+deb12u1	gcc-12	12.2.0-14+deb12u1	ii 
+gpgv	2.2.40-1.1+deb12u2	gnupg2	2.2.40-1.1+deb12u2	ii 
+grep	3.8-5	grep	3.8-5	ii 
+gzip	1.12-1	gzip	1.12-1	ii 
+hostname	3.23+nmu1	hostname	3.23+nmu1	ii 
+init-system-helpers	1.65.2+deb12u1	init-system-helpers	1.65.2+deb12u1	ii 
+iproute2	6.1.0-3	iproute2	6.1.0-3	ii 
+libacl1:amd64	2.3.1-3	acl	2.3.1-3	ii 
+libapt-pkg6.0:amd64	2.6.2	apt	2.6.2	ii 
+libattr1:amd64	1:2.5.1-4	attr	1:2.5.1-4	ii 
+libaudit-common	1:3.0.9-1	audit	1:3.0.9-1	ii 
+libaudit1:amd64	1:3.0.9-1	audit	1:3.0.9-1	ii 
+libblkid1:amd64	2.38.1-5+deb12u4	util-linux	2.38.1-5+deb12u4	ii 
+libbpf1:amd64	1:1.1.2-0+deb12u1	libbpf	1.1.2-0+deb12u1	ii 
+libbsd0:amd64	0.11.7-2	libbsd	0.11.7-2	ii 
+libbz2-1.0:amd64	1.0.8-5+b1	bzip2	1.0.8-5	ii 
+libc-bin	2.36-9+deb12u15	glibc	2.36-9+deb12u15	ii 
+libc6:amd64	2.36-9+deb12u15	glibc	2.36-9+deb12u15	ii 
+libcap-ng0:amd64	0.8.3-1+b3	libcap-ng	0.8.3-1	ii 
+libcap2:amd64	1:2.66-4+deb12u3+b1	libcap2	1:2.66-4+deb12u3	ii 
+libcap2-bin	1:2.66-4+deb12u3+b1	libcap2	1:2.66-4+deb12u3	ii 
+libcbor0.8:amd64	0.8.0-2+b1	libcbor	0.8.0-2	ii 
+libcom-err2:amd64	1.47.0-2+b2	e2fsprogs	1.47.0-2	ii 
+libcrypt1:amd64	1:4.4.33-2	libxcrypt	1:4.4.33-2	ii 
+libdb5.3:amd64	5.3.28+dfsg2-1	db5.3	5.3.28+dfsg2-1	ii 
+libdebconfclient0:amd64	0.270	cdebconf	0.270	ii 
+libedit2:amd64	3.1-20221030-2	libedit	3.1-20221030-2	ii 
+libelf1:amd64	0.188-2.1	elfutils	0.188-2.1	ii 
+libext2fs2:amd64	1.47.0-2+b2	e2fsprogs	1.47.0-2	ii 
+libffi8:amd64	3.4.4-1	libffi	3.4.4-1	ii 
+libfido2-1:amd64	1.12.0-2+b1	libfido2	1.12.0-2	ii 
+libgcc-s1:amd64	12.2.0-14+deb12u1	gcc-12	12.2.0-14+deb12u1	ii 
+libgcrypt20:amd64	1.10.1-3+deb12u1	libgcrypt20	1.10.1-3+deb12u1	ii 
+libgmp10:amd64	2:6.2.1+dfsg1-1.1	gmp	2:6.2.1+dfsg1-1.1	ii 
+libgnutls30:amd64	3.7.9-2+deb12u7	gnutls28	3.7.9-2+deb12u7	ii 
+libgpg-error0:amd64	1.46-1	libgpg-error	1.46-1	ii 
+libgssapi-krb5-2:amd64	1.20.1-2+deb12u5	krb5	1.20.1-2+deb12u5	ii 
+libhogweed6:amd64	3.8.1-2	nettle	3.8.1-2	ii 
+libidn2-0:amd64	2.3.3-1+b1	libidn2	2.3.3-1	ii 
+libk5crypto3:amd64	1.20.1-2+deb12u5	krb5	1.20.1-2+deb12u5	ii 
+libkeyutils1:amd64	1.6.3-2	keyutils	1.6.3-2	ii 
+libkrb5-3:amd64	1.20.1-2+deb12u5	krb5	1.20.1-2+deb12u5	ii 
+libkrb5support0:amd64	1.20.1-2+deb12u5	krb5	1.20.1-2+deb12u5	ii 
+liblz4-1:amd64	1.9.4-1	lz4	1.9.4-1	ii 
+liblzma5:amd64	5.4.1-1+deb12u2	xz-utils	5.4.1-1+deb12u2	ii 
+libmd0:amd64	1.0.4-2	libmd	1.0.4-2	ii 
+libmnl0:amd64	1.0.4-3	libmnl	1.0.4-3	ii 
+libmount1:amd64	2.38.1-5+deb12u4	util-linux	2.38.1-5+deb12u4	ii 
+libncursesw6:amd64	6.4-4	ncurses	6.4-4	ii 
+libnettle8:amd64	3.8.1-2	nettle	3.8.1-2	ii 
+libnsl2:amd64	1.3.0-2	libnsl	1.3.0-2	ii 
+libp11-kit0:amd64	0.24.1-2	p11-kit	0.24.1-2	ii 
+libpam-modules:amd64	1.5.2-6+deb12u3	pam	1.5.2-6+deb12u3	ii 
+libpam-modules-bin	1.5.2-6+deb12u3	pam	1.5.2-6+deb12u3	ii 
+libpam-runtime	1.5.2-6+deb12u3	pam	1.5.2-6+deb12u3	ii 
+libpam0g:amd64	1.5.2-6+deb12u3	pam	1.5.2-6+deb12u3	ii 
+libpcre2-8-0:amd64	10.42-1+deb12u2	pcre2	10.42-1+deb12u2	ii 
+libproc2-0:amd64	2:4.0.2-3	procps	2:4.0.2-3	ii 
+libseccomp2:amd64	2.5.4-1+deb12u1	libseccomp	2.5.4-1+deb12u1	ii 
+libselinux1:amd64	3.4-1+b6	libselinux	3.4-1	ii 
+libsemanage-common	3.4-1	libsemanage	3.4-1	ii 
+libsemanage2:amd64	3.4-1+b5	libsemanage	3.4-1	ii 
+libsepol2:amd64	3.4-2.1	libsepol	3.4-2.1	ii 
+libsmartcols1:amd64	2.38.1-5+deb12u4	util-linux	2.38.1-5+deb12u4	ii 
+libss2:amd64	1.47.0-2+b2	e2fsprogs	1.47.0-2	ii 
+libssl3:amd64	3.0.22-1~deb12u2	openssl	3.0.22-1~deb12u2	ii 
+libstdc++6:amd64	12.2.0-14+deb12u1	gcc-12	12.2.0-14+deb12u1	ii 
+libsystemd0:amd64	252.39-1~deb12u2	systemd	252.39-1~deb12u2	ii 
+libtasn1-6:amd64	4.19.0-2+deb12u1	libtasn1-6	4.19.0-2+deb12u1	ii 
+libtinfo6:amd64	6.4-4	ncurses	6.4-4	ii 
+libtirpc-common	1.3.3+ds-1	libtirpc	1.3.3+ds-1	ii 
+libtirpc3:amd64	1.3.3+ds-1	libtirpc	1.3.3+ds-1	ii 
+libudev1:amd64	252.39-1~deb12u2	systemd	252.39-1~deb12u2	ii 
+libunistring2:amd64	1.0-2	libunistring	1.0-2	ii 
+libuuid1:amd64	2.38.1-5+deb12u4	util-linux	2.38.1-5+deb12u4	ii 
+libwrap0:amd64	7.6.q-32	tcp-wrappers	7.6.q-32	ii 
+libxtables12:amd64	1.8.9-2	iptables	1.8.9-2	ii 
+libxxhash0:amd64	0.8.1-1	xxhash	0.8.1-1	ii 
+libzstd1:amd64	1.5.4+dfsg2-5+deb12u1	libzstd	1.5.4+dfsg2-5+deb12u1	ii 
+login	1:4.13.1+dfsg1-0+deb12u1	shadow	1:4.13.1+dfsg1-0+deb12u1	ii 
+logsave	1.47.0-2+b2	e2fsprogs	1.47.0-2	ii 
+mawk	1.3.4.20200120-3.1	mawk	1.3.4.20200120-3.1	ii 
+mount	2.38.1-5+deb12u4	util-linux	2.38.1-5+deb12u4	ii 
+ncurses-base	6.4-4	ncurses	6.4-4	ii 
+ncurses-bin	6.4-4	ncurses	6.4-4	ii 
+nginx	1.22.1-9+deb12u12	nginx	1.22.1-9+deb12u12	ii 
+nginx-common	1.22.1-9+deb12u12	nginx	1.22.1-9+deb12u12	ii 
+openssh-client	1:9.2p1-2+deb12u10	openssh	1:9.2p1-2+deb12u10	ii 
+openssh-server	1:9.2p1-2+deb12u10	openssh	1:9.2p1-2+deb12u10	ii 
+openssh-sftp-server	1:9.2p1-2+deb12u10	openssh	1:9.2p1-2+deb12u10	ii 
+passwd	1:4.13.1+dfsg1-0+deb12u1	shadow	1:4.13.1+dfsg1-0+deb12u1	ii 
+perl-base	5.36.0-7+deb12u4	perl	5.36.0-7+deb12u4	ii 
+procps	2:4.0.2-3	procps	2:4.0.2-3	ii 
+runit-helper	2.15.2	dh-runit	2.15.2	ii 
+sed	4.9-1+deb12u1	sed	4.9-1+deb12u1	ii 
+sensible-utils	0.0.17+nmu1	sensible-utils	0.0.17+nmu1	ii 
+sysvinit-utils	3.06-4	sysvinit	3.06-4	ii 
+tar	1.34+dfsg-1.2+deb12u1	tar	1.34+dfsg-1.2+deb12u1	ii 
+tzdata	2026f-0+deb12u1	tzdata	2026f-0+deb12u1	ii 
+ucf	3.0043+nmu1+deb12u1	ucf	3.0043+nmu1+deb12u1	ii 
+usr-is-merged	37~deb12u1	usrmerge	37~deb12u1	ii 
+util-linux	2.38.1-5+deb12u4	util-linux	2.38.1-5+deb12u4	ii 
+util-linux-extra	2.38.1-5+deb12u4	util-linux	2.38.1-5+deb12u4	ii 
+zlib1g:amd64	1:1.2.13.dfsg-1+deb12u1	zlib	1:1.2.13.dfsg-1+deb12u1	ii 
+#rc 0

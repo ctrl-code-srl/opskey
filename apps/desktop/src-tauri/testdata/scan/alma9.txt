@@ -1,0 +1,293 @@
+### opskey:hostname
+alma9
+### opskey:uname
+Linux 6.6.87.2-microsoft-standard-WSL2 x86_64
+### opskey:os
+NAME="AlmaLinux"
+VERSION="9.9 (Chartreuse Bobcat)"
+ID="almalinux"
+ID_LIKE="rhel centos fedora"
+VERSION_ID="9.9"
+PLATFORM_ID="platform:el9"
+PRETTY_NAME="AlmaLinux 9.9 (Chartreuse Bobcat)"
+ANSI_COLOR="0;34"
+LOGO="fedora-logo-icon"
+CPE_NAME="cpe:/o:almalinux:almalinux:9::baseos"
+HOME_URL="https://almalinux.org/"
+DOCUMENTATION_URL="https://wiki.almalinux.org/"
+BUG_REPORT_URL="https://bugs.almalinux.org/"
+
+ALMALINUX_MANTISBT_PROJECT="AlmaLinux-9"
+ALMALINUX_MANTISBT_PROJECT_VERSION="9.9"
+REDHAT_SUPPORT_PRODUCT="AlmaLinux"
+REDHAT_SUPPORT_PRODUCT_VERSION="9.9"
+SUPPORT_END=2032-06-01
+### opskey:uptime
+up 2 hours, 52 minutes
+### opskey:cpu
+4
+### opskey:cpuinfo
+Architecture:                         x86_64
+CPU op-mode(s):                       32-bit, 64-bit
+Address sizes:                        46 bits physical, 48 bits virtual
+Byte Order:                           Little Endian
+CPU(s):                               4
+On-line CPU(s) list:                  0-3
+Vendor ID:                            GenuineIntel
+Model name:                           Intel(R) Core(TM) i9-14900K
+CPU family:                           6
+Model:                                183
+Thread(s) per core:                   2
+Core(s) per socket:                   2
+Socket(s):                            1
+Stepping:                             1
+BogoMIPS:                             6374.40
+Flags:                                fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology tsc_reliable nonstop_tsc cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves avx_vnni vnmi umip waitpkg gfni vaes vpclmulqdq rdpid movdiri movdir64b fsrm md_clear serialize flush_l1d arch_capabilities
+Virtualization:                       VT-x
+Hypervisor vendor:                    Microsoft
+Virtualization type:                  full
+L1d cache:                            96 KiB (2 instances)
+L1i cache:                            64 KiB (2 instances)
+L2 cache:                             4 MiB (2 instances)
+L3 cache:                             36 MiB (1 instance)
+NUMA node(s):                         1
+NUMA node0 CPU(s):                    0-3
+Vulnerability Gather data sampling:   Not affected
+Vulnerability Itlb multihit:          Not affected
+Vulnerability L1tf:                   Not affected
+Vulnerability Mds:                    Not affected
+Vulnerability Meltdown:               Not affected
+Vulnerability Mmio stale data:        Not affected
+Vulnerability Reg file data sampling: Vulnerable: No microcode
+Vulnerability Retbleed:               Mitigation; Enhanced IBRS
+Vulnerability Spec rstack overflow:   Not affected
+Vulnerability Spec store bypass:      Mitigation; Speculative Store Bypass disabled via prctl
+Vulnerability Spectre v1:             Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+Vulnerability Spectre v2:             Mitigation; Enhanced / Automatic IBRS; IBPB conditional; RSB filling; PBRSB-eIBRS SW sequence; BHI BHI_DIS_S
+Vulnerability Srbds:                  Not affected
+Vulnerability Tsx async abort:        Not affected
+### opskey:load
+1.50 0.37 0.14 1/594 94
+### opskey:virt
+wsl
+### opskey:boot
+2026-12-22 12:23:23
+### opskey:mem
+               total        used        free      shared  buff/cache   available
+Mem:            7943        3144         338          88        4740        4798
+Swap:           2048           1        2046
+### opskey:disk
+Filesystem     Type  Size  Used Avail Use% Mounted on
+/dev/sde       ext4 1007G  293G  664G  31% /etc/hosts
+### opskey:ip
+lo               UNKNOWN        127.0.0.1/8 ::1/128 
+eth0@if64        UP             172.17.0.6/16 
+### opskey:ports
+LISTEN 0      128    0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=77,fd=7))
+LISTEN 0      128       [::]:22    [::]:* users:(("sshd",pid=77,fd=8))
+### opskey:services
+### opskey:docker
+### opskey:podman
+### opskey:bin
+python	Python 3.9.25 
+### opskey:udp
+### opskey:facts
+user.uid	v	0
+ports	v	ok
+udp	v	ok
+services	u	
+kernel.running	v	6.6.87.2-microsoft-standard-WSL2
+kernel.build	v	#1 SMP PREEMPT_DYNAMIC Thu Jun  5 18:30:46 UTC 2025
+kernel.reboot_required	u	
+sysctl.kernel.randomize_va_space	v	2
+sysctl.net.ipv4.ip_forward	v	1
+sysctl.net.ipv4.conf.all.rp_filter	v	2
+sysctl.kernel.unprivileged_bpf_disabled	v	2
+accounts.uid0	v	1
+accounts.login	v	root
+firewall.ufw	a	
+firewall.firewalld	a	
+firewall.nftables	a	
+firewall.ufw.enabled	a	
+firewall.rules	u	
+updates.auto	a	
+updates.index_time	v	1797952537
+sshd.source	v	effective
+sshd.maxauthtries	v	6
+sshd.permitrootlogin	v	yes
+sshd.pubkeyauthentication	v	yes
+sshd.passwordauthentication	v	yes
+sshd.kbdinteractiveauthentication	v	no
+sshd.x11forwarding	v	yes
+sshd.permitemptypasswords	v	no
+docker	a	
+podman	a	
+### opskey:pkgs
+#manager rpm
+gpg-pubkey	(none)	b86b3716	61e69f29	(none)	(none)	(none)
+tzdata	(none)	2026f	1.el9_9	noarch	tzdata-2026f-1.el9_9.src.rpm	AlmaLinux
+python3-setuptools-wheel	(none)	53.0.0	15.el9	noarch	python-setuptools-53.0.0-15.el9.src.rpm	AlmaLinux
+pcre2-syntax	(none)	10.40	7.el9_8	noarch	pcre2-10.40-7.el9_8.src.rpm	AlmaLinux
+ncurses-base	(none)	6.2	12.20210508.el9	noarch	ncurses-6.2-12.20210508.el9.src.rpm	AlmaLinux
+libreport-filesystem	(none)	2.15.2	6.el9.alma	noarch	libreport-2.15.2-6.el9.alma.src.rpm	AlmaLinux
+dnf-data	(none)	4.14.0	37.el9.alma.1	noarch	dnf-4.14.0-37.el9.alma.1.src.rpm	AlmaLinux
+almalinux-gpg-keys	(none)	9.9	1.el9	x86_64	almalinux-release-9.9-1.el9.src.rpm	AlmaLinux
+almalinux-release	(none)	9.9	1.el9	x86_64	almalinux-release-9.9-1.el9.src.rpm	AlmaLinux
+almalinux-repos	(none)	9.9	1.el9	x86_64	almalinux-release-9.9-1.el9.src.rpm	AlmaLinux
+setup	(none)	2.13.7	10.el9	noarch	setup-2.13.7-10.el9.src.rpm	AlmaLinux
+filesystem	(none)	3.16	5.el9	x86_64	filesystem-3.16-5.el9.src.rpm	AlmaLinux
+basesystem	(none)	11	13.el9	noarch	basesystem-11-13.el9.src.rpm	AlmaLinux
+ncurses-libs	(none)	6.2	12.20210508.el9	x86_64	ncurses-6.2-12.20210508.el9.src.rpm	AlmaLinux
+bash	(none)	5.1.8	9.el9	x86_64	bash-5.1.8-9.el9.src.rpm	AlmaLinux
+libgcc	(none)	11.5.0	17.el9_9.alma.1	x86_64	gcc-11.5.0-17.el9_9.alma.1.src.rpm	AlmaLinux
+glibc-minimal-langpack	(none)	2.34	290.el9_9	x86_64	glibc-2.34-290.el9_9.src.rpm	AlmaLinux
+glibc-common	(none)	2.34	290.el9_9	x86_64	glibc-2.34-290.el9_9.src.rpm	AlmaLinux
+glibc	(none)	2.34	290.el9_9	x86_64	glibc-2.34-290.el9_9.src.rpm	AlmaLinux
+zlib	(none)	1.2.11	40.el9	x86_64	zlib-1.2.11-40.el9.src.rpm	AlmaLinux
+xz-libs	(none)	5.2.5	8.el9_9.1	x86_64	xz-5.2.5-8.el9_9.1.src.rpm	AlmaLinux
+libacl	(none)	2.4.0	2.el9	x86_64	acl-2.4.0-2.el9.src.rpm	AlmaLinux
+bzip2-libs	(none)	1.0.8	11.el9	x86_64	bzip2-1.0.8-11.el9.src.rpm	AlmaLinux
+libzstd	(none)	1.5.5	1.el9	x86_64	zstd-1.5.5-1.el9.src.rpm	AlmaLinux
+libcap	(none)	2.48	10.el9_8.1	x86_64	libcap-2.48-10.el9_8.1.src.rpm	AlmaLinux
+libxcrypt	(none)	4.4.18	3.el9	x86_64	libxcrypt-4.4.18-3.el9.src.rpm	AlmaLinux
+sqlite-libs	(none)	3.34.1	11.el9_8	x86_64	sqlite-3.34.1-11.el9_8.src.rpm	AlmaLinux
+libuuid	(none)	2.37.4	28.el9_9.1	x86_64	util-linux-2.37.4-28.el9_9.1.src.rpm	AlmaLinux
+libgpg-error	(none)	1.42	5.el9	x86_64	libgpg-error-1.42-5.el9.src.rpm	AlmaLinux
+libstdc++	(none)	11.5.0	17.el9_9.alma.1	x86_64	gcc-11.5.0-17.el9_9.alma.1.src.rpm	AlmaLinux
+libxml2	(none)	2.9.13	18.el9_9.1	x86_64	libxml2-2.9.13-18.el9_9.1.src.rpm	AlmaLinux
+libffi	(none)	3.4.2	8.el9	x86_64	libffi-3.4.2-8.el9.src.rpm	AlmaLinux
+libsmartcols	(none)	2.37.4	28.el9_9.1	x86_64	util-linux-2.37.4-28.el9_9.1.src.rpm	AlmaLinux
+popt	(none)	1.18	8.el9	x86_64	popt-1.18-8.el9.src.rpm	AlmaLinux
+readline	(none)	8.1	4.el9	x86_64	readline-8.1-4.el9.src.rpm	AlmaLinux
+crypto-policies	(none)	20260714	1.git65b74f7.el9	noarch	crypto-policies-20260714-1.git65b74f7.el9.src.rpm	AlmaLinux
+libgcrypt	(none)	1.10.0	13.el9_8	x86_64	libgcrypt-1.10.0-13.el9_8.src.rpm	AlmaLinux
+elfutils-libelf	(none)	0.195	1.el9.alma.1	x86_64	elfutils-0.195-1.el9.alma.1.src.rpm	AlmaLinux
+expat	(none)	2.5.0	9.el9_9.4	x86_64	expat-2.5.0-9.el9_9.4.src.rpm	AlmaLinux
+json-c	(none)	0.14	11.el9	x86_64	json-c-0.14-11.el9.src.rpm	AlmaLinux
+keyutils-libs	(none)	1.6.3	1.el9	x86_64	keyutils-1.6.3-1.el9.src.rpm	AlmaLinux
+libattr	(none)	2.6.0	2.el9	x86_64	attr-2.6.0-2.el9.src.rpm	AlmaLinux
+libcap-ng	(none)	0.8.2	7.el9	x86_64	libcap-ng-0.8.2-7.el9.src.rpm	AlmaLinux
+audit-libs	(none)	3.1.5	9.el9	x86_64	audit-3.1.5-9.el9.src.rpm	AlmaLinux
+libcom_err	(none)	1.46.5	8.el9	x86_64	e2fsprogs-1.46.5-8.el9.src.rpm	AlmaLinux
+libtasn1	(none)	4.16.0	10.el9_8	x86_64	libtasn1-4.16.0-10.el9_8.src.rpm	AlmaLinux
+p11-kit	(none)	0.26.4	1.el9_8	x86_64	p11-kit-0.26.4-1.el9_8.src.rpm	AlmaLinux
+lua-libs	(none)	5.4.4	4.el9	x86_64	lua-5.4.4-4.el9.src.rpm	AlmaLinux
+lz4-libs	(none)	1.9.3	5.el9	x86_64	lz4-1.9.3-5.el9.src.rpm	AlmaLinux
+libassuan	(none)	2.5.5	3.el9	x86_64	libassuan-2.5.5-3.el9.src.rpm	AlmaLinux
+file-libs	(none)	5.39	19.el9	x86_64	file-5.39-19.el9.src.rpm	AlmaLinux
+alternatives	(none)	1.24	2.el9	x86_64	chkconfig-1.24-2.el9.src.rpm	AlmaLinux
+p11-kit-trust	(none)	0.26.4	1.el9_8	x86_64	p11-kit-0.26.4-1.el9_8.src.rpm	AlmaLinux
+gdbm-libs	1	1.23	1.el9	x86_64	gdbm-1.23-1.el9.src.rpm	AlmaLinux
+gmp	1	6.2.0	13.el9	x86_64	gmp-6.2.0-13.el9.src.rpm	AlmaLinux
+libsepol	(none)	3.6	3.el9	x86_64	libsepol-3.6-3.el9.src.rpm	AlmaLinux
+libsigsegv	(none)	2.13	4.el9	x86_64	libsigsegv-2.13-4.el9.src.rpm	AlmaLinux
+libunistring	(none)	0.9.10	15.el9	x86_64	libunistring-0.9.10-15.el9.src.rpm	AlmaLinux
+libidn2	(none)	2.3.0	7.el9	x86_64	libidn2-2.3.0-7.el9.src.rpm	AlmaLinux
+pcre	(none)	8.44	4.el9	x86_64	pcre-8.44-4.el9.src.rpm	AlmaLinux
+grep	(none)	3.6	5.el9	x86_64	grep-3.6-5.el9.src.rpm	AlmaLinux
+pcre2	(none)	10.40	7.el9_8	x86_64	pcre2-10.40-7.el9_8.src.rpm	AlmaLinux
+libselinux	(none)	3.6	4.el9	x86_64	libselinux-3.6-4.el9.src.rpm	AlmaLinux
+coreutils-single	(none)	8.32	43.el9	x86_64	coreutils-8.32-43.el9.src.rpm	AlmaLinux
+libblkid	(none)	2.37.4	28.el9_9.1	x86_64	util-linux-2.37.4-28.el9_9.1.src.rpm	AlmaLinux
+libmount	(none)	2.37.4	28.el9_9.1	x86_64	util-linux-2.37.4-28.el9_9.1.src.rpm	AlmaLinux
+sed	(none)	4.8	10.el9	x86_64	sed-4.8-10.el9.src.rpm	AlmaLinux
+libfdisk	(none)	2.37.4	28.el9_9.1	x86_64	util-linux-2.37.4-28.el9_9.1.src.rpm	AlmaLinux
+gzip	(none)	1.12	2.el9_8	x86_64	gzip-1.12-2.el9_8.src.rpm	AlmaLinux
+cracklib	(none)	2.9.6	28.el9	x86_64	cracklib-2.9.6-28.el9.src.rpm	AlmaLinux
+cracklib-dicts	(none)	2.9.6	28.el9	x86_64	cracklib-2.9.6-28.el9.src.rpm	AlmaLinux
+findutils	1	4.8.0	7.el9	x86_64	findutils-4.8.0-7.el9.src.rpm	AlmaLinux
+ca-certificates	(none)	2026.2.92_v9.0.319	90.3.el9_8	noarch	ca-certificates-2026.2.92_v9.0.319-90.3.el9_8.src.rpm	AlmaLinux
+openssl-fips-provider	1	3.5.9	1.el9_9	x86_64	openssl-3.5.9-1.el9_9.src.rpm	AlmaLinux
+openssl-libs	1	3.5.9	1.el9_9	x86_64	openssl-3.5.9-1.el9_9.src.rpm	AlmaLinux
+systemd-libs	(none)	252	79.el9_9.alma.1	x86_64	systemd-252-79.el9_9.alma.1.src.rpm	AlmaLinux
+dbus-libs	1	1.12.20	10.el9	x86_64	dbus-1.12.20-10.el9.src.rpm	AlmaLinux
+util-linux-core	(none)	2.37.4	28.el9_9.1	x86_64	util-linux-2.37.4-28.el9_9.1.src.rpm	AlmaLinux
+kmod-libs	(none)	28	11.el9	x86_64	kmod-28-11.el9.src.rpm	AlmaLinux
+libarchive	(none)	3.5.3	11.el9_8	x86_64	libarchive-3.5.3-11.el9_8.src.rpm	AlmaLinux
+libevent	(none)	2.1.13	1.el9_8	x86_64	libevent-2.1.13-1.el9_8.src.rpm	AlmaLinux
+openssl	1	3.5.9	1.el9_9	x86_64	openssl-3.5.9-1.el9_9.src.rpm	AlmaLinux
+python3-pip-wheel	(none)	21.3.1	2.el9_8	noarch	python-pip-21.3.1-2.el9_8.src.rpm	AlmaLinux
+python3	(none)	3.9.25	16.el9_9	x86_64	python3.9-3.9.25-16.el9_9.src.rpm	AlmaLinux
+python3-libs	(none)	3.9.25	16.el9_9	x86_64	python3.9-3.9.25-16.el9_9.src.rpm	AlmaLinux
+python3-six	(none)	1.15.0	9.el9	noarch	python-six-1.15.0-9.el9.src.rpm	AlmaLinux
+python3-dateutil	1	2.9.0.post0	1.el9_7	noarch	python-dateutil-2.9.0.post0-1.el9_7.src.rpm	AlmaLinux
+python3-systemd	(none)	234	19.el9	x86_64	python-systemd-234-19.el9.src.rpm	AlmaLinux
+libsemanage	(none)	3.6	5.el9_6	x86_64	libsemanage-3.6-5.el9_6.src.rpm	AlmaLinux
+shadow-utils	2	4.9	17.el9	x86_64	shadow-utils-4.9-17.el9.src.rpm	AlmaLinux
+libutempter	(none)	1.2.1	6.el9	x86_64	libutempter-1.2.1-6.el9.src.rpm	AlmaLinux
+mpfr	(none)	4.1.0	10.el9	x86_64	mpfr-4.1.0-10.el9.src.rpm	AlmaLinux
+gawk	(none)	5.1.0	7.el9	x86_64	gawk-5.1.0-7.el9.src.rpm	AlmaLinux
+attr	(none)	2.6.0	2.el9	x86_64	attr-2.6.0-2.el9.src.rpm	AlmaLinux
+keyutils	(none)	1.6.3	1.el9	x86_64	keyutils-1.6.3-1.el9.src.rpm	AlmaLinux
+libcomps	(none)	0.1.18	1.el9	x86_64	libcomps-0.1.18-1.el9.src.rpm	AlmaLinux
+python3-libcomps	(none)	0.1.18	1.el9	x86_64	libcomps-0.1.18-1.el9.src.rpm	AlmaLinux
+libksba	(none)	1.5.1	7.el9	x86_64	libksba-1.5.1-7.el9.src.rpm	AlmaLinux
+acl	(none)	2.4.0	2.el9	x86_64	acl-2.4.0-2.el9.src.rpm	AlmaLinux
+libdb	(none)	5.3.28	57.el9_6	x86_64	libdb-5.3.28-57.el9_6.src.rpm	AlmaLinux
+libeconf	(none)	0.4.1	7.el9_8	x86_64	libeconf-0.4.1-7.el9_8.src.rpm	AlmaLinux
+libpwquality	(none)	1.4.4	8.el9	x86_64	libpwquality-1.4.4-8.el9.src.rpm	AlmaLinux
+pam	(none)	1.5.1	29.el9	x86_64	pam-1.5.1-29.el9.src.rpm	AlmaLinux
+util-linux	(none)	2.37.4	28.el9_9.1	x86_64	util-linux-2.37.4-28.el9_9.1.src.rpm	AlmaLinux
+libgomp	(none)	11.5.0	17.el9_9.alma.1	x86_64	gcc-11.5.0-17.el9_9.alma.1.src.rpm	AlmaLinux
+libnghttp2	(none)	1.43.0	8.el9	x86_64	nghttp2-1.43.0-8.el9.src.rpm	AlmaLinux
+libseccomp	(none)	2.5.6	1.el9	x86_64	libseccomp-2.5.6-1.el9.src.rpm	AlmaLinux
+libtool-ltdl	(none)	2.4.6	46.el9	x86_64	libtool-2.4.6-46.el9.src.rpm	AlmaLinux
+libverto	(none)	0.3.2	3.el9	x86_64	libverto-0.3.2-3.el9.src.rpm	AlmaLinux
+libcurl-minimal	(none)	7.76.1	43.el9	x86_64	curl-7.76.1-43.el9.src.rpm	AlmaLinux
+curl-minimal	(none)	7.76.1	43.el9	x86_64	curl-7.76.1-43.el9.src.rpm	AlmaLinux
+rpm-libs	(none)	4.16.1.3	43.el9_9	x86_64	rpm-4.16.1.3-43.el9_9.src.rpm	AlmaLinux
+rpm	(none)	4.16.1.3	43.el9_9	x86_64	rpm-4.16.1.3-43.el9_9.src.rpm	AlmaLinux
+libsolv	(none)	0.7.24	6.el9_8	x86_64	libsolv-0.7.24-6.el9_8.src.rpm	AlmaLinux
+tpm2-tss	(none)	3.2.3	1.el9	x86_64	tpm2-tss-3.2.3-1.el9.src.rpm	AlmaLinux
+ima-evm-utils	(none)	1.6.2	4.el9	x86_64	ima-evm-utils-1.6.2-4.el9.src.rpm	AlmaLinux
+cyrus-sasl-lib	(none)	2.1.27	22.el9	x86_64	cyrus-sasl-2.1.27-22.el9.src.rpm	AlmaLinux
+openldap	(none)	2.6.13	1.el9	x86_64	openldap-2.6.13-1.el9.src.rpm	AlmaLinux
+libyaml	(none)	0.2.5	7.el9	x86_64	libyaml-0.2.5-7.el9.src.rpm	AlmaLinux
+nettle	(none)	3.10.1	1.el9	x86_64	nettle-3.10.1-1.el9.src.rpm	AlmaLinux
+gnutls	(none)	3.8.10	9.el9_8	x86_64	gnutls-3.8.10-9.el9_8.src.rpm	AlmaLinux
+glib2	(none)	2.68.4	29.el9_9.1	x86_64	glib2-2.68.4-29.el9_9.1.src.rpm	AlmaLinux
+libmodulemd	(none)	2.13.0	2.el9	x86_64	libmodulemd-2.13.0-2.el9.src.rpm	AlmaLinux
+python3-dbus	(none)	1.2.18	2.el9	x86_64	dbus-python-1.2.18-2.el9.src.rpm	AlmaLinux
+npth	(none)	1.6	8.el9	x86_64	npth-1.6-8.el9.src.rpm	AlmaLinux
+gnupg2	(none)	2.3.3	5.el9_7	x86_64	gnupg2-2.3.3-5.el9_7.src.rpm	AlmaLinux
+gpgme	(none)	1.15.1	6.el9	x86_64	gpgme-1.15.1-6.el9.src.rpm	AlmaLinux
+librepo	(none)	1.19.0	1.el9	x86_64	librepo-1.19.0-1.el9.src.rpm	AlmaLinux
+libdnf	(none)	0.69.0	20.el9.alma.1	x86_64	libdnf-0.69.0-20.el9.alma.1.src.rpm	AlmaLinux
+python3-libdnf	(none)	0.69.0	20.el9.alma.1	x86_64	libdnf-0.69.0-20.el9.alma.1.src.rpm	AlmaLinux
+python3-hawkey	(none)	0.69.0	20.el9.alma.1	x86_64	libdnf-0.69.0-20.el9.alma.1.src.rpm	AlmaLinux
+python3-gpg	(none)	1.15.1	6.el9	x86_64	gpgme-1.15.1-6.el9.src.rpm	AlmaLinux
+rpm-sign-libs	(none)	4.16.1.3	43.el9_9	x86_64	rpm-4.16.1.3-43.el9_9.src.rpm	AlmaLinux
+systemd-rpm-macros	(none)	252	79.el9_9.alma.1	noarch	systemd-252-79.el9_9.alma.1.src.rpm	AlmaLinux
+dbus	1	1.12.20	10.el9	x86_64	dbus-1.12.20-10.el9.src.rpm	AlmaLinux
+systemd-pam	(none)	252	79.el9_9.alma.1	x86_64	systemd-252-79.el9_9.alma.1.src.rpm	AlmaLinux
+systemd	(none)	252	79.el9_9.alma.1	x86_64	systemd-252-79.el9_9.alma.1.src.rpm	AlmaLinux
+dbus-common	1	1.12.20	10.el9	noarch	dbus-1.12.20-10.el9.src.rpm	AlmaLinux
+dbus-broker	(none)	28	10.el9_9	x86_64	dbus-broker-28-10.el9_9.src.rpm	AlmaLinux
+elfutils-default-yama-scope	(none)	0.195	1.el9.alma.1	noarch	elfutils-0.195-1.el9.alma.1.src.rpm	AlmaLinux
+elfutils-libs	(none)	0.195	1.el9.alma.1	x86_64	elfutils-0.195-1.el9.alma.1.src.rpm	AlmaLinux
+elfutils-debuginfod-client	(none)	0.195	1.el9.alma.1	x86_64	elfutils-0.195-1.el9.alma.1.src.rpm	AlmaLinux
+binutils-gold	(none)	2.35.2	72.el9	x86_64	binutils-2.35.2-72.el9.src.rpm	AlmaLinux
+binutils	(none)	2.35.2	72.el9	x86_64	binutils-2.35.2-72.el9.src.rpm	AlmaLinux
+rpm-build-libs	(none)	4.16.1.3	43.el9_9	x86_64	rpm-4.16.1.3-43.el9_9.src.rpm	AlmaLinux
+python3-rpm	(none)	4.16.1.3	43.el9_9	x86_64	rpm-4.16.1.3-43.el9_9.src.rpm	AlmaLinux
+python3-dnf	(none)	4.14.0	37.el9.alma.1	noarch	dnf-4.14.0-37.el9.alma.1.src.rpm	AlmaLinux
+dnf	(none)	4.14.0	37.el9.alma.1	noarch	dnf-4.14.0-37.el9.alma.1.src.rpm	AlmaLinux
+yum	(none)	4.14.0	37.el9.alma.1	noarch	dnf-4.14.0-37.el9.alma.1.src.rpm	AlmaLinux
+python3-dnf-plugins-core	(none)	4.3.0	27.el9	noarch	dnf-plugins-core-4.3.0-27.el9.src.rpm	AlmaLinux
+iputils	(none)	20210202	15.el9_7	x86_64	iputils-20210202-15.el9_7.src.rpm	AlmaLinux
+crypto-policies-scripts	(none)	20260714	1.git65b74f7.el9	noarch	crypto-policies-20260714-1.git65b74f7.el9.src.rpm	AlmaLinux
+tar	2	1.34	13.el9_8	x86_64	tar-1.34-13.el9_8.src.rpm	AlmaLinux
+vim-minimal	2	8.2.2637	43.el9_9	x86_64	vim-8.2.2637-43.el9_9.src.rpm	AlmaLinux
+xz	(none)	5.2.5	8.el9_9.1	x86_64	xz-5.2.5-8.el9_9.1.src.rpm	AlmaLinux
+hostname	(none)	3.23	6.el9	x86_64	hostname-3.23-6.el9.src.rpm	AlmaLinux
+less	(none)	590	6.el9	x86_64	less-590-6.el9.src.rpm	AlmaLinux
+rootfiles	(none)	8.1	35.el9	noarch	rootfiles-8.1-35.el9.src.rpm	AlmaLinux
+krb5-libs	(none)	1.21.1	10.el9_8.1	x86_64	krb5-1.21.1-10.el9_8.1.src.rpm	AlmaLinux
+psmisc	(none)	23.4	3.el9	x86_64	psmisc-23.4-3.el9.src.rpm	AlmaLinux
+openssh	(none)	9.9p1	17.el9_9.alma.1	x86_64	openssh-9.9p1-17.el9_9.alma.1.src.rpm	AlmaLinux
+libmnl	(none)	1.0.4	16.el9_4	x86_64	libmnl-1.0.4-16.el9_4.src.rpm	AlmaLinux
+libbpf	2	1.5.0	3.el9	x86_64	libbpf-1.5.0-3.el9.src.rpm	AlmaLinux
+iproute	(none)	6.17.0	3.el9	x86_64	iproute-6.17.0-3.el9.src.rpm	AlmaLinux
+openssh-server	(none)	9.9p1	17.el9_9.alma.1	x86_64	openssh-9.9p1-17.el9_9.alma.1.src.rpm	AlmaLinux
+procps-ng	(none)	3.3.17	15.el9	x86_64	procps-ng-3.3.17-15.el9.src.rpm	AlmaLinux
+#rc 0
