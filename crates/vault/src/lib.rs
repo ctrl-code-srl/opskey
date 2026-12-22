@@ -38,7 +38,7 @@ use zeroize::Zeroizing;
 
 use crypto::KdfParams;
 pub use crypto::{Key, Keyring, PublicKeys, WrappedKey, random_key};
-pub use manifest::{Manifest, collection_meta_hash, manifest_message, records_digest};
+pub use manifest::{Manifest, collection_meta_hash, manifest_message, manifest_signature_ok, records_digest};
 pub use remote::{RecordKind, RemoteRecord, SyncRecord};
 pub use model::*;
 pub use security::security_rules;
@@ -1034,27 +1034,33 @@ impl Vault {
 
     /// Copia completa (segreti e file inclusi) con nuovo id e titolo "(copia)".
     pub fn duplicate_item(&mut self, id: &str) -> Result<Item> {
-        let title = format!("{} (copia)", self.item(id)?.title);
-        let copy = self.copy_item(id, title)?;
+        let mut copy = self.item(id)?.clone();
+        copy.title = format!("{} (copia)", copy.title);
+        let file = match copy.file {
+            Some(_) => Some(self.read_file(id)?),
+            None => None,
+        };
+        let copy = self.insert_copy(copy, file.as_deref().map(|b| b.as_slice()))?;
         self.save()?;
         Ok(copy)
     }
 
-    /// Copia della voce con un id nuovo e il titolo dato, file compreso; non
-    /// salva (il sync salva dopo aver fatto tutte le copie in conflitto).
-    pub fn copy_item(&mut self, id: &str, title: String) -> Result<Item> {
-        let mut copy = self.item(id)?.clone();
-        copy.id = new_id();
-        copy.title = title;
-        copy.updated_at = now();
-        if copy.file.is_some() {
+    /// Aggiunge `item` come voce nuova (id nuovo) con il contenuto del file, se
+    /// ne ha uno, nella collezione del suo nodo; non salva. Serve anche al sync
+    /// per le copie in conflitto: si prendono voce e file prima di applicare la
+    /// versione remota, si aggiungono dopo, quando l'albero è quello finale.
+    pub fn insert_copy(&mut self, mut item: Item, file: Option<&[u8]>) -> Result<Item> {
+        item.id = new_id();
+        item.updated_at = now();
+        match (&item.file, file) {
             // il blob è legato all'id tramite AAD: va ricifrato col nuovo id
-            let bytes = self.read_file(id)?;
-            self.write_blob(&self.collection_for(copy.node_id.as_deref()), &copy.id, &bytes)?;
+            (Some(_), Some(bytes)) => self.write_blob(&self.collection_for(item.node_id.as_deref()), &item.id, bytes)?,
+            (None, None) => {}
+            _ => return Err(Error::Invalid("file e contenuto della copia non coincidono".into())),
         }
-        self.data.items.push(copy.clone());
+        self.data.items.push(item.clone());
         self.data.items.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(copy)
+        Ok(item)
     }
 
     pub fn delete_item(&mut self, id: &str) -> Result<()> {

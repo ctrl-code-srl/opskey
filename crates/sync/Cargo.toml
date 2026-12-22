@@ -1,6 +1,6 @@
 [package]
 name = "opskey-sync"
-description = "Sync del vault: per ora il motore di fusione, puro (senza I/O, rete né crittografia)"
+description = "Sync del vault: motore di fusione, manifest, stato locale, interfaccia verso il server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,11 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+opskey-vault.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
-# Solo test: tre repliche e un server simulati con operazioni casuali.
+# Solo test: repliche e server simulati, cartelle temporanee.
 [dev-dependencies]
 proptest = "1"
+tempfile = "3"

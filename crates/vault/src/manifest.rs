@@ -89,6 +89,13 @@ pub fn collection_meta_hash(collection_raw: &[u8]) -> Result<[u8; 32]> {
     Ok(Sha256::digest(unb64(&file.meta)?).into())
 }
 
+/// Solo la firma (regola 3), con la chiave `m.signer`: è il controllo che fa
+/// anche il server prima di accettare una push.
+pub fn manifest_signature_ok(collection: &str, collection_raw: &[u8], m: &Manifest) -> bool {
+    collection_meta_hash(collection_raw)
+        .is_ok_and(|meta| verify_signature(&m.signer, &manifest_message(collection, m.seq, m.count, m.signed_at, &m.digest, &meta), &m.sig))
+}
+
 fn refused(why: &str) -> Error {
     Error::Invalid(format!("sincronizzazione rifiutata: {why}"))
 }
@@ -120,8 +127,7 @@ impl Vault {
         if m.count != count || &m.digest != digest {
             return Err(refused(&format!("i record della collezione {collection} non coincidono con il manifest firmato")));
         }
-        let message = manifest_message(collection, m.seq, m.count, m.signed_at, &m.digest, &collection_meta_hash(collection_raw)?);
-        match verify_signature(&m.signer, &message, &m.sig) {
+        match manifest_signature_ok(collection, collection_raw, m) {
             true => Ok(()),
             false => Err(refused(&format!("firma del manifest non valida per la collezione {collection}"))),
         }
