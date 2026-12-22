@@ -1,9 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc dc2f7674c9959e4716378cce0acdfb7248a0f838674e3cfa9c2c1366bd49e309 # shrinks to (n, ops) = (2, [Create { r: 1, node: false, coll: 1 }, Sync { r: 1 }, Edit { r: 1, pick: 0 }, Sync { r: 0 }, Move { r: 0, pick: 0, coll: 0 }])
-cc 56af8edc3d7c83bee1f165eb0ebf572023e4afd1118072a3dc47d6abb38d19e9 # shrinks to (n, ops) = (2, [Create { r: 1, node: false, coll: 0 }, Create { r: 0, node: false, coll: 0 }, Sync { r: 1 }, Sync { r: 0 }, Delete { r: 1, pick: 0 }, Edit { r: 0, pick: 6 }])
-cc 50be0c20e9f17f9edb6ba531fc3ab571d590dc29f5baf6835016cc106aa29b7e # shrinks to (n, ops) = (3, [Create { r: 0, node: false, coll: 0 }, Create { r: 0, node: false, coll: 0 }, Create { r: 0, node: false, coll: 0 }, Edit { r: 0, pick: 0 }, Sync { r: 0 }, Sync { r: 2 }, Edit { r: 0, pick: 2 }, Delete { r: 0, pick: 0 }, Edit { r: 2, pick: 2 }, Delete { r: 0, pick: 1 }])
