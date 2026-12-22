@@ -2,7 +2,9 @@
 
 Un target per superficie letta dal disco (`src/fuzzing.rs`): `header` (vault.json v1/v2),
 `sealed_block` (blocchi cifrati), `grant` (concessioni HPKE + firma), `keyring_bytes`
-(portachiavi in chiaro), `records` (JSON di collezioni, envelope, corpi, dati v1).
+(portachiavi in chiaro), `records` (JSON di collezioni, envelope, corpi, dati v1), `remote` (buste e lapidi
+ricevute dal sync, anche con contenuto arbitrario cifrato con la chiave giusta, e
+portachiavi sigillato con una chiave casuale).
 Nessun target deriva chiavi con Argon2id: i parametri dell'header sono solo validati.
 
 ```

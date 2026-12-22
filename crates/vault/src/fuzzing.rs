@@ -67,3 +67,21 @@ pub fn records(data: &[u8]) {
     }
     let _ = unb64(&String::from_utf8_lossy(data));
 }
+
+/// Oggetti ricevuti dal sync (`remote.rs`): busta o lapide remota così come
+/// arriva, la stessa con `data` come contenuto cifrato con la chiave giusta
+/// (così si esercitano corpo e controlli di coerenza, non solo l'AEAD), e il
+/// portachiavi sigillato con una chiave casuale.
+pub fn remote(data: &[u8]) {
+    let key: Key = Zeroizing::new([7u8; 32]);
+    let collections = HashMap::from([("c".to_string(), Collection { key: key.clone(), root: None })]);
+    let _ = remote::verify_remote(&collections, "c", "c", data);
+    let mut env = Envelope { id: "a".into(), collection: "c".into(), rev: 1, modified: 0, ct: String::new() };
+    if let Ok(ct) = crypto::seal(&key, &env.aad(), data) {
+        env.ct = b64(&ct);
+        if let Ok(raw) = serde_json::to_vec(&env) {
+            let _ = remote::verify_remote(&collections, "c", "c", &raw);
+        }
+    }
+    let _ = remote::open_sealed_keyring(data, &key);
+}

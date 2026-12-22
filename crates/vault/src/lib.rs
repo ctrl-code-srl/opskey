@@ -23,6 +23,7 @@ pub mod model;
 pub mod security;
 #[doc(hidden)]
 pub mod fuzzing;
+mod remote;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -35,7 +36,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crypto::KdfParams;
-pub use crypto::{Key, Keyring, PublicKeys, WrappedKey};
+pub use crypto::{Key, Keyring, PublicKeys, WrappedKey, random_key};
+pub use remote::SyncRecord;
 pub use model::*;
 pub use security::security_rules;
 
@@ -302,9 +304,20 @@ fn is_conflict_copy(name: &str, reason: &Unreadable) -> bool {
 
 const CONFLICT_NOTE: &str = "(forse una copia in conflitto creata da un servizio di sincronizzazione)";
 
+/// Revisione oltre la quale una busta si rifiuta (e una `rev` non autenticata
+/// si ignora): 2^53 resta esatto anche come numero JSON in JavaScript.
+const MAX_REV: u64 = 1 << 53;
+
 /// `tombstones/<collezione>/<id>.json` → id → collezione → `rev`. Come per le
-/// voci, una lapide illeggibile o fuori posto si salta e si segnala.
-fn read_tombstones(dir: &Path, collections: &HashMap<String, Collection>, warnings: &mut Vec<String>) -> Result<HashMap<String, HashMap<String, u64>>> {
+/// voci, una lapide illeggibile o fuori posto si salta e si segnala; la sua
+/// `rev`, se si legge dal JSON in chiaro, va in `floor` (id → `rev` minima della
+/// prossima scrittura): la lapide c'è anche se non si decifra.
+fn read_tombstones(
+    dir: &Path,
+    collections: &HashMap<String, Collection>,
+    warnings: &mut Vec<String>,
+    floor: &mut HashMap<String, u64>,
+) -> Result<HashMap<String, HashMap<String, u64>>> {
     let mut out: HashMap<String, HashMap<String, u64>> = HashMap::new();
     let root = dir.join("tombstones");
     let subdirs = match fs::read_dir(&root) {
@@ -327,11 +340,18 @@ fn read_tombstones(dir: &Path, collections: &HashMap<String, Collection>, warnin
         for (id, raw) in read_records(&e.path(), "json", warnings)? {
             match open_envelope(collections, &id, &raw) {
                 Ok((env, _, Body::Deleted)) if env.collection == cid => {
-                    out.entry(id).or_default().insert(cid.clone(), env.rev);
+                    out.entry(id.clone()).or_default().insert(cid.clone(), env.rev);
                 }
                 Ok(_) => warnings.push(format!("Lapide illeggibile ignorata: tombstones/{cid}/{id}.json (contenuto inatteso).")),
                 Err(r) if is_conflict_copy(&id, &r) => warnings.push(format!("File estraneo ignorato: tombstones/{cid}/{id}.json {CONFLICT_NOTE}.")),
                 Err(r) => warnings.push(format!("Lapide illeggibile ignorata: tombstones/{cid}/{id}.json ({r}).")),
+            }
+            if !out.get(&id).is_some_and(|t| t.contains_key(&cid)) {
+                // `rev` non autenticata: alza solo la prossima revisione, entro MAX_REV
+                if let Some(rev) = serde_json::from_slice::<Envelope>(&raw).ok().map(|e| e.rev).filter(|&r| r <= MAX_REV) {
+                    let f = floor.entry(id).or_default();
+                    *f = (*f).max(rev);
+                }
             }
         }
     }
@@ -380,6 +400,9 @@ pub struct Vault {
     tombs: HashMap<String, HashMap<String, u64>>,
     /// Id i cui file in `entries/` non si sono letti: `save` non li tocca mai.
     unreadable: HashSet<String>,
+    /// `rev` minima della prossima scrittura di un id, oltre a voci e lapidi
+    /// lette: lapidi illeggibili e revisioni remote note (`note_remote_rev`).
+    rev_floor: HashMap<String, u64>,
     /// Avvisi dell'apertura (file estranei o illeggibili), per l'utente.
     warnings: Vec<String>,
     pub data: VaultData,
@@ -417,6 +440,7 @@ impl Vault {
             skipped_files: vec![],
             tombs: HashMap::new(),
             unreadable: HashSet::new(),
+            rev_floor: HashMap::new(),
             warnings: vec![],
             data,
         };
@@ -454,18 +478,11 @@ impl Vault {
     /// una voce o una lapide illeggibile si salta e si segnala in `warnings`.
     pub(crate) fn open(dir: &Path, password: &str) -> Result<Self> {
         let keyring = open_keyring(dir, password)?;
-        let me = keyring.public();
         let mut warnings = Vec::new();
         let mut collections = HashMap::new();
         for (id, raw) in read_records(&dir.join("collections"), "json", &mut warnings)? {
-            let file: CollectionFile = serde_json::from_slice(&raw)?;
-            if file.id != id {
-                return Err(Error::Corrupt);
-            }
-            let grant = file.grants.iter().find(|g| unb64(&g.recipient).is_ok_and(|r| r == me.x25519)).ok_or(Error::Corrupt)?;
-            let key = keyring.unwrap_collection_key(&id, grant, &me.ed25519)?;
-            let meta: CollectionMeta = serde_json::from_slice(&crypto::open(&key, &collection_aad(&id), &unb64(&file.meta)?)?)?;
-            collections.insert(id, Collection { key, root: meta.root });
+            let c = load_collection(&keyring, &id, &raw)?;
+            collections.insert(id, c);
         }
         if collections.values().filter(|c| c.root.is_none()).count() != 1 {
             return Err(Error::Corrupt);
@@ -501,7 +518,8 @@ impl Vault {
                 }
             }
         }
-        let mut tombs = read_tombstones(dir, &collections, &mut warnings)?;
+        let mut rev_floor = HashMap::new();
+        let mut tombs = read_tombstones(dir, &collections, &mut warnings, &mut rev_floor)?;
         // lapide con `rev` minore della voce viva nella stessa collezione: la voce
         // è stata riscritta e ci si è interrotti prima di togliere la lapide.
         // È superata: si toglie (al meglio, anche su supporto in sola lettura).
@@ -525,7 +543,7 @@ impl Vault {
         data.nodes.sort_by(|a, b| a.id.cmp(&b.id));
         data.items.sort_by(|a, b| a.id.cmp(&b.id));
         warnings.sort();
-        Ok(Vault { dir: dir.to_path_buf(), keyring, collections, written, skipped_files: vec![], tombs, unreadable, warnings, data })
+        Ok(Vault { dir: dir.to_path_buf(), keyring, collections, written, skipped_files: vec![], tombs, unreadable, rev_floor, warnings, data })
     }
 
     /// Verifica la password attuale e risigilla il portachiavi con la nuova:
@@ -625,10 +643,12 @@ impl Vault {
         Ok(())
     }
 
-    /// `rev` della prossima scrittura di `id`: oltre l'ultima voce e ogni lapide note.
+    /// `rev` della prossima scrittura di `id`: oltre l'ultima voce, ogni lapide
+    /// (anche illeggibile) e ogni revisione remota nota.
     fn next_rev(&self, id: &str) -> u64 {
         let tomb = self.tombs.get(id).and_then(|t| t.values().max().copied()).unwrap_or(0);
-        self.written.get(id).map_or(0, |w| w.rev).max(tomb) + 1
+        let floor = self.rev_floor.get(id).copied().unwrap_or(0);
+        self.written.get(id).map_or(0, |w| w.rev).max(tomb).max(floor).saturating_add(1)
     }
 
     fn seal_envelope(&self, id: &str, collection: &str, rev: u64, plain: &[u8]) -> Result<Vec<u8>> {
@@ -1086,6 +1106,20 @@ impl Vault {
         self.item(id)?.file.as_ref().ok_or(Error::Invalid("la voce non è un file".into()))?;
         self.open_blob(self.collection_of(id).ok_or(Error::NotFound)?, id)
     }
+}
+
+/// `collections/<id>.json`: la concessione per questo portachiavi, firmata da
+/// esso, e i metadati. Qualsiasi difetto è un errore (la collezione serve tutta).
+fn load_collection(keyring: &Keyring, id: &str, raw: &[u8]) -> Result<Collection> {
+    let file: CollectionFile = serde_json::from_slice(raw)?;
+    if file.id != id {
+        return Err(Error::Corrupt);
+    }
+    let me = keyring.public();
+    let grant = file.grants.iter().find(|g| unb64(&g.recipient).is_ok_and(|r| r == me.x25519)).ok_or(Error::Corrupt)?;
+    let key = keyring.unwrap_collection_key(id, grant, &me.ed25519)?;
+    let meta: CollectionMeta = serde_json::from_slice(&crypto::open(&key, &collection_aad(id), &unb64(&file.meta)?)?)?;
+    Ok(Collection { key, root: meta.root })
 }
 
 /// Header v2 con sale Argon2id nuovo: portachiavi sigillato con la chiave della password.
