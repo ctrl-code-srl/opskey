@@ -1555,7 +1555,12 @@ fn push_all(a: &Vault, b: &mut Vault) {
             if !r.deleted && a.item(&r.id).is_ok_and(|i| i.file.is_some()) {
                 b.apply_remote_blob(&cid, &r.id, &a.read_blob_raw(&cid, &r.id).unwrap()).unwrap();
             }
-            b.apply_remote(&cid, &a.read_record_raw(&cid, &r.id).unwrap(), theirs.get(&r.id)).unwrap();
+            // spostamento fatto su `a`: la versione viva in un'altra collezione che `b` ha
+            let elsewhere = b.collection_ids().into_iter().filter(|c| *c != cid).find_map(|c| {
+                b.sync_records(&c).unwrap().into_iter().find(|x| x.id == r.id && !x.deleted).map(|x| x.h)
+            });
+            let elsewhere = elsewhere.filter(|_| !r.deleted);
+            b.apply_remote(&cid, &a.read_record_raw(&cid, &r.id).unwrap(), theirs.get(&r.id), elsewhere.as_ref()).unwrap();
         }
     }
 }
@@ -1582,7 +1587,7 @@ fn assert_same(a: &Vault, b: &Vault) {
 fn new_device(a: &Vault, dir: &Path) -> Vault {
     let k = random_key();
     let cols: Vec<Vec<u8>> = a.collection_ids().iter().map(|c| a.read_collection_raw(c).unwrap()).collect();
-    Vault::create_with_keyring(dir, PW_B, &a.seal_keyring(&k).unwrap(), &k, &cols).unwrap()
+    Vault::create_with_keyring(dir, PW_B, &a.seal_keyring(&k).unwrap(), &k, &a.public_keys(), &cols).unwrap()
 }
 
 #[test]
@@ -1664,20 +1669,20 @@ fn remote_envelopes_are_verified() {
         ct[30] ^= 1;
         e.ct = b64(&ct);
     });
-    assert!(b.apply_remote(&p, &flip, None).is_err());
-    assert!(b.apply_remote(&p, &ok(&old, &|e| e.rev += 1), None).is_err());
-    assert!(b.apply_remote(&p, &ok(&old, &|e| e.id = new_id()), None).is_err());
+    assert!(b.apply_remote(&p, &flip, None, None).is_err());
+    assert!(b.apply_remote(&p, &ok(&old, &|e| e.rev += 1), None, None).is_err());
+    assert!(b.apply_remote(&p, &ok(&old, &|e| e.id = new_id()), None, None).is_err());
     // collezione sconosciuta o diversa da quella dichiarata
-    assert!(b.apply_remote("ignota", &old, None).is_err());
-    assert!(b.apply_remote(&p, &ok(&old, &|e| e.collection = "ignota".into()), None).is_err());
-    assert!(b.apply_remote(&p, b"{}", None).is_err());
+    assert!(b.apply_remote("ignota", &old, None, None).is_err());
+    assert!(b.apply_remote(&p, &ok(&old, &|e| e.collection = "ignota".into()), None, None).is_err());
+    assert!(b.apply_remote(&p, b"{}", None, None).is_err());
     assert!(b.item(&it.id).is_err());
 
     // versione vista diversa da quella su disco: rifiuto
-    assert!(b.apply_remote(&p, &old, Some(&[0; 32])).is_err());
-    b.apply_remote(&p, &old, None).unwrap();
+    assert!(b.apply_remote(&p, &old, Some(&[0; 32]), None).is_err());
+    b.apply_remote(&p, &old, None, None).unwrap();
     // la stessa versione di nuovo non fa nulla
-    b.apply_remote(&p, &old, None).unwrap();
+    b.apply_remote(&p, &old, None, None).unwrap();
 
     // revisione più vecchia di quella locale: rifiuto, nulla cambia
     let mut x = a.item(&it.id).unwrap().clone();
@@ -1685,16 +1690,16 @@ fn remote_envelopes_are_verified() {
     a.save_item(x).unwrap();
     let new = a.read_record_raw(&p, &it.id).unwrap();
     let seen = b.sync_records(&p).unwrap().into_iter().find(|r| r.id == it.id).unwrap().h;
-    b.apply_remote(&p, &new, Some(&seen)).unwrap();
+    b.apply_remote(&p, &new, Some(&seen), None).unwrap();
     let seen = b.sync_records(&p).unwrap().into_iter().find(|r| r.id == it.id).unwrap().h;
-    assert!(b.apply_remote(&p, &old, Some(&seen)).is_err());
+    assert!(b.apply_remote(&p, &old, Some(&seen), None).is_err());
     assert_eq!(b.item(&it.id).unwrap().title, "due");
 
     // modifiche non salvate su B non si perdono
     b.data.items.iter_mut().find(|i| i.id == it.id).unwrap().title = "in corso".into();
     a.delete_item(&it.id).unwrap();
     let tomb = a.read_record_raw(&p, &it.id).unwrap();
-    assert!(b.apply_remote(&p, &tomb, Some(&seen)).is_err());
+    assert!(b.apply_remote(&p, &tomb, Some(&seen), None).is_err());
     assert_eq!(b.item(&it.id).unwrap().title, "in corso");
 
     // un blob alterato o con un altro id non entra
@@ -1724,9 +1729,9 @@ fn unreadable_local_entry_is_never_overwritten() {
     a.save_item(x).unwrap();
     let p = a.personal();
     let new = a.read_record_raw(&p, &it.id).unwrap();
-    assert!(b.apply_remote(&p, &new, None).is_err());
+    assert!(b.apply_remote(&p, &new, None, None).is_err());
     a.delete_item(&it.id).unwrap();
-    assert!(b.apply_remote(&p, &a.read_record_raw(&p, &it.id).unwrap(), None).is_err());
+    assert!(b.apply_remote(&p, &a.read_record_raw(&p, &it.id).unwrap(), None, None).is_err());
     // l'elenco di quella collezione non si dà finché la voce non è ripristinata
     assert!(b.sync_records(&p).is_err());
     assert_eq!(fs::read(&path).unwrap(), raw);
@@ -1740,23 +1745,25 @@ fn sealed_keyring_needs_the_right_key() {
     let k = random_key();
     let sealed = a.seal_keyring(&k).unwrap();
     let cols: Vec<Vec<u8>> = a.collection_ids().iter().map(|c| a.read_collection_raw(c).unwrap()).collect();
-    assert!(Vault::create_with_keyring(db.path(), PW_B, &sealed, &random_key(), &cols).is_err());
+    assert!(Vault::create_with_keyring(db.path(), PW_B, &sealed, &random_key(), &a.public_keys(), &cols).is_err());
     let mut bad = sealed.clone();
     bad[30] ^= 1;
-    assert!(Vault::create_with_keyring(db.path(), PW_B, &bad, &k, &cols).is_err());
+    assert!(Vault::create_with_keyring(db.path(), PW_B, &bad, &k, &a.public_keys(), &cols).is_err());
     // senza la collezione personale, o con una password debole: niente vault
-    assert!(Vault::create_with_keyring(db.path(), PW_B, &sealed, &k, &[]).is_err());
-    assert!(matches!(Vault::create_with_keyring(db.path(), "short", &sealed, &k, &cols), Err(Error::WeakPassword)));
+    assert!(Vault::create_with_keyring(db.path(), PW_B, &sealed, &k, &a.public_keys(), &[]).is_err());
+    assert!(matches!(Vault::create_with_keyring(db.path(), "short", &sealed, &k, &a.public_keys(), &cols), Err(Error::WeakPassword)));
     assert!(!exists(db.path()));
     // la stessa chiave nell'AAD del portachiavi dell'header non apre questo sigillo
     assert!(crypto::open(&k, AAD_KEYRING, &sealed).is_err());
-    let b = Vault::create_with_keyring(db.path(), PW_B, &sealed, &k, &cols).unwrap();
+    let b = Vault::create_with_keyring(db.path(), PW_B, &sealed, &k, &a.public_keys(), &cols).unwrap();
     assert_eq!(b.public_keys().x25519, a.public_keys().x25519);
     // un altro portachiavi non riceve le collezioni di A
     let dc = tempfile::tempdir().unwrap();
     let mut c = Vault::create(dc.path(), PW).unwrap();
     let foreign = c.read_collection_raw(&c.personal()).unwrap();
-    assert!(Vault::create_with_keyring(tempfile::tempdir().unwrap().path(), PW_B, &sealed, &k, &[foreign]).is_err());
+    // un sigillo si apre solo per le chiavi pubbliche attese
+    assert!(Vault::create_with_keyring(tempfile::tempdir().unwrap().path(), PW_B, &sealed, &k, &c.public_keys(), &cols).is_err());
+    assert!(Vault::create_with_keyring(tempfile::tempdir().unwrap().path(), PW_B, &sealed, &k, &a.public_keys(), &[foreign]).is_err());
     assert!(c.apply_remote_collection(&cols[0]).is_err());
 }
 
@@ -1797,8 +1804,115 @@ fn remote_file_needs_its_blob_first() {
     let mut b = new_device(&a, db.path());
     let p = a.personal();
     let raw = a.read_record_raw(&p, &f.id).unwrap();
-    assert!(b.apply_remote(&p, &raw, None).is_err());
+    assert!(b.apply_remote(&p, &raw, None, None).is_err());
     b.apply_remote_blob(&p, &f.id, &a.read_blob_raw(&p, &f.id).unwrap()).unwrap();
-    b.apply_remote(&p, &raw, None).unwrap();
+    b.apply_remote(&p, &raw, None, None).unwrap();
     assert_eq!(&*b.read_file(&f.id).unwrap(), b"dati");
+}
+
+fn record(v: &Vault, cid: &str, id: &str) -> SyncRecord {
+    v.sync_records(cid).unwrap().into_iter().find(|r| r.id == id).unwrap()
+}
+
+/// dev1 modifica offline la voce in A; dev2, dalla versione precedente, la
+/// modifica e la sposta in B: al pull dev1 non deve perdere la sua modifica.
+#[test]
+fn remote_move_never_overwrites_a_local_change() {
+    let (d2, d1) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut dev2 = Vault::create(d2.path(), PW).unwrap();
+    let team = dev2.save_node(node(None, NodeKind::Project, "team")).unwrap();
+    let shared = dev2.create_collection(&team.id).unwrap();
+    let f = dev2.import_file(None, "f".into(), b"dati").unwrap();
+    let mut dev1 = new_device(&dev2, d1.path());
+    push_all(&dev2, &mut dev1);
+    let p = dev2.personal();
+    let seen = record(&dev1, &p, &f.id).h; // stato del sync di dev1 dopo l'ultimo pull
+
+    let mut mine = dev1.item(&f.id).unwrap().clone();
+    mine.title = "modifica di dev1".into();
+    dev1.save_item(mine).unwrap();
+    let mut theirs = dev2.item(&f.id).unwrap().clone();
+    theirs.title = "modifica di dev2".into();
+    let mut theirs = dev2.save_item(theirs).unwrap();
+    theirs.node_id = Some(team.id.clone());
+    dev2.save_item(theirs).unwrap();
+    assert!(record(&dev2, &shared, &f.id).rev > record(&dev1, &p, &f.id).rev);
+
+    dev1.apply_remote_blob(&shared, &f.id, &dev2.read_blob_raw(&shared, &f.id).unwrap()).unwrap();
+    let moved = dev2.read_record_raw(&shared, &f.id).unwrap();
+    let entry = d1.path().join("entries").join(format!("{}.json", f.id));
+    let before = fs::read(&entry).unwrap();
+    assert!(dev1.apply_remote(&shared, &moved, None, Some(&seen)).is_err());
+    assert!(dev1.apply_remote(&shared, &moved, None, None).is_err());
+    assert_eq!(fs::read(&entry).unwrap(), before);
+    assert_eq!(dev1.item(&f.id).unwrap().title, "modifica di dev1");
+    assert!(dev1.blob_file(&p, &f.id).exists());
+
+    // anche con la versione giusta, un file cambiato dall'apertura si rifiuta
+    let now = record(&dev1, &p, &f.id).h;
+    fs::write(&entry, b"{}").unwrap();
+    assert!(dev1.apply_remote(&shared, &moved, None, Some(&now)).is_err());
+    fs::write(&entry, &before).unwrap();
+
+    // quando il motore di fusione ha considerato la versione locale, lo spostamento passa
+    dev1.apply_remote(&shared, &moved, None, Some(&now)).unwrap();
+    assert_eq!(dev1.item(&f.id).unwrap().title, "modifica di dev2");
+    assert!(!dev1.blob_file(&p, &f.id).exists());
+    assert_eq!(&*dev1.read_file(&f.id).unwrap(), b"dati");
+}
+
+#[test]
+fn unauthenticated_revs_cannot_exhaust_the_rev_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let it = v.save_item(item(ItemKind::Document, "uno")).unwrap();
+    let p = v.personal();
+    v.delete_item(&it.id).unwrap();
+    let tomb = v.tombstone_file(&p, &it.id);
+    let mut env: Envelope = serde_json::from_slice(&fs::read(&tomb).unwrap()).unwrap();
+    let known = env.rev;
+    env.rev = MAX_REV; // lapide finta: non si decifra
+    fs::write(&tomb, serde_json::to_vec(&env).unwrap()).unwrap();
+    drop(v);
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    v.data.items.push(it.clone());
+    v.save().unwrap();
+    // la lapide autentica (rev `known`) non si legge più: il margine parte da 0
+    assert!(known < UNAUTH_REV_MARGIN);
+    assert_eq!(v.written[&it.id].rev, UNAUTH_REV_MARGIN + 1);
+
+    v.note_remote_rev(&it.id, u64::MAX);
+    v.save().unwrap();
+    let rev = v.written[&it.id].rev;
+    assert_eq!(rev, 2 * UNAUTH_REV_MARGIN + 2);
+
+    // una rev autenticata già al limite: `save` rifiuta invece di scrivere oltre
+    v.written.get_mut(&it.id).unwrap().rev = MAX_REV;
+    v.data.items.iter_mut().find(|i| i.id == it.id).unwrap().title = "due".into();
+    assert!(matches!(v.save(), Err(Error::Invalid(m)) if m.contains("fuori limite")));
+}
+
+/// Eliminazione remota interrotta prima della lapide: la voce è già via e il
+/// sync, rivedendo la lapide remota, la riapplica; nessun `save` la resuscita.
+#[test]
+fn interrupted_remote_delete_is_completed_not_undone() {
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = Vault::create(da.path(), PW).unwrap();
+    let it = a.save_item(item(ItemKind::Document, "uno")).unwrap();
+    let mut b = new_device(&a, db.path());
+    push_all(&a, &mut b);
+    let p = a.personal();
+    a.delete_item(&it.id).unwrap();
+    let tomb = a.read_record_raw(&p, &it.id).unwrap();
+    drop(b);
+    // ciò che resta su disco se l'applicazione si ferma fra voce e lapide
+    fs::remove_file(db.path().join("entries").join(format!("{}.json", it.id))).unwrap();
+    let mut b = Vault::unlock(db.path(), PW_B).unwrap();
+    assert!(b.open_warnings().is_empty(), "{:?}", b.open_warnings());
+    assert!(b.item(&it.id).is_err());
+    b.save().unwrap();
+    assert!(!db.path().join("entries").join(format!("{}.json", it.id)).exists());
+    b.apply_remote(&p, &tomb, None, None).unwrap();
+    assert!(record(&b, &p, &it.id).deleted);
+    assert_same(&a, &b);
 }

@@ -14,7 +14,13 @@ use super::*;
 
 /// Etichetta del portachiavi sigillato con una chiave casuale (chiave di
 /// recupero o di trasferimento). Prefisso `termadv/` come le altre.
-const AAD_KEYRING_SEALED: &[u8] = b"termadv/keyring-sealed/v1";
+const AAD_KEYRING_SEALED: &[u8] = b"termadv/keyring-sealed/v1\0";
+
+/// AAD del portachiavi sigillato: etichetta e chiavi pubbliche, così un
+/// sigillo si apre solo come il portachiavi che il chiamante si aspetta.
+fn sealed_keyring_aad(p: &PublicKeys) -> Vec<u8> {
+    [AAD_KEYRING_SEALED, &p.x25519, &p.ed25519].concat()
+}
 
 /// Una busta o una lapide di una collezione, come la vede il sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,25 +79,32 @@ pub(crate) fn verify_remote(collections: &HashMap<String, Collection>, personal:
     Ok(Verified { env, plain, body, h })
 }
 
-/// Apre il portachiavi sigillato da `Vault::seal_keyring`.
-pub(crate) fn open_sealed_keyring(sealed: &[u8], key: &Key) -> Result<Keyring> {
-    Keyring::from_secret_bytes(&crypto::open(key, AAD_KEYRING_SEALED, sealed)?)
+/// Apre il portachiavi sigillato da `Vault::seal_keyring` per le chiavi
+/// pubbliche `public`; il portachiavi aperto deve avere proprio quelle.
+pub(crate) fn open_sealed_keyring(sealed: &[u8], key: &Key, public: &PublicKeys) -> Result<Keyring> {
+    let keyring = Keyring::from_secret_bytes(&crypto::open(key, &sealed_keyring_aad(public), sealed)?)?;
+    match keyring.public() == *public {
+        true => Ok(keyring),
+        false => Err(Error::Corrupt),
+    }
 }
 
 impl Vault {
     /// Crea su un nuovo dispositivo un vault con il portachiavi di un altro
     /// (sigillato con `seal_keyring`), una password principale propria e le
     /// collezioni scaricate (`collections/<id>.json` grezzi, tutte verificate,
-    /// esattamente una personale). Voci e lapidi arrivano poi con `apply_remote`.
-    pub fn create_with_keyring(dir: &Path, password: &str, sealed: &[u8], key: &Key, collections: &[Vec<u8>]) -> Result<Self> {
+    /// esattamente una personale). `public` sono le chiavi pubbliche attese
+    /// (quelle dell'account): un sigillo di un altro portachiavi si rifiuta.
+    /// Voci e lapidi arrivano poi con `apply_remote`.
+    pub fn create_with_keyring(dir: &Path, password: &str, sealed: &[u8], key: &Key, public: &PublicKeys, collections: &[Vec<u8>]) -> Result<Self> {
         if exists(dir) {
             return Err(Error::AlreadyExists);
         }
         if password.chars().count() < MIN_PASSWORD_LEN {
             return Err(Error::WeakPassword);
         }
-        let keyring = open_sealed_keyring(sealed, key).map_err(|e| match e {
-            Error::Decrypt => Error::Invalid("portachiavi sigillato non valido o chiave errata".into()),
+        let keyring = open_sealed_keyring(sealed, key, public).map_err(|e| match e {
+            Error::Decrypt | Error::Corrupt => Error::Invalid("portachiavi sigillato non valido, di un altro account o chiave errata".into()),
             e => e,
         })?;
         let mut loaded = HashMap::new();
@@ -103,7 +116,7 @@ impl Vault {
             if loaded.insert(file.id.clone(), c).is_some() {
                 return Err(refused("collezione ripetuta"));
             }
-            files.push(file);
+            files.push((file.id, raw));
         }
         if loaded.values().filter(|c| c.root.is_none()).count() != 1 {
             return Err(refused("serve esattamente una collezione personale"));
@@ -113,8 +126,8 @@ impl Vault {
             remove_dir_if_exists(&dir.join(sub))?;
             fs::create_dir_all(dir.join(sub))?;
         }
-        for f in &files {
-            write_atomic(&dir.join("collections").join(format!("{}.json", f.id)), &serde_json::to_vec_pretty(f)?)?;
+        for (id, raw) in &files {
+            write_atomic(&dir.join("collections").join(format!("{id}.json")), raw)?;
         }
         // header per ultimo: è lui che fa "esistere" il vault
         write_header(dir, password, &keyring)?;
@@ -133,9 +146,10 @@ impl Vault {
     }
 
     /// Portachiavi (64 byte segreti) sigillato con una chiave casuale di 256
-    /// bit: `nonce || testo cifrato` XChaCha20-Poly1305, AAD `termadv/keyring-sealed/v1`.
+    /// bit: `nonce || testo cifrato` XChaCha20-Poly1305, AAD
+    /// `termadv/keyring-sealed/v1\0 || pubblica X25519 || pubblica Ed25519`.
     pub fn seal_keyring(&self, key: &Key) -> Result<Vec<u8>> {
-        crypto::seal(key, AAD_KEYRING_SEALED, &self.keyring.secret_bytes())
+        crypto::seal(key, &sealed_keyring_aad(&self.keyring.public()), &self.keyring.secret_bytes())
     }
 
     /// Id delle collezioni, in ordine.
@@ -169,7 +183,7 @@ impl Vault {
         if c.root.is_none() {
             return Err(refused("esiste già una collezione personale"));
         }
-        write_atomic(&self.dir.join("collections").join(format!("{}.json", file.id)), &serde_json::to_vec_pretty(&file)?)?;
+        write_atomic(&self.dir.join("collections").join(format!("{}.json", file.id)), raw)?;
         self.collections.insert(file.id, c);
         Ok(())
     }
@@ -255,10 +269,14 @@ impl Vault {
     /// collezione con `rev` non minore; un file il cui blob non è ancora
     /// arrivato. Con `rev` maggiore è uno spostamento fatto altrove: la voce
     /// passa di collezione (la lapide nella vecchia arriva a parte) e il suo
-    /// blob lascia la vecchia.
+    /// blob lascia la vecchia, ma solo se `moved_from` è l'`h` della voce viva
+    /// nella vecchia collezione che il chiamante ha visto e su disco c'è
+    /// ancora quella: altrimenti c'è una modifica locale non inviata, e il
+    /// motore di fusione deve farne una copia in conflitto. Senza spostamento
+    /// `moved_from` deve essere `None`.
     /// La stessa versione già presente non fa nulla. Le collezioni restano
     /// quelle delle buste: l'albero si ricontrolla dopo la fusione.
-    pub fn apply_remote(&mut self, collection: &str, raw: &[u8], expected: Option<&[u8; 32]>) -> Result<()> {
+    pub fn apply_remote(&mut self, collection: &str, raw: &[u8], expected: Option<&[u8; 32]>, moved_from: Option<&[u8; 32]>) -> Result<()> {
         let v = verify_remote(&self.collections, &self.personal(), collection, raw)?;
         let id = v.env.id.clone();
         let local = self.local_record(collection, &id)?.map(|(r, _)| r);
@@ -278,10 +296,21 @@ impl Vault {
         // spostamento fatto altrove (2.5): la voce nuova arriva prima della lapide
         // nella vecchia collezione, e su disco c'è un solo `entries/<id>.json`.
         // Vince la `rev` maggiore; il blob deve essere già nella collezione nuova.
-        let moved_from = match self.written.get(&id).filter(|w| !deleted && w.collection != collection) {
-            Some(w) if v.env.rev <= w.rev => return Err(refused(&format!("la voce {id} è viva in un'altra collezione con una revisione non minore"))),
-            Some(w) => Some(w.collection.clone()),
-            None => None,
+        let old = self.written.get(&id).filter(|w| !deleted && w.collection != collection).map(|w| (w.collection.clone(), w.rev));
+        let moved_from = match (old, moved_from) {
+            (Some((_, rev)), _) if v.env.rev <= rev => {
+                return Err(refused(&format!("la voce {id} è viva in un'altra collezione con una revisione non minore")));
+            }
+            (Some((old, _)), Some(seen)) => {
+                // verifica anche che il file non sia cambiato dall'apertura
+                match self.local_record(&old, &id)? {
+                    Some((l, _)) if !l.deleted && &l.h == seen => Some(old),
+                    _ => return Err(refused(&format!("la voce {id} è cambiata in locale nella vecchia collezione: va riconsiderata"))),
+                }
+            }
+            (Some(_), None) => return Err(refused(&format!("la voce {id} è viva in un'altra collezione: spostamento senza la versione vista"))),
+            (None, Some(_)) => return Err(refused(&format!("la voce {id} non è viva in un'altra collezione"))),
+            (None, None) => None,
         };
         if matches!(&v.body, Body::Item(i) if i.file.is_some()) && !self.blob_file(collection, &id).exists() {
             return Err(refused(&format!("il file della voce {id} non è ancora arrivato: va applicato prima della voce")));
@@ -293,16 +322,23 @@ impl Vault {
         let entry = self.dir.join("entries").join(format!("{id}.json"));
         let tomb = self.tombstone_file(collection, &id);
         if deleted {
-            // come in `save`: prima la lapide, poi via voce e blob
+            // al contrario di `save`: prima via la voce, poi la lapide, poi il
+            // blob. L'eliminazione è autenticata e decisa dal motore di fusione:
+            // un'interruzione non deve lasciare una voce viva con `rev` minore
+            // della lapide, che all'apertura si terrebbe e il `save` dopo
+            // resusciterebbe. Interrotta prima della lapide, la voce manca e
+            // non c'è lapide: il sync rivede la lapide remota e la riapplica.
+            if live_here {
+                remove_if_exists(&entry)?;
+                self.written.remove(&id);
+                self.data.nodes.retain(|n| n.id != id);
+                self.data.items.retain(|i| i.id != id);
+            }
             fs::create_dir_all(tomb.parent().ok_or(Error::Corrupt)?)?;
             write_atomic(&tomb, &bytes)?;
             self.tombs.entry(id.clone()).or_default().insert(collection.to_string(), v.env.rev);
             if live_here {
-                remove_if_exists(&entry)?;
-                self.written.remove(&id);
                 remove_if_exists(&self.blob_file(collection, &id))?;
-                self.data.nodes.retain(|n| n.id != id);
-                self.data.items.retain(|i| i.id != id);
             }
             return Ok(());
         }
@@ -335,6 +371,7 @@ impl Vault {
     /// versione locale vinca: la prossima scrittura la supera, e se la voce
     /// locale non la supera già il prossimo `save` la riscrive. Vale per la
     /// sessione: lo stato del sync conserva le `rev` remote fra un'apertura e l'altra.
+    /// Non è autenticata: conta al più `UNAUTH_REV_MARGIN` oltre la `rev` locale.
     pub fn note_remote_rev(&mut self, id: &str, rev: u64) {
         let rev = rev.min(MAX_REV);
         let f = self.rev_floor.entry(id.to_string()).or_default();

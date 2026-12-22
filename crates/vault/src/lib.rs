@@ -308,6 +308,12 @@ const CONFLICT_NOTE: &str = "(forse una copia in conflitto creata da un servizio
 /// si ignora): 2^53 resta esatto anche come numero JSON in JavaScript.
 const MAX_REV: u64 = 1 << 53;
 
+/// Di quanto una `rev` non autenticata (lapide illeggibile, `note_remote_rev`)
+/// può alzare la prossima revisione oltre la massima autenticata nota per
+/// quell'id: basta per le modifiche fatte altrove, e un valore inventato non
+/// esaurisce lo spazio fino a `MAX_REV`.
+const UNAUTH_REV_MARGIN: u64 = 1 << 20;
+
 /// `tombstones/<collezione>/<id>.json` → id → collezione → `rev`. Come per le
 /// voci, una lapide illeggibile o fuori posto si salta e si segnala; la sua
 /// `rev`, se si legge dal JSON in chiaro, va in `floor` (id → `rev` minima della
@@ -644,14 +650,19 @@ impl Vault {
     }
 
     /// `rev` della prossima scrittura di `id`: oltre l'ultima voce, ogni lapide
-    /// (anche illeggibile) e ogni revisione remota nota.
+    /// (anche illeggibile) e ogni revisione remota nota. Le ultime due non sono
+    /// autenticate: contano al più `UNAUTH_REV_MARGIN` oltre le altre.
     fn next_rev(&self, id: &str) -> u64 {
         let tomb = self.tombs.get(id).and_then(|t| t.values().max().copied()).unwrap_or(0);
-        let floor = self.rev_floor.get(id).copied().unwrap_or(0);
-        self.written.get(id).map_or(0, |w| w.rev).max(tomb).max(floor).saturating_add(1)
+        let known = self.written.get(id).map_or(0, |w| w.rev).max(tomb);
+        let floor = self.rev_floor.get(id).copied().unwrap_or(0).min(known.saturating_add(UNAUTH_REV_MARGIN));
+        known.max(floor).saturating_add(1)
     }
 
     fn seal_envelope(&self, id: &str, collection: &str, rev: u64, plain: &[u8]) -> Result<Vec<u8>> {
+        if rev > MAX_REV {
+            return Err(Error::Invalid(format!("revisione fuori limite per {id}: la voce non si può più salvare")));
+        }
         let key = &self.collections.get(collection).ok_or(Error::NotFound)?.key;
         let mut env = Envelope { id: id.into(), collection: collection.into(), rev, modified: now(), ct: String::new() };
         env.ct = b64(&crypto::seal(key, &env.aad(), plain)?);

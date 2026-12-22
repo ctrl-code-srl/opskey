@@ -83,5 +83,5 @@ pub fn remote(data: &[u8]) {
             let _ = remote::verify_remote(&collections, "c", "c", &raw);
         }
     }
-    let _ = remote::open_sealed_keyring(data, &key);
+    let _ = remote::open_sealed_keyring(data, &key, &test_keyring().public());
 }
