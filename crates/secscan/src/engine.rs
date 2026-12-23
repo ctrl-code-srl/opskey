@@ -270,7 +270,7 @@ fn text(v: &Value) -> String {
     }
 }
 
-fn wildcard(addr: &str) -> bool {
+pub(crate) fn wildcard(addr: &str) -> bool {
     matches!(addr, "0.0.0.0" | "::" | "[::]" | "*" | "")
 }
 

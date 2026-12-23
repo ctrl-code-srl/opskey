@@ -685,6 +685,49 @@ fn security_register_event(app: AppHandle, state: State<'_, AppState>, item_id: 
     Ok(ev)
 }
 
+/// Un solo tentativo di connessione TCP, senza inviare dati, al primo indirizzo del nome.
+async fn tcp_probe(host: &str, port: u16) -> opskey_secscan::verify::Probe {
+    use opskey_secscan::verify::Probe;
+    let attempt = async {
+        let addr = tokio::net::lookup_host((host.trim_matches(['[', ']']), port)).await?.next().ok_or(std::io::ErrorKind::NotFound)?;
+        tokio::net::TcpStream::connect(addr).await
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(3), attempt).await {
+        Ok(Ok(_)) => Probe::Open,
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => Probe::Refused,
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::TimedOut => Probe::Timeout,
+        Ok(Err(_)) => Probe::Failed,
+        Err(_) => Probe::Timeout,
+    }
+}
+
+/// Verifica puntuale di un riscontro di porta: controllo in sola lettura via SSH e, solo se
+/// `probe` (l'utente l'ha confermato per questa volta), un tentativo TCP da questo PC.
+/// Registra l'evento `verified`; lo stato lo chiude solo la scansione.
+#[tauri::command]
+async fn security_verify(app: AppHandle, state: State<'_, AppState>, item_id: String, finding: String, probe: bool) -> Res<opskey_vault::RegisterEvent> {
+    use opskey_secscan::verify;
+    let (port, udp) = verify::target(&finding).ok_or("per questo riscontro non c'è un controllo automatico")?;
+    // la porta da provare viene solo da un riscontro davvero registrato
+    let host = with_vault(&state, |v| {
+        let known = v.register(&item_id).is_some_and(|r| r.findings.contains_key(&finding));
+        let server = v.item(&item_id)?.server.as_ref().filter(|_| known);
+        server.map(|s| s.host.clone()).ok_or(opskey_vault::Error::Invalid("riscontro non presente nel registro".into()))
+    })?;
+    let handle = connect_item(&app, &state, &item_id).await?;
+    let mut ch = handle.channel_open_session().await.map_err(err)?;
+    let out = ssh::exec_capture(&mut ch, "sh -s", verify::SCRIPT.as_bytes(), 256 * 1024, std::time::Duration::from_secs(30)).await?;
+    drop(handle);
+    let probe = if probe && !udp { Some(tcp_probe(&host, port).await) } else { None };
+    let verdict = verify::judge(&String::from_utf8_lossy(&out), port, udp, probe);
+    let action = opskey_secscan::register::UserAction::Verify {
+        verification: opskey_vault::Verification { method: opskey_vault::VerifyMethod::Check { check: verdict.check }, outcome: verdict.outcome },
+        evidence: verdict.evidence,
+        note: String::new(),
+    };
+    security_register_event(app, state, item_id, finding, action)
+}
+
 /// CVE dell'ultima scansione con il pacchetto dati di una cartella locale (`docs/SECPACK-FORMAT.md`).
 /// Non salva nulla: il registro dei riscontri arriva con S7.
 #[tauri::command]
@@ -994,6 +1037,7 @@ pub fn run() {
             security_cves,
             security_register,
             security_register_event,
+            security_verify,
             ai::security_review,
             term_write,
             term_resize,

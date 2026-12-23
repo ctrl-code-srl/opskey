@@ -4,6 +4,7 @@
 pub mod vercmp;
 pub mod rules;
 pub mod engine;
+pub mod verify;
 pub mod pack;
 pub mod cve;
 pub mod register;
