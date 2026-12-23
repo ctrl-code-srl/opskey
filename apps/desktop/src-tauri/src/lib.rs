@@ -575,7 +575,9 @@ fn rules_report(scan: &opskey_vault::ServerScan, previous: Option<&opskey_vault:
     let mut provider_model = String::new();
     if let Some(p) = previous.filter(|p| !p.provider_model.is_empty() && p.analyzed_at >= scan.scanned_at) {
         provider_model = p.provider_model.clone();
-        alerts.extend(p.alerts.iter().filter(|a| a.source == "ai").cloned());
+        ai::keep_ai_notes(&mut alerts, &p.alerts);
+        // anche i report salvati prima della deduplica si fondono qui
+        alerts = ai::merge_alerts(alerts, p.alerts.iter().filter(|a| a.source == "ai").cloned());
     }
     opskey_vault::SecurityReport { analyzed_at: 0, provider_model, alerts }
 }

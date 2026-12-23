@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 use opskey_llm::{ChatMessage, Context, ProviderConfig, ProviderKind, Suggestion, ollama};
+use opskey_vault::{Alert, AlertCategory};
 
 use crate::{AppState, Res, err, with_vault};
 
@@ -148,6 +149,51 @@ pub fn security_inventory(inv: &opskey_vault::ServerInventory, include_hosts: bo
     v
 }
 
+/// Riscontri delle regole da dire al modello. I titoli sono composti dalle regole con dati che
+/// l'inventario ripulito contiene già (le regole sulle porte scattano solo sui bind jolly).
+fn known_findings(rules: &[Alert]) -> Value {
+    json!(rules.iter().map(|a| json!({ "id": a.id, "title": a.title, "category": a.category, "port": a.port, "component": a.component })).collect::<Vec<_>>())
+}
+
+/// L'alert AI dice la stessa cosa di quello della regola. Solo esposizione e versione: sono un
+/// problema unico per porta o componente, mentre in config e hardening sullo stesso soggetto ce
+/// ne stanno diversi (lì ci si affida al prompt). Un alert con CVE resta: le regole non ne hanno.
+fn same_finding(rule: &Alert, ai: &Alert) -> bool {
+    rule.category == ai.category
+        && matches!(ai.category, AlertCategory::Exposure | AlertCategory::Version)
+        && ai.cve.is_empty()
+        && match (rule.port, ai.port) {
+            (Some(a), Some(b)) => a == b,
+            _ => rule.component.is_some() && rule.component == ai.component,
+        }
+}
+
+const AI_NOTE: &str = "\nNota AI: ";
+
+/// Regole più alert del modello senza doppioni. Titolo e rimedio di un doppione finiscono in coda
+/// al rimedio della regola, così i consigli in più non si perdono.
+pub fn merge_alerts(mut rules: Vec<Alert>, ai: impl IntoIterator<Item = Alert>) -> Vec<Alert> {
+    let mut new = Vec::new();
+    for a in ai {
+        match rules.iter_mut().find(|r| same_finding(r, &a)) {
+            Some(r) => r.remediation.push_str(&format!("{AI_NOTE}{}. {}", a.title.trim_end_matches('.'), a.remediation)),
+            None => new.push(a),
+        }
+    }
+    rules.extend(new);
+    rules
+}
+
+/// Riporta sulle regole ricalcolate le note AI del report precedente.
+pub fn keep_ai_notes(rules: &mut [Alert], previous: &[Alert]) {
+    for r in rules {
+        let noted = |p: &&Alert| p.id == r.id && p.remediation.strip_prefix(&r.remediation).is_some_and(|n| n.starts_with(AI_NOTE));
+        if let Some(p) = previous.iter().find(noted) {
+            r.remediation = p.remediation.clone();
+        }
+    }
+}
+
 /// Revisione AI dell'ultima scansione, su richiesta: salva il report con le regole locali più
 /// gli alert del modello. In caso di errore resta salvato quello di `security_scan`.
 #[tauri::command]
@@ -156,9 +202,9 @@ pub async fn security_review(app: AppHandle, state: State<'_, AppState>, item_id
     let scan = with_vault(&state, |v| crate::last_scan(v, &item_id))?;
     let inv = &scan.inventory;
     let known: Vec<String> = inv.components.iter().map(|c| c.id.clone()).chain(inv.containers.iter().map(|c| c.id.clone())).collect();
-    let found = opskey_llm::security_review(&cfg, &security_inventory(inv, include_hosts), &known).await.map_err(err)?;
-    let mut alerts = opskey_secscan::engine::rule_alerts(inv, opskey_vault::now());
-    alerts.extend(found.into_iter().filter_map(|a| serde_json::from_value::<opskey_vault::Alert>(a).ok()));
+    let rules = opskey_secscan::engine::rule_alerts(inv, opskey_vault::now());
+    let found = opskey_llm::security_review(&cfg, &security_inventory(inv, include_hosts), &known_findings(&rules), &known).await.map_err(err)?;
+    let alerts = merge_alerts(rules, found.into_iter().filter_map(|a| serde_json::from_value::<Alert>(a).ok()));
     let provider_model = format!("{} {}", provider_label(&cfg), cfg.model).trim().to_string();
     let report = with_vault(&state, |v| {
         // la chiamata al modello è lunga: una revisione di un inventario superato non va salvata
@@ -184,6 +230,37 @@ fn provider_label(cfg: &ProviderConfig) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_duplicates_of_rules_are_merged() {
+        // il caso reale: MySQL su 0.0.0.0 visto sia dalla regola sia dal modello
+        let inv = opskey_vault::ServerInventory {
+            ports: vec![opskey_vault::ListenPort { port: 3306, addr: "0.0.0.0".into(), process: "mysqld".into() }],
+            components: vec![opskey_vault::Component { id: "mysql".into(), ports: vec![3306], ..Default::default() }],
+            ..Default::default()
+        };
+        let rules = opskey_secscan::engine::rule_alerts(&inv, 0);
+        let exposed = rules.iter().find(|a| a.port == Some(3306)).unwrap().id.clone();
+        assert!(known_findings(&rules).to_string().contains(&exposed));
+        let ai = |title: &str, category, port, component: Option<&str>| Alert { title: title.into(), category, port, component: component.map(Into::into), remediation: "Verifica che gli utenti non abbiano host '%'".into(), source: "ai".into(), ..Default::default() };
+        let cve = Alert { cve: vec!["CVE-2021-2307".into()], ..ai("con CVE", AlertCategory::Exposure, Some(3306), Some("mysql")) };
+        let n = rules.len();
+        let merged = merge_alerts(rules.clone(), [
+            ai("MySQL esposto su 0.0.0.0:3306", AlertCategory::Exposure, Some(3306), None),
+            ai("senza porta", AlertCategory::Exposure, None, Some("mysql")),
+            ai("altra porta", AlertCategory::Exposure, Some(33060), Some("mysql")),
+            ai("utenti anonimi", AlertCategory::Config, Some(3306), Some("mysql")),
+            cve,
+        ]);
+        let titles: Vec<&str> = merged[n..].iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(titles, ["altra porta", "utenti anonimi", "con CVE"]);
+        let note = &merged.iter().find(|a| a.id == exposed).unwrap().remediation;
+        assert!(note.contains("Nota AI: MySQL esposto") && note.contains("host '%'"));
+
+        let mut again = rules;
+        keep_ai_notes(&mut again, &merged);
+        assert_eq!(again, merged[..n]);
+    }
 
     #[test]
     fn hosts_stay_out_unless_asked() {

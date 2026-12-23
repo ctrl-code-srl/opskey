@@ -148,9 +148,9 @@ pub async fn map_architecture(cfg: &ProviderConfig, inventory: &serde_json::Valu
     archmap::parse_map(&text, known_ids)
 }
 
-/// Alert di sicurezza dall'inventario ripulito, già validati (vedi [`security::parse_alerts`]).
-pub async fn security_review(cfg: &ProviderConfig, inventory: &serde_json::Value, known_ids: &[String]) -> Result<Vec<serde_json::Value>, LlmError> {
-    let text = complete(cfg, security::SYSTEM_PROMPT, &security::user_message(inventory)).await?;
+/// Alert di sicurezza dall'inventario ripulito (`found`: riscontri delle regole da non ripetere), già validati (vedi [`security::parse_alerts`]).
+pub async fn security_review(cfg: &ProviderConfig, inventory: &serde_json::Value, found: &serde_json::Value, known_ids: &[String]) -> Result<Vec<serde_json::Value>, LlmError> {
+    let text = complete(cfg, security::SYSTEM_PROMPT, &security::user_message(inventory, found)).await?;
     security::parse_alerts(&text, known_ids)
 }
 

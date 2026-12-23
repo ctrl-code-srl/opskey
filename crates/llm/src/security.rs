@@ -15,6 +15,8 @@ pub const SYSTEM_PROMPT: &str = "Sei un revisore di sicurezza di server Linux. R
 di bind, servizi, uso di disco e memoria). Elenca i problemi di sicurezza concreti: porte esposte su tutte le \
 interfacce (0.0.0.0, ::, *), versioni obsolete o fuori supporto, possibili CVE, configurazioni rischiose, \
 hardening mancante, risorse al limite. \
+Dopo l'inventario ricevi i problemi già rilevati dalle regole locali: sono già nel report, non ripeterli né riformularli \
+(nemmeno con altro titolo o altra categoria) e aggiungi solo problemi nuovi; se non ce ne sono, rispondi con la lista vuota. \
 I CVE sono solo POSSIBILI, dedotti dal confronto delle versioni: indica un CVE solo se sei certo che esista e \
 riguardi quella versione; non inventare identificativi; nel dubbio lascia la lista vuota. \
 Usa per component SOLO gli id presenti nell'inventario (campo id di components e containers), altrimenti null. \
@@ -28,8 +30,9 @@ const SEVERITIES: &[&str] = &["critical", "high", "warning", "info"];
 const CATEGORIES: &[&str] = &["exposure", "version", "cve", "config", "hardening", "resources"];
 pub const MAX_ALERTS: usize = 50;
 
-pub fn user_message(inventory: &Value) -> String {
-    format!("Inventario:\n{inventory}")
+/// `found`: i riscontri delle regole, già senza segreti né indirizzi (li prepara il chiamante).
+pub fn user_message(inventory: &Value, found: &Value) -> String {
+    format!("Inventario:\n{inventory}\n\nGià rilevati dalle regole (non ripeterli):\n{found}")
 }
 
 /// `CVE-AAAA-NNNN…` (anno di 4 cifre, almeno 4 cifre dopo).
@@ -86,6 +89,12 @@ mod tests {
         for bad in ["CVE-21-44228", "CVE-2021-123", "cve-2021-44228x", "CVE-2021-4422a", "CVE-2021-44228-1", "GHSA-xxxx"] {
             assert!(!valid_cve(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn message_lists_rule_findings() {
+        let m = user_message(&json!({ "os": "Debian" }), &json!([{ "id": "net.data-port-exposed:3306" }]));
+        assert!(m.contains("Debian") && m.contains("non ripeterli") && m.contains("net.data-port-exposed:3306"));
     }
 
     #[test]
