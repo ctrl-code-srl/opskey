@@ -423,5 +423,6 @@
     "ssh.pubkey-disabled",
     "ssh.x11-forwarding",
     "updates.index-stale"
-  ]
+  ],
+  "unknown_subjects": []
 }

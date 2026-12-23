@@ -13,6 +13,8 @@ pub const ACCEPT_DEFAULT_SECS: u64 = 90 * 86_400;
 pub const ACCEPT_MAX_SECS: u64 = 365 * 86_400;
 /// Limite di note ed evidenze salvate nel registro (caratteri).
 pub const TEXT_MAX: usize = 2000;
+/// Eventi tenuti per riscontro: il primo più gli ultimi `EVENTS_PER_FINDING` (vedi [`compact`]).
+pub const EVENTS_PER_FINDING: usize = 50;
 
 /// Un riscontro rilevato dalla scansione, nella forma che serve al registro.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -26,6 +28,12 @@ pub struct Observed {
     pub kev: bool,
 }
 
+impl ScanContext {
+    fn seen_at(&self) -> u64 {
+        if self.scanned_at > 0 { self.scanned_at } else { self.now }
+    }
+}
+
 impl From<&Finding> for Observed {
     fn from(f: &Finding) -> Self {
         let evidence = f.evidence.values.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ");
@@ -37,6 +45,9 @@ impl From<&Finding> for Observed {
 #[derive(Debug, Clone, Default)]
 pub struct ScanContext {
     pub now: u64,
+    /// Quando è stata raccolta la scansione (`ServerScan::scanned_at`): è il `last_seen`.
+    /// 0 = `now`.
+    pub scanned_at: u64,
     pub device: String,
     pub pack_seq: u64,
     pub rules_version: String,
@@ -53,10 +64,10 @@ pub fn reconcile(reg: &mut SecurityRegister, found: &[Observed], not_evaluable: 
         let evaluable = !is_not_evaluable(&id, not_evaluable);
         let Some(st) = reg.findings.get_mut(&id) else {
             let Some(o) = obs else { continue };
-            let st = FindingState { status: FindingStatus::Open, first_seen: ctx.now, ..Default::default() };
+            let st = FindingState { status: FindingStatus::Open, first_seen: ctx.seen_at(), ..Default::default() };
             reg.findings.insert(id.clone(), st);
             let st = reg.findings.get_mut(&id).expect("appena inserito");
-            seen(st, o, ctx.now);
+            seen(st, o, ctx.seen_at());
             push(&mut reg.events, event(ctx, &id, EventKind::Detected, None, Some(FindingStatus::Open), String::new(), o.evidence.clone()));
             continue;
         };
@@ -76,14 +87,14 @@ pub fn reconcile(reg: &mut SecurityRegister, found: &[Observed], not_evaluable: 
                 })
             }
             (FindingStatus::Open, Some(o)) => {
-                seen(st, o, ctx.now);
+                seen(st, o, ctx.seen_at());
                 st.fix_declared.then(|| {
                     (st.fix_declared, st.fix_not_confirmed) = (false, true);
                     (EventKind::FixNotConfirmed, FindingStatus::Open, "correzione dichiarata ma ancora rilevato".to_string(), o.evidence.clone())
                 })
             }
             (FindingStatus::Fixed, Some(o)) => {
-                seen(st, o, ctx.now);
+                seen(st, o, ctx.seen_at());
                 st.status = FindingStatus::Open;
                 Some((EventKind::Regressed, FindingStatus::Open, String::new(), o.evidence.clone()))
             }
@@ -108,7 +119,7 @@ pub fn reconcile(reg: &mut SecurityRegister, found: &[Observed], not_evaluable: 
                     }
                 };
                 if let Some(o) = obs {
-                    seen(st, o, ctx.now);
+                    seen(st, o, ctx.seen_at());
                 }
                 void.map(|(kind, note, evidence)| {
                     (st.status, st.waiver) = (FindingStatus::Open, None);
@@ -120,6 +131,7 @@ pub fn reconcile(reg: &mut SecurityRegister, found: &[Observed], not_evaluable: 
             push(&mut reg.events, event(ctx, &id, kind, Some(before), Some(after), note, evidence));
         }
     }
+    compact(reg);
 }
 
 /// Azione dell'utente su un riscontro. In JSON: `{"action": "accept", "reason": …, "expires": …}`.
@@ -215,6 +227,7 @@ pub fn apply_user(reg: &mut SecurityRegister, finding: &str, action: UserAction,
         ..Default::default()
     };
     reg.events.push(ev.clone());
+    compact(reg);
     Ok(ev)
 }
 
@@ -258,6 +271,32 @@ fn event(ctx: &ScanContext, finding: &str, kind: EventKind, before: Option<Findi
 fn push(events: &mut Vec<RegisterEvent>, ev: RegisterEvent) {
     if !events.iter().any(|e| e.id == ev.id) {
         events.push(ev);
+    }
+}
+
+/// Limita la storia: per ogni riscontro il primo evento più gli ultimi
+/// [`EVENTS_PER_FINDING`], in ordine `(at, id)`; l'ordine della lista resta. Dipende solo
+/// dall'insieme degli eventi, quindi è compatibile con l'unione per id del sync (S13):
+/// compattare l'unione o unire le compattate e ricompattare dà lo stesso risultato.
+pub fn compact(reg: &mut SecurityRegister) {
+    let mut by: BTreeMap<&str, Vec<(u64, &str)>> = BTreeMap::new();
+    for e in &reg.events {
+        by.entry(e.finding.as_str()).or_default().push((e.at, e.id.as_str()));
+    }
+    let mut keep: BTreeSet<String> = BTreeSet::new();
+    let mut over = false;
+    for v in by.values_mut() {
+        if v.len() <= EVENTS_PER_FINDING + 1 {
+            keep.extend(v.iter().map(|x| x.1.to_string()));
+            continue;
+        }
+        over = true;
+        v.sort();
+        keep.insert(v[0].1.to_string());
+        keep.extend(v[v.len() - EVENTS_PER_FINDING..].iter().map(|x| x.1.to_string()));
+    }
+    if over {
+        reg.events.retain(|e| keep.contains(&e.id));
     }
 }
 

@@ -76,6 +76,16 @@ pub struct Evaluation {
     pub findings: Vec<Finding>,
     /// Regole non valutabili per fatti sconosciuti, in ordine di id.
     pub not_evaluable: Vec<String>,
+    /// Soggetti senza dati di regole che hanno altri riscontri (`<regola>:<soggetto>`, o
+    /// `<regola>` per il soggetto vuoto, cioè l'OS): né rilevati né superati.
+    pub unknown_subjects: Vec<String>,
+}
+
+impl Evaluation {
+    /// Ambiti senza dati per la riconciliazione del registro (`register::reconcile`).
+    pub fn unevaluable_scopes(&self) -> std::collections::BTreeSet<String> {
+        self.not_evaluable.iter().chain(&self.unknown_subjects).cloned().collect()
+    }
 }
 
 /// Regole incluse sull'inventario, alla data `now` (secondi Unix).
@@ -91,28 +101,42 @@ pub fn rule_alerts(inv: &ServerInventory, now: u64) -> Vec<Alert> {
 pub fn evaluate(rules: &[Rule], inv: &ServerInventory, now: u64) -> Evaluation {
     let mut out = Evaluation::default();
     for r in rules {
-        let (outcome, findings) = evaluate_rule(r, inv, now);
+        let (outcome, findings, unknown) = evaluate_rule_full(r, inv, now);
         if outcome == Outcome::Unknown {
             out.not_evaluable.push(r.id.clone());
         }
         out.findings.extend(findings);
+        out.unknown_subjects.extend(unknown);
     }
     out.findings.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.severity.cmp(&b.severity)).then_with(|| a.id.cmp(&b.id)));
     out.findings.dedup_by(|a, b| a.id == b.id);
     out.not_evaluable.sort();
+    out.unknown_subjects.sort();
+    out.unknown_subjects.dedup();
     out
 }
 
 pub fn evaluate_rule(rule: &Rule, inv: &ServerInventory, now: u64) -> (Outcome, Vec<Finding>) {
+    let (outcome, findings, _) = evaluate_rule_full(rule, inv, now);
+    (outcome, findings)
+}
+
+fn finding_id(rule: &str, subject: &str) -> String {
+    if subject.is_empty() { rule.to_string() } else { format!("{rule}:{subject}") }
+}
+
+/// Come [`evaluate_rule`], più gli id dei soggetti senza dati quando la regola ha riscontri.
+fn evaluate_rule_full(rule: &Rule, inv: &ServerInventory, now: u64) -> (Outcome, Vec<Finding>, Vec<String>) {
     let ev = eval(&rule.when, inv, now);
     if ev.hits.is_empty() {
-        return (if ev.unknown { Outcome::Unknown } else { Outcome::Pass }, Vec::new());
+        return (if ev.unknown { Outcome::Unknown } else { Outcome::Pass }, Vec::new(), Vec::new());
     }
+    let unknown: Vec<String> = ev.unknown_subjects.iter().map(|s| finding_id(&rule.id, s)).collect();
     let mut findings: Vec<Finding> = ev
         .hits
         .into_iter()
         .map(|h| Finding {
-            id: if h.subject.is_empty() { rule.id.clone() } else { format!("{}:{}", rule.id, h.subject) },
+            id: finding_id(&rule.id, &h.subject),
             rule: rule.id.clone(),
             severity: rule.severity,
             category: rule.category,
@@ -128,7 +152,7 @@ pub fn evaluate_rule(rule: &Rule, inv: &ServerInventory, now: u64) -> (Outcome, 
         .collect();
     findings.sort_by(|a, b| a.id.cmp(&b.id));
     findings.dedup_by(|a, b| a.id == b.id);
-    (Outcome::Fail, findings)
+    (Outcome::Fail, findings, unknown)
 }
 
 /// Soggetto che viola la condizione, con i valori per i testi e l'evidenza.
@@ -146,11 +170,13 @@ struct Hit {
 struct Eval {
     hits: Vec<Hit>,
     unknown: bool,
+    /// Soggetti senza dati: con altri `hits` la regola è valutata, ma questi no.
+    unknown_subjects: Vec<String>,
 }
 
 impl Eval {
     fn unknown() -> Self {
-        Eval { hits: Vec::new(), unknown: true }
+        Eval { unknown: true, ..Default::default() }
     }
 }
 
@@ -164,8 +190,9 @@ fn eval(w: &When, inv: &ServerInventory, now: u64) -> Eval {
         When::Any { any } => {
             let parts: Vec<Eval> = any.iter().map(|c| eval(c, inv, now)).collect();
             let unknown = parts.iter().any(|p| p.unknown);
+            let unknown_subjects = parts.iter().flat_map(|p| p.unknown_subjects.clone()).collect();
             let hits: Vec<Hit> = parts.into_iter().flat_map(|p| p.hits).collect();
-            Eval { unknown: hits.is_empty() && unknown, hits }
+            Eval { unknown: hits.is_empty() && unknown, hits, unknown_subjects }
         }
         When::All { all } => {
             let parts: Vec<Eval> = all.iter().map(|c| eval(c, inv, now)).collect();
@@ -177,7 +204,8 @@ fn eval(w: &When, inv: &ServerInventory, now: u64) -> Eval {
             }
             // soggetti del primo figlio, con valori ed evidenza degli altri
             let mut parts = parts.into_iter();
-            let mut hits = parts.next().map(|p| p.hits).unwrap_or_default();
+            let first = parts.next().unwrap_or_default();
+            let (mut hits, unknown_subjects) = (first.hits, first.unknown_subjects);
             for p in parts {
                 let extra = &p.hits[0];
                 for h in &mut hits {
@@ -185,7 +213,7 @@ fn eval(w: &When, inv: &ServerInventory, now: u64) -> Eval {
                     h.evidence.extend(extra.evidence.clone());
                 }
             }
-            Eval { hits, unknown: false }
+            Eval { hits, unknown: false, unknown_subjects }
         }
     }
 }
@@ -229,7 +257,7 @@ fn eval_fact(c: &FactCond, inv: &ServerInventory, now: u64) -> Eval {
                 (None, _) => "assente".into(),
             };
             let hit = Hit { vars: [(c.fact.clone(), shown)].into(), evidence: [(c.fact.clone(), raw)].into(), ..Default::default() };
-            Eval { hits: vec![hit], unknown: false }
+            Eval { hits: vec![hit], ..Default::default() }
         }
     }
 }
@@ -275,7 +303,7 @@ fn eval_port(c: &PortCond, inv: &ServerInventory) -> Eval {
         let vars = [("service".into(), service.clone()), ("bind".into(), bind), ("port".into(), port.to_string()), ("process".into(), p.process.clone())].into();
         hits.push(Hit { subject, vars, evidence, component: owner(inv, port), port: Some(port) });
     }
-    Eval { unknown: hits.is_empty() && unknown, hits }
+    Eval { unknown: hits.is_empty() && unknown, hits, ..Default::default() }
 }
 
 fn is_root_user(u: &str) -> bool {
@@ -298,6 +326,7 @@ fn eval_container(c: &ContainerCond, inv: &ServerInventory) -> Eval {
     for ct in &inv.containers {
         let Some(s) = &ct.security else {
             out.unknown = true;
+            out.unknown_subjects.push(ct.id.clone());
             continue;
         };
         if let Some(hit) = container_hit(c, ct, s) {
@@ -375,7 +404,8 @@ fn eval_eol(c: &EolCond, inv: &ServerInventory, now: u64) -> Eval {
     if c.products.iter().any(|p| p.starts_with("os:")) {
         match os_product(inv).filter(|p| c.products.contains(p)) {
             Some(p) => todo.push((p, if inv.os_release.version_id.is_empty() { &inv.os } else { &inv.os_release.version_id }, None, "")),
-            None => out.unknown = true, // distribuzione non riconosciuta o fuori tabella
+            // distribuzione non riconosciuta o fuori tabella: soggetto vuoto, come il riscontro dell'OS
+            None => (out.unknown, out.unknown_subjects) = (true, vec![String::new()]),
         }
     }
     for comp in inv.components.iter().filter(|x| c.products.contains(&x.id)) {
@@ -383,7 +413,10 @@ fn eval_eol(c: &EolCond, inv: &ServerInventory, now: u64) -> Eval {
     }
     for (product, version, name, subject) in todo {
         match eol_check(&product, version, &today) {
-            Err(()) => out.unknown = true,
+            Err(()) => {
+                out.unknown = true;
+                out.unknown_subjects.push(subject.to_string());
+            }
             Ok(None) => {}
             Ok(Some((table_name, cycle, end))) => {
                 let evidence = [("product".into(), product.clone()), ("version".into(), version.to_string()), ("cycle".into(), cycle.clone()), ("eol".into(), end.clone())].into();
@@ -405,7 +438,10 @@ fn eval_resource(c: &ResourceCond, inv: &ServerInventory) -> Eval {
         }
         for d in &inv.disks {
             match d.use_pct.trim().trim_end_matches('%').trim().parse::<u32>() {
-                Err(_) => out.unknown = true,
+                Err(_) => {
+                    out.unknown = true;
+                    out.unknown_subjects.push(d.mount.clone());
+                }
                 Ok(p) if p >= th => {
                     let vars = [("mount".into(), d.mount.clone()), ("use_pct".into(), d.use_pct.clone()), ("used".into(), d.used.clone()), ("size".into(), d.size.clone())].into();
                     let evidence = [("mount".into(), d.mount.clone()), ("use_pct".into(), format!("{p}%"))].into();

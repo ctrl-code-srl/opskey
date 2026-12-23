@@ -10,7 +10,7 @@ fn obs(id: &str, fp: &str) -> Observed {
 }
 
 fn ctx(now: u64) -> ScanContext {
-    ScanContext { now, device: "dev-a".into(), pack_seq: 7, rules_version: "r1".into() }
+    ScanContext { now, scanned_at: 0, device: "dev-a".into(), pack_seq: 7, rules_version: "r1".into() }
 }
 
 fn none() -> BTreeSet<String> {
@@ -220,4 +220,114 @@ fn engine_findings_convert_with_fingerprint() {
         let o = Observed::from(&f);
         assert_eq!((o.id, o.fingerprint), (f.id.clone(), f.evidence.fingerprint.clone()));
     }
+}
+
+#[test]
+fn last_seen_is_the_scan_time() {
+    let mut r = SecurityRegister::default();
+    let c = ScanContext { scanned_at: T0 - 50, ..ctx(T0) };
+    reconcile(&mut r, &[obs("x", "a")], &none(), &c);
+    assert_eq!((r.findings["x"].first_seen, r.findings["x"].last_seen), (T0 - 50, T0 - 50));
+    assert_eq!(last(&r).at, T0, "l'evento porta l'ora della riconciliazione");
+}
+
+#[test]
+fn history_is_compacted_per_finding() {
+    let mut r = with_open("x");
+    reconcile(&mut r, &[obs("y", "a")], &none(), &ctx(T0));
+    // oscillazione: rilevato / non rilevato per molte scansioni
+    for k in 1..=200u64 {
+        let found = if k % 2 == 0 { vec![obs("x", "a"), obs("y", "a")] } else { vec![obs("y", "a")] };
+        reconcile(&mut r, &found, &none(), &ctx(T0 + k));
+    }
+    let xs: Vec<&RegisterEvent> = r.events.iter().filter(|e| e.finding == "x").collect();
+    assert_eq!(xs.len(), EVENTS_PER_FINDING + 1);
+    assert_eq!(xs[0].kind, EventKind::Detected, "il primo resta");
+    assert_eq!(xs.last().unwrap().at, T0 + 200);
+    assert_eq!(r.events.iter().filter(|e| e.finding == "y").count(), 1, "gli altri riscontri non si toccano");
+    // l'unione di due storie compattate, ricompattata, è la compattazione dell'unione
+    let mut full = r.clone();
+    full.events.extend((0..30).map(|k| RegisterEvent { id: format!("extra{k}"), finding: "x".into(), at: T0 + 100 + k, ..Default::default() }));
+    let mut a = full.clone();
+    compact(&mut a);
+    let mut b = r.clone();
+    b.events.extend(full.events.iter().filter(|e| e.id.starts_with("extra")).cloned());
+    compact(&mut b);
+    let ids = |r: &SecurityRegister| r.events.iter().map(|e| e.id.clone()).collect::<BTreeSet<_>>();
+    assert_eq!(ids(&a), ids(&b));
+}
+
+/// Dalla raccolta al registro: un soggetto senza dati non si chiude mai, anche quando
+/// la stessa regola ha un riscontro su un altro soggetto.
+fn e2e(before: serde_json::Value, after: serde_json::Value, kept: &str, closed: &[&str]) {
+    let run = |r: &mut SecurityRegister, inv: serde_json::Value, now: u64| {
+        let inv: opskey_vault::ServerInventory = serde_json::from_value(inv).unwrap();
+        let ev = crate::engine::scan(&inv, now);
+        let found: Vec<Observed> = ev.findings.iter().map(Observed::from).collect();
+        reconcile(r, &found, &ev.unevaluable_scopes(), &ctx(now));
+    };
+    let mut r = SecurityRegister::default();
+    run(&mut r, before, T0);
+    assert_eq!(status(&r, kept), FindingStatus::Open, "{kept} rilevato all'inizio");
+    run(&mut r, after, T0 + 10);
+    assert_eq!(status(&r, kept), FindingStatus::Open, "{kept} senza dati: resta aperto");
+    assert!(r.findings[kept].not_verifiable);
+    for c in closed {
+        assert_eq!(status(&r, c), FindingStatus::Fixed, "{c}");
+    }
+}
+
+#[test]
+fn e2e_container_without_inspection_stays_open() {
+    let ct = |id: &str, sec: serde_json::Value| serde_json::json!({ "id": id, "name": id, "security": sec });
+    e2e(
+        serde_json::json!({ "containers": [ct("ct:a", serde_json::json!({ "privileged": true, "user": "1000" })), ct("ct:b", serde_json::json!({ "privileged": false, "user": "1000" }))] }),
+        serde_json::json!({ "containers": [ct("ct:a", serde_json::Value::Null), ct("ct:b", serde_json::json!({ "privileged": true, "user": "1000" }))] }),
+        "container.privileged:ct:a",
+        &[],
+    );
+}
+
+#[test]
+fn e2e_disk_with_unreadable_usage_stays_open() {
+    e2e(
+        serde_json::json!({ "disks": [{ "mount": "/", "use_pct": "95%" }, { "mount": "/srv", "use_pct": "10%" }] }),
+        serde_json::json!({ "disks": [{ "mount": "/", "use_pct": "?" }, { "mount": "/srv", "use_pct": "97%" }] }),
+        "res.disk-full:/",
+        &[],
+    );
+}
+
+#[test]
+fn e2e_eol_component_without_known_version_stays_open() {
+    let c = |id: &str, v: &str| serde_json::json!({ "id": id, "name": id, "version": v });
+    e2e(
+        serde_json::json!({ "components": [c("mysql", "5.7.44"), c("postgres", "16.4")] }),
+        serde_json::json!({ "components": [c("mysql", "n/d"), c("postgres", "9.6.24")] }),
+        "eol.database:mysql",
+        &[],
+    );
+}
+
+/// Nella stessa scansione: un soggetto sparito si chiude, quello senza dati no.
+#[test]
+fn e2e_only_evaluated_subjects_close() {
+    let ct = |id: &str, sec: serde_json::Value| serde_json::json!({ "id": id, "name": id, "security": sec });
+    let p = |on: bool| serde_json::json!({ "privileged": on, "user": "1000" });
+    e2e(
+        serde_json::json!({ "containers": [ct("ct:a", p(true)), ct("ct:b", p(true)), ct("ct:c", p(true))] }),
+        serde_json::json!({ "containers": [ct("ct:a", serde_json::Value::Null), ct("ct:b", p(false)), ct("ct:c", p(true))] }),
+        "container.privileged:ct:a",
+        &["container.privileged:ct:b"],
+    );
+}
+
+#[test]
+fn e2e_unrecognized_os_keeps_os_eol_open() {
+    e2e(
+        serde_json::json!({ "os_release": { "id": "ubuntu", "version_id": "18.04" } }),
+        serde_json::json!({ "os_release": { "id": "sconosciuto", "version_id": "1" } }),
+        "eol.os",
+        &[],
+    );
 }
