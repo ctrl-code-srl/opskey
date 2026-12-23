@@ -82,6 +82,8 @@ export const useApp = defineStore("app", () => {
   }
   // il backend ha aggiornato una voce da solo (es. OS rilevato al collegamento SSH)
   void listen("vault-changed", () => unlocked.value && refresh().catch(() => {}));
+  // avvisi non bloccanti del backend (es. registro dei riscontri vicino al limite del sync)
+  void listen<string>("app-notice", (e) => (notice.value = e.payload));
 
   // tunnel attivi: il backend avvisa quando uno si chiude da solo (sessione SSH caduta)
   const tunnels = ref<TunnelInfo[]>([]);

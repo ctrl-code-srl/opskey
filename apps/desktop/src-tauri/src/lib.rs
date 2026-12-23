@@ -570,6 +570,7 @@ async fn server_scan(app: AppHandle, state: State<'_, AppState>, item_id: String
             v.set_server_os(&item_id, os)?;
         }
         v.set_server_scan(&item_id, inv)?;
+        warn_if_register_large(&app, v, &item_id);
         Ok(v.register(&item_id).and_then(|r| r.scan.clone()).unwrap_or_default())
     })?;
     let _ = app.emit("vault-changed", ());
@@ -583,18 +584,44 @@ fn last_scan(v: &Vault, item_id: &str) -> Result<opskey_vault::ServerScan, opske
 }
 
 /// Id di questa installazione per gli eventi del registro: casuale, fuori dal vault (ogni
-/// dispositivo ha il suo), creato al primo uso.
-fn device_id(app: &AppHandle) -> Res<String> {
-    let path = app.path().app_data_dir().map_err(err)?.join("device-id");
-    if let Ok(id) = std::fs::read_to_string(&path) {
-        if !id.trim().is_empty() {
-            return Ok(id.trim().to_string());
-        }
+/// dispositivo ha il suo), creato al primo uso. Se non si può salvare vale per la sessione,
+/// con un avviso: l'analisi non si blocca per questo.
+fn device_id(app: &AppHandle) -> String {
+    static SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SESSION
+        .get_or_init(|| {
+            let path = app.path().app_data_dir().map(|d| d.join("device-id"));
+            if let Some(id) = path.as_ref().ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.trim().to_string()).filter(|s| opskey_vault::is_id(s)) {
+                return id;
+            }
+            let id = opskey_vault::new_id();
+            let saved = path.map_err(err).and_then(|p| {
+                std::fs::create_dir_all(p.parent().ok_or("cartella dati non valida")?).map_err(err)?;
+                let tmp = p.with_extension("tmp");
+                std::fs::write(&tmp, &id).map_err(err)?;
+                std::fs::rename(&tmp, &p).map_err(err)
+            });
+            if let Err(e) = saved {
+                notice(app, format!("Id del dispositivo non salvato ({e}): gli eventi del registro di questa sessione portano un id provvisorio."));
+            }
+            id
+        })
+        .clone()
+}
+
+/// Avviso non bloccante per l'utente (`app-notice`, mostrato come gli avvisi di sblocco).
+fn notice(app: &AppHandle, text: String) {
+    let _ = app.emit("app-notice", text);
+}
+
+/// Avvisa se il registro del server si avvicina al limite di una busta del sync: oltre
+/// `MAX_REMOTE_CT` non si sincronizza più.
+fn warn_if_register_large(app: &AppHandle, v: &Vault, item_id: &str) {
+    let size = v.register(item_id).and_then(|r| serde_json::to_vec(r).ok()).map_or(0, |b| b.len());
+    if size > opskey_vault::MAX_REMOTE_CT * 3 / 4 {
+        let title = v.item(item_id).map(|i| i.title.clone()).unwrap_or_default();
+        notice(app, format!("Il registro dei riscontri di «{title}» occupa {} KiB: oltre {} KiB non si sincronizza più.", size / 1024, opskey_vault::MAX_REMOTE_CT / 1024));
     }
-    let id = opskey_vault::new_id();
-    std::fs::create_dir_all(path.parent().ok_or("cartella dati non valida")?).map_err(err)?;
-    std::fs::write(&path, &id).map_err(err)?;
-    Ok(id)
 }
 
 /// Report delle sole regole locali. Gli alert dell'AI della revisione precedente restano
@@ -614,19 +641,20 @@ fn rules_report(scan: &opskey_vault::ServerScan, previous: Option<&opskey_vault:
 /// Regole locali sull'ultima scansione, senza rete né AI; salva il report sulla voce.
 #[tauri::command]
 fn security_scan(app: AppHandle, state: State<'_, AppState>, item_id: String) -> Res<opskey_vault::SecurityReport> {
-    let device = device_id(&app)?;
+    let device = device_id(&app);
     let report = with_vault(&state, |v| {
         let scan = last_scan(v, &item_id)?;
         let report = rules_report(&scan, v.register(&item_id).and_then(|r| r.security.as_ref()));
         let now = opskey_vault::now();
         let eval = opskey_secscan::engine::scan(&scan.inventory, now);
         let found: Vec<_> = eval.findings.iter().map(opskey_secscan::register::Observed::from).collect();
-        let ctx = opskey_secscan::register::ScanContext { now, device, pack_seq: 0, rules_version: env!("CARGO_PKG_VERSION").into() };
+        let ctx = opskey_secscan::register::ScanContext { now, scanned_at: scan.scanned_at, device, pack_seq: 0, rules_version: env!("CARGO_PKG_VERSION").into() };
         v.update_register(&item_id, |r| {
             r.security = Some(opskey_vault::SecurityReport { analyzed_at: now, ..report });
-            opskey_secscan::register::reconcile(r, &found, &eval.not_evaluable.into_iter().collect(), &ctx);
+            opskey_secscan::register::reconcile(r, &found, &eval.unevaluable_scopes(), &ctx);
             Ok(())
         })?;
+        warn_if_register_large(&app, v, &item_id);
         Ok(v.register(&item_id).and_then(|r| r.security.clone()).unwrap_or_default())
     })?;
     let _ = app.emit("vault-changed", ());
@@ -647,9 +675,11 @@ fn security_register(state: State<AppState>, item_id: String) -> Res<Option<opsk
 /// verifica): aggiunge l'evento al registro e lo ritorna.
 #[tauri::command]
 fn security_register_event(app: AppHandle, state: State<'_, AppState>, item_id: String, finding: String, action: opskey_secscan::register::UserAction) -> Res<opskey_vault::RegisterEvent> {
-    let device = device_id(&app)?;
+    let device = device_id(&app);
     let ev = with_vault(&state, |v| {
-        v.update_register(&item_id, |r| opskey_secscan::register::apply_user(r, &finding, action, &device, opskey_vault::now()).map_err(opskey_vault::Error::Invalid))
+        let ev = v.update_register(&item_id, |r| opskey_secscan::register::apply_user(r, &finding, action, &device, opskey_vault::now()).map_err(opskey_vault::Error::Invalid))?;
+        warn_if_register_large(&app, v, &item_id);
+        Ok(ev)
     })?;
     let _ = app.emit("vault-changed", ());
     Ok(ev)

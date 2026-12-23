@@ -236,6 +236,11 @@ fn blob_aad(id: &str, collection: &str) -> Vec<u8> {
     format!("termadv/blob/v2\0{id}\0{collection}").into_bytes()
 }
 
+/// `id` è un id valido (lettere, cifre, `-`, `_`): diventa un nome di file.
+pub fn is_id(id: &str) -> bool {
+    check_id(id).is_ok()
+}
+
 /// Gli id diventano nomi di file: solo caratteri sicuri.
 fn check_id(id: &str) -> Result<()> {
     match !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
