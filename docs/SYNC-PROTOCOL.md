@@ -240,6 +240,13 @@ push: **prima** la nuova collezione (con il suo blob), poi la lapide. Se ci si
 interrompe la voce è viva in due collezioni: vale quella con `rev` maggiore, e
 il dispositivo che ha spostato completa la lapide alla ripresa.
 
+La lapide parte solo se la voce è già viva sul server nella nuova collezione:
+se la nuova versione resta locale (oltre il limite di 4.1, o per un giro
+fermato prima) la lapide resta trattenuta anche lei (`held` nel resoconto del
+giro) e gli altri dispositivi continuano a vedere la voce nella vecchia
+collezione. Le due push partono insieme al primo giro in cui la nuova
+versione può essere inviata.
+
 ## 6. Verifica e applicazione di oggetti remoti
 
 Il server non è fidato. Prima di scrivere qualsiasi cosa, per ogni busta o

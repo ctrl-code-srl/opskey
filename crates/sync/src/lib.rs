@@ -76,6 +76,10 @@ pub struct Report {
     /// Registri dei riscontri ricevuti fuori dalla collezione del loro server: non
     /// applicati, il giro prosegue; l'app lo segnala.
     pub misplaced: Vec<String>,
+    /// Lapidi di spostamenti trattenute perché la voce nella collezione nuova
+    /// non è sul server (per esempio troppo grande): la voce resta dov'era per
+    /// gli altri dispositivi finché non parte anche lei.
+    pub held: Vec<String>,
     /// Versioni remote scritte in locale (`Apply` e `Adopt`).
     pub applied: usize,
     /// Record inviati.
@@ -298,6 +302,15 @@ impl Syncer {
                 // una voce oltre il limite non passa la verifica degli altri dispositivi: resta locale (2.7)
                 let mut todo_ok = vec![];
                 for r in todo {
+                    // lapide di uno spostamento: parte solo se la voce è già viva sul server
+                    // nella collezione nuova, altrimenti gli altri dispositivi la perderebbero
+                    if let Some(live) = vault.collection_of(&r.id).filter(|l| tombs && *l != c) {
+                        let on_server = self.state.collections.get(live).and_then(|s| s.records.get(&r.id));
+                        if on_server.is_none_or(|v| v.deleted) {
+                            report.held.push(r.id);
+                            continue;
+                        }
+                    }
                     match vault.check_remote(&c, &vault.read_record_raw(&c, &r.id)?).is_err() {
                         true => report.too_large.push(r.id),
                         false => todo_ok.push(r),

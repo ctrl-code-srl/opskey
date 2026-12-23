@@ -954,3 +954,62 @@ fn stessi_orfani_riattaccati_da_due_dispositivi_senza_copie() {
     assert_eq!(a.vault.data.items.len(), 1);
     assert_eq!(a.item(&x).unwrap().node_id, None);
 }
+
+/// Uno spostamento si invia come unità: se la voce nella collezione nuova resta
+/// locale (troppo grande), la lapide nella vecchia non parte, altrimenti gli
+/// altri dispositivi cancellerebbero la voce.
+#[test]
+fn spostamento_di_una_voce_troppo_grande_non_la_cancella_altrove() {
+    let (mut a, mut server) = first();
+    let t = a.add_node(None, "team");
+    let c = a.vault.create_collection(&t).unwrap();
+    let x = a.add(None, "voce");
+    a.ok(&mut server);
+    let mut b = join(&a, &mut server);
+    b.ok(&mut server);
+    let p = a.personal();
+    let rev0 = server.collections[&p].records[&x].rev;
+    let mut it = a.item(&x).unwrap().clone();
+    it.node_id = Some(t.clone());
+    it.content = "x".repeat(opskey_vault::MAX_REMOTE_CT).into();
+    a.vault.save_item(it).unwrap();
+    assert_eq!(a.vault.collection_of(&x), Some(c.as_str()));
+    let r = a.ok(&mut server);
+    assert_eq!((r.too_large, r.held), (vec![x.clone()], vec![x.clone()]));
+    assert_eq!(server.collections[&p].records[&x].rev, rev0, "la lapide è rimasta locale");
+    b.ok(&mut server);
+    assert!(b.item(&x).is_some(), "B non deve perdere la voce");
+    // tornata sotto il limite, parte lo spostamento intero
+    let mut it = a.item(&x).unwrap().clone();
+    it.content = "piccola".into();
+    a.vault.save_item(it).unwrap();
+    settle(&mut [&mut a, &mut b], &mut server);
+    assert_converged(&[&a, &b]);
+    assert_eq!(b.vault.collection_of(&x), Some(c.as_str()));
+    assert!(server.collections[&p].records[&x].rev > rev0, "ora la lapide è partita");
+}
+
+/// Uno spostamento interrotto a metà: un giro fermato prima della push nella
+/// collezione nuova non manda la lapide, e al giro dopo la voce nella
+/// collezione nuova parte prima della lapide nella vecchia.
+#[test]
+fn spostamento_interrotto_non_manda_la_lapide_da_sola() {
+    let (mut a, mut server) = first();
+    let t = a.add_node(None, "team");
+    let x = a.add(Some(&t), "voce");
+    a.ok(&mut server);
+    let mut b = join(&a, &mut server);
+    b.ok(&mut server);
+    let c = a.vault.create_collection(&t).unwrap();
+    let p = a.personal();
+    let rev0 = server.collections[&p].records[&x].rev;
+    let mut busy = Busy { inner: &mut server, busy: true, pushes: vec![] };
+    assert!(a.ok(&mut busy).retry);
+    assert_eq!(busy.inner.collections[&p].records[&x].rev, rev0);
+    assert!(!a.ok(&mut busy).retry);
+    let order: Vec<&str> = busy.pushes.iter().map(|(c, ..)| c.as_str()).collect();
+    assert_eq!(order, vec![c.as_str(), p.as_str()], "prima la collezione nuova, poi le lapidi");
+    settle(&mut [&mut a, &mut b], &mut server);
+    assert_converged(&[&a, &b]);
+    assert_eq!(b.vault.collection_of(&x), Some(c.as_str()));
+}
