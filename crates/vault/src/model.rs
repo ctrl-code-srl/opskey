@@ -445,6 +445,26 @@ pub struct SecurityRegister {
     /// Storia: gli eventi si aggiungono e non si modificano; per riscontro restano il primo
     /// e gli ultimi 50 (`opskey_secscan::register::compact`).
     pub events: Vec<RegisterEvent>,
+    /// Esito della valutazione CVE dell'ultima analisi.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cve: Option<CveEval>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CveEval {
+    /// Scansione analizzata (`ServerScan::scanned_at`).
+    pub scanned_at: u64,
+    /// Perché le CVE non sono state valutate; vuoto se lo sono state.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    /// Pacchetto usato; `seq` e `generated_at` a 0 se non valutate.
+    pub release: String,
+    pub seq: u64,
+    pub generated_at: u64,
+    /// `seq` più alto mai usato per questo server, su qualunque dispositivo (anti-rollback:
+    /// gli eventi possono essere compattati o tolti).
+    pub max_seq: u64,
 }
 
 impl SecurityRegister {

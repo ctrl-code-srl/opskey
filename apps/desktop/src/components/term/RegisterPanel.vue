@@ -3,7 +3,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { computed, reactive, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import Modal from "@/components/ui/Modal.vue";
-import { api, secpackDir, type PackStatus, type RegisterAction, type SecurityRegister, type Severity, type VerifyOutcome } from "@/lib/api";
+import { api, type RegisterAction, type SecurityRegister, type Severity, type VerifyOutcome } from "@/lib/api";
 import { busyKind, runBatch } from "@/lib/jobs";
 import { EVENT_LABEL, OUTCOME_LABEL, STATUS_LABEL, checkTarget, cveUrl, isCve, registerRows, type Row, type ViewStatus } from "@/lib/register";
 import { SEVERITIES, SEVERITY_INFO } from "@/lib/servers";
@@ -24,24 +24,6 @@ async function load() {
 }
 // si ricarica a fine lavoro (anche partito da un'altra sezione) e quando la voce cambia
 watch([() => props.serverId, busy, item], load, { immediate: true });
-
-// stato del pacchetto dati CVE, riletto quando cambia la scansione
-const pack = ref<PackStatus | null>(null);
-const packError = ref("");
-watch(
-  [() => props.serverId, () => reg.value?.scan?.scanned_at],
-  async ([id, scanned]) => {
-    pack.value = null;
-    packError.value = "";
-    if (!scanned) return;
-    try {
-      const status = await api.securityPackStatus(id);
-      if (id === props.serverId) pack.value = status;
-    } catch (e) {
-      if (id === props.serverId) packError.value = String(e);
-    }
-  },
-);
 
 const cveOnly = ref(false);
 const statusFilter = ref<ViewStatus | "">("");
@@ -163,10 +145,11 @@ async function submit() {
         </div>
       </div>
       <div class="selectable border-b border-border px-3 py-1.5 text-[11px]">
-        <p v-if="pack" class="text-muted-foreground">
-          Dati CVE {{ pack.release }}, generati il {{ fmt(pack.generated_at) }} (seq {{ pack.seq }}). Le CVE senza correzione pubblicata compaiono solo se già sfruttate (KEV).
+        <p v-if="!reg?.cve || reg?.cve?.scanned_at !== reg?.scan?.scanned_at" class="text-warning">CVE non ancora valutate per l'ultima scansione: rilancia la scansione.</p>
+        <p v-else-if="reg?.cve?.reason" class="break-words text-warning">CVE non valutate: {{ reg?.cve?.reason }}</p>
+        <p v-else class="text-muted-foreground">
+          Dati CVE {{ reg?.cve?.release }}, generati il {{ fmt(reg?.cve?.generated_at) }} (seq {{ reg?.cve?.seq }}). Le CVE senza correzione pubblicata compaiono solo se già sfruttate (KEV).
         </p>
-        <p v-else-if="packError" class="break-words text-warning">CVE non valutabili{{ secpackDir.get() ? "" : " (nessun pacchetto)" }}: {{ packError }}</p>
         <label class="flex items-center gap-1.5"><input v-model="cveOnly" type="checkbox" /> Solo CVE</label>
       </div>
       <p v-if="err" role="alert" class="selectable border-b border-border px-3 py-1.5 text-danger">{{ err }}</p>

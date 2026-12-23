@@ -136,6 +136,7 @@ export interface SecurityRegister {
   security: SecurityReport | null;
   findings: Record<string, FindingState>;
   events: RegisterEvent[];
+  cve?: CveEval | null;
 }
 /** Specchio di `UserAction` in `crates/secscan/src/register.rs`. `expires`: 0 = 90 giorni. */
 export type RegisterAction =
@@ -144,12 +145,14 @@ export type RegisterAction =
   | { action: "false_positive"; reason: string }
   | { action: "reopen"; note: string }
   | { action: "verify"; verification: Verification; evidence: string; note: string };
-/** Specchio di `PackStatus` in `src-tauri/src/secdata.rs`. */
-export interface PackStatus {
+/** Specchio di `CveEval` in `crates/vault/src/model.rs`. */
+export interface CveEval {
+  scanned_at: number;
+  /** Perché le CVE non sono state valutate; assente se lo sono state. */
+  reason?: string;
   release: string;
   seq: number;
   generated_at: number;
-  expires_at: number;
 }
 /** Specchio di `CveFinding` in `crates/vault/src/model.rs`. */
 export interface CveFinding {
@@ -380,8 +383,6 @@ export const api = {
   aiMap: (itemId: string, includeHosts: boolean) => invoke<ServerScan>("ai_map", { itemId, includeHosts }),
   /** Sole regole locali: risponde subito, senza provider AI. */
   securityScan: (itemId: string) => invoke<SecurityReport>("security_scan", { itemId, dir: secpackDir.get() }),
-  /** Stato del pacchetto dati CVE per la distribuzione del server; errore = motivo per cui non si usa. */
-  securityPackStatus: (itemId: string) => invoke<PackStatus>("security_pack_status", { itemId, dir: secpackDir.get() }),
   /** Registro dei riscontri (stato e storia); `null` se il server non è mai stato analizzato. */
   securityRegister: (itemId: string) => invoke<SecurityRegister | null>("security_register", { itemId }),
   /** Aggiunge un evento dell'utente al registro (anche una verifica) e lo ritorna. */

@@ -642,7 +642,11 @@ fn rules_report(scan: &opskey_vault::ServerScan, previous: Option<&opskey_vault:
 /// scansione, senza rete né AI; salva il report sulla voce e riconcilia il registro.
 #[tauri::command]
 async fn security_scan(app: AppHandle, state: State<'_, AppState>, item_id: String, dir: String) -> Res<opskey_vault::SecurityReport> {
-    let db = open_pack(&app, &state, &item_id, dir).await?.ok().map(|p| p.1);
+    // il pacchetto (decine di MB) si verifica fuori dal thread dei comandi e senza il vault bloccato
+    let os = with_vault(&state, |v| Ok(last_scan(v, &item_id)?.inventory.os_release))?;
+    let seq_file = app.path().app_data_dir().map_err(err)?.join(secdata::seq_file_name());
+    let file = seq_file.clone();
+    let pack = tauri::async_runtime::spawn_blocking(move || secdata::open(&dir, &secdata::trusted_keys(), &file, opskey_vault::now(), &os)).await.map_err(err)?;
     let device = device_id(&app);
     let report = with_vault(&state, |v| {
         let scan = last_scan(v, &item_id)?;
@@ -650,22 +654,24 @@ async fn security_scan(app: AppHandle, state: State<'_, AppState>, item_id: Stri
         let now = opskey_vault::now();
         let eval = opskey_secscan::engine::scan(&scan.inventory, now);
         let found: Vec<_> = eval.findings.iter().map(opskey_secscan::register::Observed::from).collect();
-        let ctx = opskey_secscan::register::ScanContext { now, scanned_at: scan.scanned_at, device, pack_seq: db.as_ref().map_or(0, |d| d.seq), rules_version: env!("CARGO_PKG_VERSION").into() };
+        let mut used_seq = 0;
         v.update_register(&item_id, |r| {
             r.security = Some(opskey_vault::SecurityReport { analyzed_at: now, ..report });
-            let (cves, unknown) = secdata::cve_findings(r, db.as_ref(), &scan.inventory);
-            let found: Vec<_> = found.into_iter().chain(cves).collect();
+            let cve = secdata::evaluate(r, &pack, &scan.inventory, scan.scanned_at);
+            let found: Vec<_> = found.into_iter().chain(cve.found).collect();
             let mut scopes = eval.unevaluable_scopes();
-            scopes.extend(unknown);
+            scopes.extend(cve.not_evaluable);
+            used_seq = cve.state.seq;
+            let ctx = opskey_secscan::register::ScanContext { now, scanned_at: scan.scanned_at, device, pack_seq: used_seq, rules_version: env!("CARGO_PKG_VERSION").into(), removed: cve.removed };
+            r.cve = Some(cve.state);
             opskey_secscan::register::reconcile(r, &found, &scopes, &ctx);
             Ok(())
         })?;
         // solo dopo che il registro è salvato
-        if let Some(db) = &db {
-            let saved = app.path().app_data_dir().map_err(err).and_then(|d| secdata::accept_seq(&d.join(secdata::SEQ_FILE), db.seq));
-            if let Err(e) = saved {
-                notice(&app, format!("Versione del pacchetto dati CVE non salvata ({e}): un pacchetto più vecchio non verrebbe rifiutato."));
-            }
+        if used_seq > 0
+            && let Err(e) = secdata::accept_seq(&seq_file, used_seq)
+        {
+            notice(&app, format!("Versione del pacchetto dati CVE non salvata ({e}): un pacchetto più vecchio potrebbe non essere rifiutato."));
         }
         warn_if_register_large(&app, v, &item_id);
         Ok(v.register(&item_id).and_then(|r| r.security.clone()).unwrap_or_default())
@@ -739,20 +745,6 @@ async fn security_verify(app: AppHandle, state: State<'_, AppState>, item_id: St
         note: String::new(),
     };
     security_register_event(app, state, item_id, finding, action)
-}
-
-/// Il pacchetto dati CVE della cartella `dir` per il server, verificato fuori dal thread dei
-/// comandi (file di decine di MB). L'errore interno è il motivo da mostrare.
-async fn open_pack(app: &AppHandle, state: &State<'_, AppState>, item_id: &str, dir: String) -> Res<Result<(secdata::PackStatus, opskey_secscan::cve::ReleaseDb), String>> {
-    let os = with_vault(state, |v| Ok(last_scan(v, item_id)?.inventory.os_release))?;
-    let seq_file = app.path().app_data_dir().map_err(err)?.join(secdata::SEQ_FILE);
-    tauri::async_runtime::spawn_blocking(move || secdata::open(&dir, &secdata::trusted_keys(), &seq_file, opskey_vault::now(), &os)).await.map_err(err)
-}
-
-/// Stato del pacchetto dati CVE per la distribuzione del server, o il motivo per cui non è usabile.
-#[tauri::command]
-async fn security_pack_status(app: AppHandle, state: State<'_, AppState>, item_id: String, dir: String) -> Res<secdata::PackStatus> {
-    open_pack(&app, &state, &item_id, dir).await?.map(|p| p.0)
 }
 
 /// Rileva l'OS sul canale `ch` e lo registra nella voce; ogni errore è ignorato.
@@ -1052,7 +1044,6 @@ pub fn run() {
             server_scan,
             ai::ai_map,
             security_scan,
-            security_pack_status,
             security_register,
             security_register_event,
             security_verify,

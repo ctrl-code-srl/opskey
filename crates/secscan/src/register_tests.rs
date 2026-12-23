@@ -10,7 +10,7 @@ fn obs(id: &str, fp: &str) -> Observed {
 }
 
 fn ctx(now: u64) -> ScanContext {
-    ScanContext { now, scanned_at: 0, device: "dev-a".into(), pack_seq: 7, rules_version: "r1".into() }
+    ScanContext { now, scanned_at: 0, device: "dev-a".into(), pack_seq: 7, rules_version: "r1".into(), removed: BTreeSet::new() }
 }
 
 fn none() -> BTreeSet<String> {
@@ -330,4 +330,99 @@ fn e2e_unrecognized_os_keeps_os_eol_open() {
         "eol.os",
         &[],
     );
+}
+
+fn cve_match(id: &str, package: &str, fixed: &str) -> crate::cve::CveMatch {
+    crate::cve::CveMatch {
+        id: id.into(),
+        package: package.into(),
+        binaries: vec![],
+        installed: "6.1.0-1".into(),
+        fixed: Some(fixed.into()),
+        severity: "high".into(),
+        advisory: None,
+        note: None,
+        summary: String::new(),
+        kev: false,
+        epss: 0,
+        priority: 3,
+        kernel: package == "linux",
+        origin_unverified: false,
+    }
+}
+
+fn run_cve(reg: &mut SecurityRegister, report: &crate::cve::CveReport, now: u64) {
+    let (found, unknown) = cve_findings(reg, Some(report));
+    reconcile(reg, &found, &unknown, &ScanContext { now, ..Default::default() });
+}
+
+#[test]
+fn cve_del_kernel_riavvio_e_kernel_non_identificato() {
+    use crate::cve::{CveReport, REBOOT_FIXES_CVES};
+    let k = "cve:CVE-1:linux";
+    let mut reg = SecurityRegister::default();
+    let mut report = CveReport { matches: vec![cve_match("CVE-1", "linux", "6.1.0-9")], ..Default::default() };
+    run_cve(&mut reg, &report, 100);
+
+    // kernel in esecuzione non identificato: la CVE del kernel non si chiude
+    report = CveReport { kernel_running_unknown: true, ..Default::default() };
+    run_cve(&mut reg, &report, 200);
+    assert!(reg.findings[k].status == FindingStatus::Open && reg.findings[k].not_verifiable);
+
+    // corretto ma non riavviato: resta aperta, e compare il riscontro unico del riavvio
+    report = CveReport { reboot_pending: vec![cve_match("CVE-1", "linux", "6.1.0-9"), cve_match("CVE-2", "linux", "6.1.0-9")], ..Default::default() };
+    run_cve(&mut reg, &report, 300);
+    assert_eq!(reg.findings.keys().map(String::as_str).collect::<Vec<_>>(), [k, REBOOT_FIXES_CVES]);
+    assert_eq!(reg.findings[k].status, FindingStatus::Open);
+    assert!(reg.findings[REBOOT_FIXES_CVES].evidence.contains("2 CVE: CVE-1, CVE-2"));
+
+    run_cve(&mut reg, &CveReport::default(), 400);
+    assert!(reg.findings.values().all(|s| s.status == FindingStatus::Fixed));
+}
+
+#[test]
+fn cve_chiuse_da_tempo_tolte_salvo_interventi_dell_utente() {
+    use crate::cve::CveReport;
+    let report = CveReport { matches: vec![cve_match("CVE-1", "a", "2"), cve_match("CVE-2", "b", "2")], ..Default::default() };
+    let mut reg = SecurityRegister::default();
+    run_cve(&mut reg, &report, 100);
+    apply_user(&mut reg, "cve:CVE-2:b", UserAction::DeclareFix { note: "fatto".into() }, "d", 150).unwrap();
+    run_cve(&mut reg, &CveReport::default(), 200);
+
+    run_cve(&mut reg, &CveReport::default(), 200 + CVE_CLOSED_KEEP_SECS);
+    assert_eq!(reg.findings.len(), 2);
+    let mut again = reg.clone();
+    run_cve(&mut reg, &CveReport::default(), 201 + CVE_CLOSED_KEEP_SECS);
+    run_cve(&mut again, &CveReport::default(), 201 + CVE_CLOSED_KEEP_SECS);
+    assert_eq!(reg, again, "deterministico");
+    assert_eq!(reg.findings.keys().map(String::as_str).collect::<Vec<_>>(), ["cve:CVE-2:b"]);
+    assert!(reg.events.iter().all(|e| e.finding == "cve:CVE-2:b"));
+}
+
+/// Misura, a mano: `cargo test -p opskey-secscan misura_registro -- --ignored --nocapture`.
+#[test]
+#[ignore = "misura della dimensione del registro"]
+fn misura_registro() {
+    use crate::cve::CveReport;
+    use opskey_vault::{Package, ServerScan};
+    let packages = (0..600).map(|i| Package { name: format!("libesempio{i}"), source: format!("esempio{i}"), version: "1.2.3-4+deb12u1".into(), ..Default::default() }).collect();
+    let mut scan = ServerScan::default();
+    scan.inventory.packages = packages;
+    for n in [100, 300, 1000] {
+        let matches = (0..n)
+            .map(|i| {
+                let mut m = cve_match(&format!("CVE-2024-{:05}", 10000 + i), if i < n * 2 / 3 { "linux" } else { "openssl" }, "6.1.128-1");
+                m.installed = "6.1.55-1".into();
+                m
+            })
+            .collect();
+        let mut reg = SecurityRegister { scan: Some(scan.clone()), ..Default::default() };
+        let base = serde_json::to_vec(&reg).unwrap().len();
+        let report = CveReport { matches, ..Default::default() };
+        let (found, unknown) = cve_findings(&reg, Some(&report));
+        let ctx = ScanContext { now: 1_797_900_000, device: "0123456789abcdef".into(), pack_seq: 1_797_800_000, rules_version: "0.1.0".into(), ..Default::default() };
+        reconcile(&mut reg, &found, &unknown, &ctx);
+        let size = serde_json::to_vec(&reg).unwrap().len();
+        println!("{n} CVE: {size} byte (scansione {base}, {} per CVE), limite {}", (size - base) / n, opskey_vault::MAX_REMOTE_CT);
+    }
 }

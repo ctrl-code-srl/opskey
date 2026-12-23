@@ -119,6 +119,8 @@ pub struct ScanContext {
     pub device: String,
     pub pack_seq: u64,
     pub rules_version: String,
+    /// Riscontri CVE il cui pacchetto non è più installato: la chiusura lo dice.
+    pub removed: BTreeSet<String>,
 }
 
 /// `not_evaluable`: ambiti senza dati in questa scansione (id di regola, o prefisso come
@@ -143,7 +145,8 @@ pub fn reconcile(reg: &mut SecurityRegister, found: &[Observed], not_evaluable: 
         let ev = match (before, obs) {
             // non rilevato e soggetto valutabile: chiuso, qualunque fosse la decisione dell'utente
             (FindingStatus::Open | FindingStatus::Accepted | FindingStatus::FalsePositive, None) if evaluable => {
-                let ev = Some((EventKind::FixVerified, FindingStatus::Fixed, String::new(), format!("prima: {} → dopo: non rilevato", st.evidence)));
+                let (note, after) = if ctx.removed.contains(&id) { ("pacchetto non più installato", "non più installato") } else { ("", "non rilevato") };
+                let ev = Some((EventKind::FixVerified, FindingStatus::Fixed, note.to_string(), format!("prima: {} → dopo: {after}", st.evidence)));
                 (st.status, st.waiver, st.fix_declared, st.fix_not_confirmed, st.not_verifiable) = (FindingStatus::Fixed, None, false, false, false);
                 ev
             }
@@ -199,6 +202,7 @@ pub fn reconcile(reg: &mut SecurityRegister, found: &[Observed], not_evaluable: 
             push(&mut reg.events, event(ctx, &id, kind, Some(before), Some(after), note, evidence));
         }
     }
+    prune_closed_cves(reg, ctx.now);
     compact(reg);
 }
 
@@ -341,6 +345,48 @@ fn push(events: &mut Vec<RegisterEvent>, ev: RegisterEvent) {
     if !events.iter().any(|e| e.id == ev.id) {
         events.push(ev);
     }
+}
+
+/// Giorni per cui una CVE chiusa resta nel registro.
+pub const CVE_CLOSED_KEEP_SECS: u64 = 30 * 86_400;
+
+/// Toglie, con la loro storia, le CVE chiuse da più di [`CVE_CLOSED_KEEP_SECS`] su cui
+/// l'utente non è mai intervenuto: senza, il registro cresce a ogni aggiornamento del server.
+/// Dipende solo da registro e ora, quindi dopo un'unione fra repliche (S13) le ritoglie.
+fn prune_closed_cves(reg: &mut SecurityRegister, now: u64) {
+    use EventKind::{Accepted, FalsePositive, FixDeclared, FixVerified, Reopened, Verified};
+    let mut closed: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut touched: BTreeSet<&str> = BTreeSet::new();
+    for e in &reg.events {
+        match e.kind {
+            FixVerified => {
+                let at = closed.entry(&e.finding).or_default();
+                *at = (*at).max(e.at);
+            }
+            FixDeclared | Accepted | FalsePositive | Reopened | Verified => {
+                touched.insert(&e.finding);
+            }
+            _ => {}
+        }
+    }
+    let old: BTreeSet<String> = closed
+        .into_iter()
+        .filter(|(id, at)| {
+            (id.starts_with("cve:") || *id == REBOOT_FIXES_CVES)
+                && !touched.contains(id)
+                && at.saturating_add(CVE_CLOSED_KEEP_SECS) < now
+                && reg.findings.get(*id).is_some_and(|s| s.status == FindingStatus::Fixed)
+        })
+        .map(|(id, _)| id.to_string())
+        .collect();
+    reg.findings.retain(|id, _| !old.contains(id));
+    reg.events.retain(|e| !old.contains(&e.finding));
+}
+
+/// `seq` più alto del pacchetto dati già usato per questo server, anche da un altro dispositivo.
+pub fn pack_floor(reg: &SecurityRegister) -> u64 {
+    let events = reg.events.iter().map(|e| e.pack_seq).max().unwrap_or(0);
+    events.max(reg.cve.as_ref().map_or(0, |c| c.max_seq))
 }
 
 /// Limita la storia: per ogni riscontro il primo evento più gli ultimi

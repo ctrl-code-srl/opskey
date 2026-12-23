@@ -8,7 +8,7 @@ use std::path::Path;
 use opskey_secscan::cve::{ReleaseDb, release_file, release_key};
 use opskey_secscan::pack::{self, PackError, TRUSTED_KEYS, verify_manifest};
 use opskey_secscan::register::{self, Observed};
-use opskey_vault::{Fact, OsRelease, SecurityRegister, ServerInventory};
+use opskey_vault::{CveEval, Fact, OsRelease, SecurityRegister, ServerInventory};
 
 /// Variabile d'ambiente con una chiave pubblica di prova (64 cifre esadecimali) da accettare
 /// oltre a `TRUSTED_KEYS`. Letta solo nelle build di debug: in release non esiste.
@@ -38,20 +38,16 @@ fn parse_key(hex: &str) -> Option<[u8; 32]> {
 }
 
 /// File con l'ultimo `seq` accettato (anti-rollback), nella cartella dati dell'app accanto a
-/// `device-id`: è di questo dispositivo, non del vault.
-pub const SEQ_FILE: &str = "secpack-seq";
-
-/// Stato del pacchetto verificato, per l'interfaccia.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct PackStatus {
-    pub release: String,
-    pub seq: u64,
-    pub generated_at: u64,
-    pub expires_at: u64,
+/// `device-id`: è di questo dispositivo, non del vault. Con la chiave di prova attiva il file è
+/// un altro, così le prove non alzano la soglia dei pacchetti di produzione.
+pub fn seq_file_name() -> &'static str {
+    // oltre alle chiavi di produzione c'è quella di prova
+    if trusted_keys().len() > TRUSTED_KEYS.len() { "secpack-seq-dev" } else { "secpack-seq" }
 }
 
-/// Verifica `dir/manifest.json` con le chiavi date e carica il file di `release`.
-pub fn load_release(dir: &Path, trusted: &[[u8; 32]], last_seq: u64, now: u64, release: &str) -> Result<(PackStatus, ReleaseDb), String> {
+/// Verifica `dir/manifest.json` con le chiavi date e carica il file di `release`; ritorna anche
+/// la data di generazione del pacchetto.
+pub fn load_release(dir: &Path, trusted: &[[u8; 32]], last_seq: u64, now: u64, release: &str) -> Result<(u64, ReleaseDb), String> {
     let read = |name: &str, max: usize| -> Result<Vec<u8>, String> {
         let p = dir.join(name);
         let len = std::fs::metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?.len();
@@ -67,14 +63,14 @@ pub fn load_release(dir: &Path, trusted: &[[u8; 32]], last_seq: u64, now: u64, r
     // il nome viene dal manifest firmato, e `parse_manifest` ha già controllato che sia esadecimale
     let gz = read(&format!("files/{}.gz", entry.sha256), pack::MAX_FILE)?;
     let db = ReleaseDb::load(&m, release, &gz).map_err(|e| e.to_string())?;
-    Ok((PackStatus { release: release.into(), seq: m.seq, generated_at: m.generated_at, expires_at: m.expires_at }, db))
+    Ok((m.generated_at, db))
 }
 
 /// Ultimo `seq` accettato; 0 se non ce n'è ancora uno. Un file illeggibile è un errore: ripartire
 /// da 0 riaprirebbe la porta a un pacchetto vecchio.
 fn last_seq(file: &Path) -> Result<u64, String> {
     match std::fs::read_to_string(file) {
-        Ok(s) => s.trim().parse().map_err(|_| format!("{} è danneggiato", file.display())),
+        Ok(s) => s.trim().parse().map_err(|_| format!("{} è danneggiato: cancellalo per ripartire (resta la soglia scritta nel registro di ogni server)", file.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
         Err(e) => Err(format!("{}: {e}", file.display())),
     }
@@ -90,14 +86,17 @@ pub fn accept_seq(file: &Path, seq: u64) -> Result<(), String> {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = file.with_extension("tmp");
-        std::fs::write(&tmp, seq.to_string())?;
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, seq.to_string().as_bytes())?;
+        f.sync_all()?;
+        drop(f);
         std::fs::rename(&tmp, file)
     };
     write().map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// Pacchetto della cartella `dir` (vuota = non impostata) per la distribuzione `os`.
-pub fn open(dir: &str, trusted: &[[u8; 32]], seq_file: &Path, now: u64, os: &OsRelease) -> Result<(PackStatus, ReleaseDb), String> {
+pub fn open(dir: &str, trusted: &[[u8; 32]], seq_file: &Path, now: u64, os: &OsRelease) -> Result<(u64, ReleaseDb), String> {
     if dir.is_empty() {
         return Err("cartella del pacchetto dati non impostata (Impostazioni → Dati CVE)".into());
     }
@@ -105,13 +104,46 @@ pub fn open(dir: &str, trusted: &[[u8; 32]], seq_file: &Path, now: u64, os: &OsR
     load_release(Path::new(dir), trusted, last_seq(seq_file)?, now, &release)
 }
 
-/// Riscontri CVE dell'inventario e ambiti non valutabili (vedi `register::cve_findings`).
-/// `db` = `None` se il pacchetto non è disponibile.
-pub fn cve_findings(reg: &SecurityRegister, db: Option<&ReleaseDb>, inv: &ServerInventory) -> (Vec<Observed>, BTreeSet<String>) {
-    // senza l'elenco completo dei pacchetti una CVE non trovata non è una CVE corretta
-    let complete = matches!(inv.fact("packages"), Fact::Value(_));
-    let report = db.filter(|_| complete).and_then(|db| db.match_inventory(inv, &[]).ok());
-    register::cve_findings(reg, report.as_ref())
+/// Il risultato di [`evaluate`].
+pub struct CveScan {
+    pub found: Vec<Observed>,
+    pub not_evaluable: BTreeSet<String>,
+    pub removed: BTreeSet<String>,
+    /// Da salvare nel registro.
+    pub state: CveEval,
+}
+
+/// Riscontri CVE dell'inventario con il pacchetto `pack` (o il motivo per cui non c'è).
+pub fn evaluate(reg: &SecurityRegister, pack: &Result<(u64, ReleaseDb), String>, inv: &ServerInventory, scanned_at: u64) -> CveScan {
+    let floor = register::pack_floor(reg);
+    let result = pack.as_ref().map_err(String::clone).and_then(|(generated_at, db)| {
+        if db.seq < floor {
+            return Err("pacchetto dati più vecchio di quello già usato per questo server".into());
+        }
+        // senza l'elenco completo dei pacchetti una CVE non trovata non è una CVE corretta
+        if !matches!(inv.fact("packages"), Fact::Value(_)) {
+            return Err("elenco dei pacchetti non disponibile nell'ultima scansione".into());
+        }
+        let report = db.match_inventory(inv, &[]).map_err(|e| e.to_string())?;
+        Ok((*generated_at, report))
+    });
+    let mut state = CveEval { scanned_at, max_seq: floor, ..Default::default() };
+    let mut removed = BTreeSet::new();
+    let report = match result {
+        Ok((generated_at, report)) => {
+            (state.release, state.seq, state.generated_at) = (report.release.clone(), report.seq, generated_at);
+            state.max_seq = report.seq;
+            let installed = |name: &str| inv.packages.iter().any(|p| p.name == name || p.source == name);
+            removed = reg.findings.iter().filter(|(_, s)| s.cve.as_ref().is_some_and(|c| !c.kernel && !installed(&c.package))).map(|(id, _)| id.clone()).collect();
+            Some(report)
+        }
+        Err(reason) => {
+            state.reason = reason;
+            None
+        }
+    };
+    let (found, not_evaluable) = register::cve_findings(reg, report.as_ref());
+    CveScan { found, not_evaluable, removed, state }
 }
 
 #[cfg(test)]
@@ -182,22 +214,59 @@ mod tests {
         }
     }
 
-    /// Una scansione come in `security_scan`.
+    /// Una scansione come in `security_scan`; errore = motivo per cui le CVE non sono valutate.
     fn scan(reg: &mut SecurityRegister, dir: &str, seq_file: &Path, inv: &ServerInventory, at: u64) -> Result<(), String> {
         let pack = open(dir, &[key().verifying_key().to_bytes()], seq_file, NOW, &inv.os_release);
-        let db = pack.as_ref().ok().map(|p| &p.1);
-        let (found, unknown) = cve_findings(reg, db, inv);
-        reconcile(reg, &found, &unknown, &ScanContext { now: at, pack_seq: db.map_or(0, |d| d.seq), ..Default::default() });
-        if let Some(db) = db {
-            accept_seq(seq_file, db.seq).unwrap();
+        let cve = evaluate(reg, &pack, inv, at);
+        reconcile(reg, &cve.found, &cve.not_evaluable, &ScanContext { now: at, pack_seq: cve.state.seq, removed: cve.removed, ..Default::default() });
+        reg.cve = Some(cve.state.clone());
+        if cve.state.seq > 0 {
+            accept_seq(seq_file, cve.state.seq).unwrap();
         }
-        pack.map(|_| ())
+        if cve.state.reason.is_empty() { Ok(()) } else { Err(cve.state.reason) }
+    }
+
+    #[test]
+    fn un_altro_dispositivo_con_un_pacchetto_vecchio_non_chiude() {
+        let t = tempfile::tempdir().unwrap();
+        let (seq_a, seq_b) = (t.path().join("a"), t.path().join("b"));
+        let new = pack_dir(t.path(), 5).to_string_lossy().into_owned();
+        let old = pack_dir(t.path(), 4).to_string_lossy().into_owned();
+        let mut a = SecurityRegister::default();
+        scan(&mut a, &new, &seq_a, &inventory("1.0"), NOW).unwrap();
+
+        // il registro arriva col sync a B, che non ha un file del seq e ha il pacchetto vecchio
+        let mut b = a.clone();
+        let err = scan(&mut b, &old, &seq_b, &inventory("2.0"), NOW + 1).unwrap_err();
+        assert!(err.contains("più vecchio di quello già usato"), "{err}");
+        assert_eq!((b.findings[ID].status, b.cve.as_ref().unwrap().max_seq), (FindingStatus::Open, 5));
+        assert!(!seq_b.exists());
+
+        // la soglia resta anche senza eventi (compattati o tolti)
+        b.events.clear();
+        assert!(scan(&mut b, &old, &seq_b, &inventory("2.0"), NOW + 2).is_err());
+        // e con il solo registro degli eventi (scritto senza lo stato CVE)
+        a.cve = None;
+        assert!(scan(&mut a, &old, &seq_b, &inventory("2.0"), NOW + 3).is_err());
+    }
+
+    #[test]
+    fn pacchetto_rimosso_non_risulta_corretto() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = pack_dir(t.path(), 5).to_string_lossy().into_owned();
+        let mut reg = SecurityRegister::default();
+        scan(&mut reg, &dir, &t.path().join("seq"), &inventory("1.0"), NOW).unwrap();
+        let mut inv = inventory("1.0");
+        inv.packages.clear();
+        scan(&mut reg, &dir, &t.path().join("seq"), &inv, NOW + 1).unwrap();
+        let last = reg.events.last().unwrap();
+        assert_eq!((reg.findings[ID].status, last.note.as_str()), (FindingStatus::Fixed, "pacchetto non più installato"));
     }
 
     #[test]
     fn cve_nel_registro_con_kev_chiuse_solo_con_dati() {
         let t = tempfile::tempdir().unwrap();
-        let seq = t.path().join(SEQ_FILE);
+        let seq = t.path().join(seq_file_name());
         let dir = pack_dir(t.path(), 5).to_string_lossy().into_owned();
         let mut reg = SecurityRegister::default();
 
@@ -215,7 +284,7 @@ mod tests {
         assert!(scan(&mut reg, "", &seq, &inventory("2.0"), NOW + 2).is_err());
         let mut partial = inventory("1.0");
         (partial.packages, partial.facts) = Default::default();
-        scan(&mut reg, &dir, &seq, &partial, NOW + 3).unwrap();
+        assert!(scan(&mut reg, &dir, &seq, &partial, NOW + 3).is_err());
         assert!(reg.findings[ID].status == FindingStatus::Open && reg.findings[ID].not_verifiable);
 
         // un pacchetto più vecchio di quello accettato è rifiutato
