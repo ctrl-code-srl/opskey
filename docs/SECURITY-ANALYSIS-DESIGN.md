@@ -201,7 +201,7 @@ Tipi di condizione, tutti e soli:
 | `fact` + `op` (`eq`, `ne`, `in`, `lt`, `gt`, `absent`) | confronto su un fatto | la regola |
 | `port` (`ports`, `bind: wildcard`, `proto`, `process` facoltativo) | porta in ascolto | la porta |
 | `container` (`privileged`, `mount`, `network`) | proprietà di un container | il container |
-| `eol` (`product`) | rilascio oltre la data di fine supporto, dalla tabella `eol.json` | il componente |
+| `eol` (`product`) | rilascio oltre la data di fine supporto (file `lifecycle` del pacchetto, o `eol.json`); i componenti della distribuzione seguono il supporto di questa | il componente |
 | `resource` (`disk_pct`, `mem_pct`) | soglie di oggi | il mount |
 | `all` / `any` | combinazione dei precedenti | del primo figlio |
 
@@ -210,10 +210,34 @@ file; la funzione Rust sparisce. Obiettivo del primo rilascio: circa 40 regole
 (SSH, account, firewall, aggiornamenti automatici, esposizione, container,
 kernel da riavviare, fuori supporto).
 
-La tabella di fine supporto (`eol.json`: prodotto, ciclo, data) sostituisce
-quella a mano di `security.rs:21-30`. La genera il compilatore del pacchetto
-dati da endoflife.date (dati con licenza MIT: *da verificare*); una copia è
-inclusa nel binario per l'uso offline.
+Le date di fine supporto vengono dal file `lifecycle` del pacchetto dati, che il
+compilatore genera da endoflife.date (licenza MIT, verificata: "Copyright 2020
+endoflife.date contributors"; formato in `SECPACK-FORMAT.md`). Senza pacchetto,
+o con un pacchetto precedente senza quel file, vale la tabella inclusa
+`data/eol.json` (prodotto, ramo, data), scritta a mano: resta finché il
+pacchetto non è distribuito a tutti, perché le regole EOL devono funzionare
+anche offline.
+
+**Provenienza e supporto.** Un componente installato dal repository ufficiale
+della distribuzione riceve i backport: è supportato finché lo è la
+distribuzione, qualunque sia la data del ramo upstream (Python 3.9 di RHEL 9).
+La regola `eol.runtime`/`eol.webserver`/`eol.database` valuta quindi solo i
+componenti di terzi o di provenienza sconosciuta; quelli della distribuzione
+li copre `eol.os`. Come si ricava la provenienza e la scheda per componente che
+ne deriva: `crates/secscan/src/component.rs`, schema in
+`docs/component-card.schema.json`.
+
+**Scheda per componente.** Per ogni componente: provenienza (`distro`,
+`external`, `unknown`, con il dato da cui si ricava), ramo, stato del supporto
+con la data (della distribuzione per `distro`, del progetto per `external`),
+ultima versione del ramo e ultimo ramo, CVE note e azione consigliata. Le CVE
+contano solo per i pacchetti della distribuzione (quelli che il pacchetto dati
+copre); per gli altri la scheda dice "non coperto", mai "nessuna CVE". Le
+azioni: `distro` → "aggiorna il pacchetto" se il registro ha una correzione,
+"pianifica l'aggiornamento della distribuzione" se questa è fuori supporto o
+lo sarà entro 180 giorni, mai un cambio di ramo upstream; `external` →
+"aggiorna a <ultima del ramo>" o "passa al ramo <x>" se il ramo è fuori
+supporto o vicino alla fine; `unknown` → "verifica da dove è installato".
 
 **Dove vivono e come si aggiornano.** Le regole stanno nel repo pubblico,
 versionate e riviste come codice. Ogni rilascio dell'app le include. Il
