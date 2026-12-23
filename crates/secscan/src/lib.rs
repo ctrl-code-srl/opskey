@@ -6,5 +6,6 @@ pub mod rules;
 pub mod engine;
 pub mod pack;
 pub mod cve;
+pub mod register;
 #[doc(hidden)]
 pub mod fuzzing;
