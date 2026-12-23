@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { Channel } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
-import { api, blankAi, type AiProvider, type AiSuggestion, type OllamaProgress, type Settings } from "@/lib/api";
+import { api, blankAi, secpackDir, type AiProvider, type AiSuggestion, type OllamaProgress, type Settings } from "@/lib/api";
 import { copy } from "@/lib/clipboard";
 import { useApp } from "@/stores/app";
 
@@ -152,10 +153,22 @@ async function reloadVault() {
   await app.reloadVault();
 }
 
+// percorso di questo dispositivo: si salva subito, non passa dal vault
+const cveDir = ref(secpackDir.get());
+function setCveDir(dir: string) {
+  secpackDir.set(dir);
+  cveDir.value = dir;
+}
+async function pickCveDir() {
+  const dir = await open({ directory: true, title: "Cartella del pacchetto dati CVE" });
+  if (typeof dir === "string") setCveDir(dir);
+}
+
 const SECTIONS = [
   { id: "set-security", label: "Sicurezza" },
   { id: "ai-title", label: "Assistente AI" },
   { id: "set-password", label: "Password principale" },
+  { id: "set-cve", label: "Dati CVE" },
   { id: "set-sync", label: "Cartella sincronizzata" },
   { id: "set-shortcuts", label: "Scorciatoie" },
 ];
@@ -195,6 +208,18 @@ function goTo(id: string) {
         </div>
       </div>
       <Button @click="app.saveSettings(s)">Salva impostazioni</Button>
+    </section>
+
+    <section class="space-y-3" aria-labelledby="set-cve">
+      <h2 id="set-cve" class="scroll-mt-4 text-lg font-semibold">Dati CVE</h2>
+      <p class="text-[12px] text-muted-foreground">
+        Cartella del pacchetto dati firmato con cui la scansione cerca le CVE. Vale solo per questo dispositivo.
+      </p>
+      <p class="selectable break-all text-[12px]">{{ cveDir || "Nessuna cartella: le CVE non vengono valutate." }}</p>
+      <div class="flex gap-2">
+        <Button size="sm" @click="pickCveDir">Scegli cartella</Button>
+        <Button v-if="cveDir" size="sm" variant="outline" @click="setCveDir('')">Rimuovi</Button>
+      </div>
     </section>
 
     <section class="space-y-3" aria-labelledby="set-sync">

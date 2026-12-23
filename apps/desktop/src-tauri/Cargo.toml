@@ -36,4 +36,8 @@ serde_yaml = "0.9"
 rand = { version = "0.10", features = ["thread_rng"] }
 
 [dev-dependencies]
+# firma e comprime il pacchetto CVE di prova nei test (già nel grafo tramite opskey-secscan)
+ed25519-dalek = "3"
+sha2 = "0.11"
+flate2 = "1"
 tempfile = "3"

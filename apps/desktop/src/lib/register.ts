@@ -57,7 +57,13 @@ export interface Row {
   rescan: boolean;
 }
 
-/** Righe del registro: prima le non chiuse, poi per gravità. */
+/** Riscontri che vengono dal pacchetto dati CVE: li chiude solo una nuova scansione. */
+export const isCve = (finding: string) => finding.startsWith("cve:") || finding === "kernel.reboot-fixes-cves";
+
+/** Pagina pubblica della CVE (solo testo: l'app non la apre). */
+export const cveUrl = (finding: string) => (finding.startsWith("cve:") ? `https://osv.dev/vulnerability/${finding.split(":")[1]}` : null);
+
+/** Righe del registro: prima le non chiuse, poi KEV, gravità ed EPSS. */
 export function registerRows(reg: SecurityRegister | null): Row[] {
   if (!reg) return [];
   const scanned = reg.scan?.scanned_at ?? 0;
@@ -69,5 +75,5 @@ export function registerRows(reg: SecurityRegister | null): Row[] {
       const rescan = state.status !== "fixed" && check?.verification?.outcome === "resolved" && check.at >= scanned;
       return { id, state, events, status: viewStatus(state, events), rescan };
     })
-    .sort((a, b) => closed(a) - closed(b) || SEV_ORDER.indexOf(a.state.severity) - SEV_ORDER.indexOf(b.state.severity) || a.id.localeCompare(b.id));
+    .sort((a, b) => closed(a) - closed(b) || Number(b.state.kev ?? false) - Number(a.state.kev ?? false) || SEV_ORDER.indexOf(a.state.severity) - SEV_ORDER.indexOf(b.state.severity) || (b.state.cve?.epss ?? 0) - (a.state.cve?.epss ?? 0) || a.id.localeCompare(b.id));
 }

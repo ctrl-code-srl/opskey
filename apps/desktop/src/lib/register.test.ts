@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FindingState, RegisterEvent, SecurityRegister } from "./api";
-import { checkTarget, registerRows } from "./register.ts";
+import { checkTarget, cveUrl, isCve, registerRows } from "./register.ts";
 
 const state = (s: Partial<FindingState>): FindingState => ({ status: "open", severity: "high", title: "t", fingerprint: "", evidence: "", first_seen: 1, last_seen: 1, ...s });
 const ev = (finding: string, at: number, e: Partial<RegisterEvent>): RegisterEvent => ({ id: `${finding}${at}`, finding, at, device: "d", kind: "detected", before: "open", after: "open", ...e });
@@ -36,4 +36,11 @@ test("stati mostrati, ordine e richiesta di nuova scansione", () => {
     ["c", "open", false],
     ["a", "verified", false],
   ]);
+});
+
+test("CVE: riconoscimento, scheda e KEV in testa", () => {
+  assert.ok(isCve("cve:CVE-2024-6387:openssh") && isCve("kernel.reboot-fixes-cves") && !isCve("ssh.root-login"));
+  assert.equal(cveUrl("cve:CVE-2024-6387:openssh"), "https://osv.dev/vulnerability/CVE-2024-6387");
+  const rows = registerRows({ scan: null, findings: { a: state({ severity: "critical" }), b: state({ severity: "info", kev: true }) }, events: [] } as unknown as SecurityRegister);
+  assert.deepEqual(rows.map((r) => r.id), ["b", "a"]);
 });

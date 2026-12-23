@@ -111,6 +111,7 @@ export interface FindingState {
   fix_not_confirmed?: boolean;
   not_verifiable?: boolean;
   waiver?: Waiver | null;
+  cve?: CveFinding | null;
 }
 export interface RegisterEvent {
   id: string;
@@ -143,34 +144,29 @@ export type RegisterAction =
   | { action: "false_positive"; reason: string }
   | { action: "reopen"; note: string }
   | { action: "verify"; verification: Verification; evidence: string; note: string };
-/** Specchio di `CveReport`/`CveMatch` in `crates/secscan/src/cve.rs`. */
-export interface CveReport {
+/** Specchio di `PackStatus` in `src-tauri/src/secdata.rs`. */
+export interface PackStatus {
   release: string;
   seq: number;
-  matches: CveMatch[];
-  /** CVE del kernel in esecuzione chiuse da un riavvio. */
-  reboot_pending: CveMatch[];
-  kernel_running_unknown: boolean;
+  generated_at: number;
+  expires_at: number;
 }
-export interface CveMatch {
-  id: string;
+/** Specchio di `CveFinding` in `crates/vault/src/model.rs`. */
+export interface CveFinding {
   package: string;
-  binaries: string[];
   installed: string;
-  /** `null`: nessuna correzione pubblicata. */
-  fixed: string | null;
-  severity: string;
-  advisory: string | null;
-  note: string | null;
-  summary: string;
-  kev: boolean;
-  /** Millesimi (0–1000). */
+  fixed?: string;
+  /** Millesimi. */
   epss: number;
-  priority: number;
   kernel: boolean;
-  origin_unverified: boolean;
 }
-/** Specchio di `ServerScan`/`ServerInventory` in `crates/vault/src/model.rs`. */
+
+/** Cartella del pacchetto dati CVE: un percorso di questo dispositivo, quindi fuori dal vault. */
+export const secpackDir = {
+  get: () => localStorage.getItem("secpackDir") ?? "",
+  set: (dir: string) => localStorage.setItem("secpackDir", dir),
+};
+
 export interface ServerScan {
   scanned_at: number;
   inventory: ServerInventory;
@@ -383,9 +379,9 @@ export const api = {
   scanExport: (itemId: string, path: string) => invoke<void>("scan_export", { itemId, path }),
   aiMap: (itemId: string, includeHosts: boolean) => invoke<ServerScan>("ai_map", { itemId, includeHosts }),
   /** Sole regole locali: risponde subito, senza provider AI. */
-  securityScan: (itemId: string) => invoke<SecurityReport>("security_scan", { itemId }),
-  /** CVE dell'ultima scansione con il pacchetto dati di una cartella locale (verificato). */
-  securityCves: (itemId: string, dir: string) => invoke<CveReport>("security_cves", { itemId, dir }),
+  securityScan: (itemId: string) => invoke<SecurityReport>("security_scan", { itemId, dir: secpackDir.get() }),
+  /** Stato del pacchetto dati CVE per la distribuzione del server; errore = motivo per cui non si usa. */
+  securityPackStatus: (itemId: string) => invoke<PackStatus>("security_pack_status", { itemId, dir: secpackDir.get() }),
   /** Registro dei riscontri (stato e storia); `null` se il server non è mai stato analizzato. */
   securityRegister: (itemId: string) => invoke<SecurityRegister | null>("security_register", { itemId }),
   /** Aggiunge un evento dell'utente al registro (anche una verifica) e lo ritorna. */

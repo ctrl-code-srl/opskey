@@ -3,9 +3,9 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { computed, reactive, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import Modal from "@/components/ui/Modal.vue";
-import { api, type RegisterAction, type SecurityRegister, type Severity, type VerifyOutcome } from "@/lib/api";
+import { api, secpackDir, type PackStatus, type RegisterAction, type SecurityRegister, type Severity, type VerifyOutcome } from "@/lib/api";
 import { busyKind, runBatch } from "@/lib/jobs";
-import { EVENT_LABEL, OUTCOME_LABEL, STATUS_LABEL, checkTarget, registerRows, type Row, type ViewStatus } from "@/lib/register";
+import { EVENT_LABEL, OUTCOME_LABEL, STATUS_LABEL, checkTarget, cveUrl, isCve, registerRows, type Row, type ViewStatus } from "@/lib/register";
 import { SEVERITIES, SEVERITY_INFO } from "@/lib/servers";
 import { useApp } from "@/stores/app";
 
@@ -25,10 +25,29 @@ async function load() {
 // si ricarica a fine lavoro (anche partito da un'altra sezione) e quando la voce cambia
 watch([() => props.serverId, busy, item], load, { immediate: true });
 
+// stato del pacchetto dati CVE, riletto quando cambia la scansione
+const pack = ref<PackStatus | null>(null);
+const packError = ref("");
+watch(
+  [() => props.serverId, () => reg.value?.scan?.scanned_at],
+  async ([id, scanned]) => {
+    pack.value = null;
+    packError.value = "";
+    if (!scanned) return;
+    try {
+      const status = await api.securityPackStatus(id);
+      if (id === props.serverId) pack.value = status;
+    } catch (e) {
+      if (id === props.serverId) packError.value = String(e);
+    }
+  },
+);
+
+const cveOnly = ref(false);
 const statusFilter = ref<ViewStatus | "">("");
 const sevFilter = ref<Severity | "">("");
 const all = computed(() => registerRows(reg.value));
-const rows = computed(() => all.value.filter((r) => (!statusFilter.value || r.status === statusFilter.value) && (!sevFilter.value || r.state.severity === sevFilter.value)));
+const rows = computed(() => all.value.filter((r) => (!cveOnly.value || isCve(r.id)) && (!statusFilter.value || r.status === statusFilter.value) && (!sevFilter.value || r.state.severity === sevFilter.value)));
 
 const fmt = (ts: number) => new Date(ts * 1000).toLocaleString("it-IT");
 const scanned = computed(() => reg.value?.scan?.scanned_at ?? 0);
@@ -60,6 +79,11 @@ const rescan = () => {
 
 const asking = ref(false);
 async function verify(row: Row) {
+  if (isCve(row.id)) {
+    const yes = await ask("La correzione di una CVE la conferma la scansione. Rilanciarla ora?", { title: "Verifica CVE", okLabel: "Rilancia la scansione" });
+    if (yes) await rescan();
+    return;
+  }
   const target = checkTarget(row.id);
   if (!target) return openForm("manual", row);
   const id = props.serverId;
@@ -138,17 +162,35 @@ async function submit() {
           </select>
         </div>
       </div>
+      <div class="selectable border-b border-border px-3 py-1.5 text-[11px]">
+        <p v-if="pack" class="text-muted-foreground">
+          Dati CVE {{ pack.release }}, generati il {{ fmt(pack.generated_at) }} (seq {{ pack.seq }}). Le CVE senza correzione pubblicata compaiono solo se già sfruttate (KEV).
+        </p>
+        <p v-else-if="packError" class="break-words text-warning">CVE non valutabili{{ secpackDir.get() ? "" : " (nessun pacchetto)" }}: {{ packError }}</p>
+        <label class="flex items-center gap-1.5"><input v-model="cveOnly" type="checkbox" /> Solo CVE</label>
+      </div>
       <p v-if="err" role="alert" class="selectable border-b border-border px-3 py-1.5 text-danger">{{ err }}</p>
       <div class="min-h-0 flex-1 overflow-y-auto">
         <details v-for="r in rows" :key="r.id" class="border-b border-border px-3 py-1.5">
           <summary class="cursor-pointer list-none">
             <span class="sev-chip mr-1.5 inline-block rounded px-1 text-[9px] font-bold" :style="{ '--sc': SEVERITY_INFO[r.state.severity].color }">{{ SEVERITY_INFO[r.state.severity].short }}</span>
+            <span v-if="r.state.kev" class="mr-1.5 inline-block rounded bg-danger px-1 text-[9px] font-bold text-white" title="Sfruttata attivamente (catalogo CISA KEV)">KEV</span>
             <span class="font-medium">{{ r.state.title }}</span>
             <span class="block text-[11px] text-muted-foreground">
               {{ STATUS_LABEL[r.status] }}<template v-if="r.state.waiver?.expires"> fino al {{ fmt(r.state.waiver.expires) }}</template><template v-if="r.state.fix_not_confirmed"> · correzione non confermata</template><template v-if="r.state.not_verifiable"> · non verificabile</template>
             </span>
           </summary>
           <div class="mt-1.5 space-y-1.5">
+            <dl v-if="r.state.cve" class="selectable grid grid-cols-[auto_1fr] gap-x-2 break-all text-[11px]">
+              <dt class="text-muted-foreground">Pacchetto</dt>
+              <dd>{{ r.state.cve.package }}</dd>
+              <dt class="text-muted-foreground">Versione</dt>
+              <dd>{{ r.state.cve.installed }} → {{ r.state.cve.fixed ?? "nessuna correzione" }}</dd>
+              <dt class="text-muted-foreground">EPSS</dt>
+              <dd>{{ (r.state.cve.epss / 10).toFixed(1) }}%</dd>
+              <dt class="text-muted-foreground">Scheda</dt>
+              <dd>{{ cveUrl(r.id) }}</dd>
+            </dl>
             <p v-if="r.state.evidence" class="selectable break-words text-muted-foreground">{{ r.state.evidence }}</p>
             <p v-if="r.rescan" class="text-warning">La verifica dice risolto: lo stato cambia solo con una nuova scansione.</p>
             <div class="flex flex-wrap gap-1">
