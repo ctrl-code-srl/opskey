@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::component::{self, Origin};
+use crate::lifecycle::{Lifecycle, State};
 use crate::rules::{self, ContainerCond, EolCond, FactCond, Op, Outcome, PortCond, Proto, ResourceCond, Rule, When};
 
 /// Riscontro di una regola. Id stabile: `<regola>` o `<regola>:<soggetto>`, senza versioni né testo.
@@ -89,9 +91,15 @@ impl Evaluation {
     }
 }
 
-/// Regole incluse sull'inventario, alla data `now` (secondi Unix).
+/// Regole incluse sull'inventario, alla data `now` (secondi Unix), con la tabella di fine
+/// supporto inclusa.
 pub fn scan(inv: &ServerInventory, now: u64) -> Evaluation {
-    evaluate(rules::builtin(), inv, now)
+    scan_with(inv, now, Lifecycle::builtin())
+}
+
+/// Come [`scan`], con i dati di ciclo di vita dati (quelli del pacchetto, se c'è).
+pub fn scan_with(inv: &ServerInventory, now: u64, lc: &Lifecycle) -> Evaluation {
+    evaluate_with(rules::builtin(), inv, now, lc)
 }
 
 /// Riscontri delle regole incluse come alert del report salvato.
@@ -100,9 +108,13 @@ pub fn rule_alerts(inv: &ServerInventory, now: u64) -> Vec<Alert> {
 }
 
 pub fn evaluate(rules: &[Rule], inv: &ServerInventory, now: u64) -> Evaluation {
+    evaluate_with(rules, inv, now, Lifecycle::builtin())
+}
+
+pub fn evaluate_with(rules: &[Rule], inv: &ServerInventory, now: u64, lc: &Lifecycle) -> Evaluation {
     let mut out = Evaluation::default();
     for r in rules {
-        let (outcome, findings, unknown) = evaluate_rule_full(r, inv, now);
+        let (outcome, findings, unknown) = evaluate_rule_full(r, inv, now, lc);
         if outcome == Outcome::Unknown {
             out.not_evaluable.push(r.id.clone());
         }
@@ -118,7 +130,7 @@ pub fn evaluate(rules: &[Rule], inv: &ServerInventory, now: u64) -> Evaluation {
 }
 
 pub fn evaluate_rule(rule: &Rule, inv: &ServerInventory, now: u64) -> (Outcome, Vec<Finding>) {
-    let (outcome, findings, _) = evaluate_rule_full(rule, inv, now);
+    let (outcome, findings, _) = evaluate_rule_full(rule, inv, now, Lifecycle::builtin());
     (outcome, findings)
 }
 
@@ -127,8 +139,8 @@ fn finding_id(rule: &str, subject: &str) -> String {
 }
 
 /// Come [`evaluate_rule`], più gli id dei soggetti senza dati quando la regola ha riscontri.
-fn evaluate_rule_full(rule: &Rule, inv: &ServerInventory, now: u64) -> (Outcome, Vec<Finding>, Vec<String>) {
-    let ev = eval(&rule.when, inv, now);
+fn evaluate_rule_full(rule: &Rule, inv: &ServerInventory, now: u64, lc: &Lifecycle) -> (Outcome, Vec<Finding>, Vec<String>) {
+    let ev = eval(&rule.when, inv, now, lc);
     if ev.hits.is_empty() {
         return (if ev.unknown { Outcome::Unknown } else { Outcome::Pass }, Vec::new(), Vec::new());
     }
@@ -181,22 +193,22 @@ impl Eval {
     }
 }
 
-fn eval(w: &When, inv: &ServerInventory, now: u64) -> Eval {
+fn eval(w: &When, inv: &ServerInventory, now: u64, lc: &Lifecycle) -> Eval {
     match w {
         When::Fact(c) => eval_fact(c, inv, now),
         When::Port { port } => eval_port(port, inv),
         When::Container { container } => eval_container(container, inv),
-        When::Eol { eol } => eval_eol(eol, inv, now),
+        When::Eol { eol } => eval_eol(eol, inv, now, lc),
         When::Resource { resource } => eval_resource(resource, inv),
         When::Any { any } => {
-            let parts: Vec<Eval> = any.iter().map(|c| eval(c, inv, now)).collect();
+            let parts: Vec<Eval> = any.iter().map(|c| eval(c, inv, now, lc)).collect();
             let unknown = parts.iter().any(|p| p.unknown);
             let unknown_subjects = parts.iter().flat_map(|p| p.unknown_subjects.clone()).collect();
             let hits: Vec<Hit> = parts.into_iter().flat_map(|p| p.hits).collect();
             Eval { unknown: hits.is_empty() && unknown, hits, unknown_subjects }
         }
         When::All { all } => {
-            let parts: Vec<Eval> = all.iter().map(|c| eval(c, inv, now)).collect();
+            let parts: Vec<Eval> = all.iter().map(|c| eval(c, inv, now, lc)).collect();
             if parts.iter().any(|p| p.hits.is_empty() && !p.unknown) {
                 return Eval::default();
             }
@@ -365,55 +377,31 @@ fn container_hit(c: &ContainerCond, ct: &Container, s: &opskey_vault::ContainerS
     Some(Hit { subject: ct.id.clone(), vars, evidence, component: Some(ct.id.clone()), port: None })
 }
 
-/// Prodotto `os:<id>` della distribuzione, dall'os-release o dal nome per gli inventari vecchi.
-fn os_product(inv: &ServerInventory) -> Option<String> {
-    let id = inv.os_release.id.trim().to_lowercase();
-    if !id.is_empty() {
-        return Some(format!("os:{id}"));
-    }
-    let os = inv.os.to_lowercase();
-    let known = [("ubuntu", "ubuntu"), ("debian", "debian"), ("centos", "centos"), ("almalinux", "almalinux"), ("rocky", "rocky"), ("alpine", "alpine")];
-    known.iter().find(|(k, _)| os.contains(k)).map(|(_, id)| format!("os:{id}"))
-}
-
-/// Cicli candidati dal primo numero del testo: `"18.04.6 LTS"` → `["18.04", "18"]`.
-fn cycles(version: &str) -> Vec<String> {
-    let Some(start) = version.find(|c: char| c.is_ascii_digit()) else { return Vec::new() };
-    let rest = &version[start..];
-    let major: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    let minor: String = rest[major.len()..].strip_prefix('.').map(|r| r.chars().take_while(char::is_ascii_digit).collect()).unwrap_or_default();
-    let mut out = Vec::new();
-    if !minor.is_empty() {
-        out.push(format!("{major}.{minor}"));
-    }
-    out.push(major);
-    out
-}
-
 /// `Ok(Some((nome, ciclo, data)))` fuori supporto, `Ok(None)` supportato, `Err(())` ciclo sconosciuto.
-fn eol_check(product: &str, version: &str, today: &str) -> Result<Option<(String, String, String)>, ()> {
-    let entry = rules::eol_table().iter().find(|e| e.product == product).ok_or(())?;
-    let (cycle, end) = cycles(version).into_iter().find_map(|c| entry.cycles.get(&c).map(|d| (c, d.clone()))).ok_or(())?;
-    Ok((end.as_str() < today).then(|| (entry.name.clone(), cycle, end)))
+fn eol_check(lc: &Lifecycle, product: &str, version: &str, today: &str) -> Result<Option<(String, String, String)>, ()> {
+    let (p, cy) = lc.find(product, version).ok_or(())?;
+    let end = cy.eol.date().unwrap_or("data non nota").to_string();
+    Ok((cy.eol.state(today, today) == State::Eol).then(|| (p.name.clone(), cy.cycle.clone(), end)))
 }
 
-fn eval_eol(c: &EolCond, inv: &ServerInventory, now: u64) -> Eval {
+fn eval_eol(c: &EolCond, inv: &ServerInventory, now: u64, lc: &Lifecycle) -> Eval {
     let today = date(now);
     let mut out = Eval::default();
     // (prodotto, versione, nome mostrato, soggetto)
     let mut todo: Vec<(String, &str, Option<&str>, &str)> = Vec::new();
     if c.products.iter().any(|p| p.starts_with("os:")) {
-        match os_product(inv).filter(|p| c.products.contains(p)) {
-            Some(p) => todo.push((p, if inv.os_release.version_id.is_empty() { &inv.os } else { &inv.os_release.version_id }, None, "")),
+        match component::os_cycle(inv).filter(|(p, _)| c.products.contains(p)) {
+            Some((p, _)) => todo.push((p, if inv.os_release.version_id.is_empty() { &inv.os } else { &inv.os_release.version_id }, None, "")),
             // distribuzione non riconosciuta o fuori tabella: soggetto vuoto, come il riscontro dell'OS
             None => (out.unknown, out.unknown_subjects) = (true, vec![String::new()]),
         }
     }
-    for comp in inv.components.iter().filter(|x| c.products.contains(&x.id)) {
-        todo.push((comp.id.clone(), &comp.version, Some(&comp.name), &comp.id));
+    // un componente della distribuzione ne segue il supporto (backport): lo copre `eol.os`
+    for comp in inv.components.iter().filter(|x| c.products.contains(&x.id) && component::provenance(inv, x).0.kind != Origin::Distro) {
+        todo.push((component::product_of(inv, &comp.id), &comp.version, Some(&comp.name), &comp.id));
     }
     for (product, version, name, subject) in todo {
-        match eol_check(&product, version, &today) {
+        match eol_check(lc, &product, version, &today) {
             Err(()) => {
                 out.unknown = true;
                 out.unknown_subjects.push(subject.to_string());

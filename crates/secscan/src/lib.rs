@@ -8,5 +8,7 @@ pub mod verify;
 pub mod pack;
 pub mod cve;
 pub mod register;
+pub mod lifecycle;
+pub mod component;
 #[doc(hidden)]
 pub mod fuzzing;

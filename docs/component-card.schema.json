@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://opskey.dev/schema/component-card.schema.json",
+  "title": "Schede dei componenti di un server",
+  "description": "Uscita di opskey_secscan::component::sheet: deterministica (stessi inventario, registro, dati di ciclo di vita e data danno la stessa scheda). Validata da component_tests.rs.",
+  "type": "object",
+  "required": ["lifecycle", "date", "components"],
+  "additionalProperties": false,
+  "properties": {
+    "lifecycle": {
+      "description": "Fonte dei dati di ciclo di vita: secpack = file lifecycle del pacchetto dati (endoflife.date); builtin = tabella inclusa data/eol.json (solo date di fine supporto).",
+      "enum": ["secpack", "builtin"]
+    },
+    "date": { "description": "Data di riferimento delle valutazioni.", "$ref": "#/$defs/date" },
+    "components": { "type": "array", "items": { "$ref": "#/$defs/card" } }
+  },
+  "$defs": {
+    "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "dateOrNull": { "oneOf": [{ "$ref": "#/$defs/date" }, { "type": "null" }] },
+    "stringOrNull": { "type": ["string", "null"] },
+    "card": {
+      "type": "object",
+      "required": ["id", "name", "version", "package", "provenance", "product", "branch", "support", "latest_in_branch", "latest_branch", "cves", "actions"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "description": "Id del componente nell'inventario (nginx, php-fpm…), più openssl e kernel.", "type": "string" },
+        "name": { "type": "string" },
+        "version": { "description": "Versione rilevata; vuota se non rilevata.", "type": "string" },
+        "package": {
+          "description": "Pacchetto installato che fornisce il componente; null se nessuno.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["name", "version"],
+              "additionalProperties": false,
+              "properties": { "name": { "type": "string" }, "version": { "type": "string" } }
+            }
+          ]
+        },
+        "provenance": {
+          "type": "object",
+          "required": ["kind", "evidence"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "description": "distro: repository ufficiale della distribuzione (con backport); external: repository terzi, binario fuori dal gestore pacchetti; unknown: dati insufficienti.",
+              "enum": ["distro", "external", "unknown"]
+            },
+            "evidence": { "description": "Il dato da cui si ricava, in italiano.", "type": "string" }
+          }
+        },
+        "product": { "description": "Prodotto del ciclo di vita (php, mariadb, kernel…).", "type": "string" },
+        "branch": { "description": "Ramo upstream della versione, se noto.", "$ref": "#/$defs/stringOrNull" },
+        "support": {
+          "type": "object",
+          "required": ["basis", "product", "cycle", "state", "until", "active_until"],
+          "additionalProperties": false,
+          "properties": {
+            "basis": {
+              "description": "distribution: il componente segue il supporto della distribuzione; upstream: quello del progetto; none: provenienza sconosciuta, non valutabile.",
+              "enum": ["distribution", "upstream", "none"]
+            },
+            "product": { "type": "string" },
+            "cycle": { "$ref": "#/$defs/stringOrNull" },
+            "state": { "description": "ending = fine entro 180 giorni.", "enum": ["supported", "ending", "eol", "unknown"] },
+            "until": { "description": "Fine degli aggiornamenti di sicurezza; null = nessuna data.", "$ref": "#/$defs/dateOrNull" },
+            "active_until": { "description": "Fine del supporto attivo, se distinta.", "$ref": "#/$defs/dateOrNull" }
+          }
+        },
+        "latest_in_branch": { "description": "Ultima versione upstream del ramo.", "$ref": "#/$defs/stringOrNull" },
+        "latest_branch": { "description": "Ramo upstream più recente.", "$ref": "#/$defs/stringOrNull" },
+        "cves": {
+          "description": "Mai «nessuna CVE» per ciò che il pacchetto dati non copre.",
+          "oneOf": [
+            {
+              "type": "object",
+              "description": "Pacchetto della distribuzione: CVE del registro (con correzione o in KEV), aperte o accettate.",
+              "required": ["state", "count", "fixed", "findings"],
+              "additionalProperties": false,
+              "properties": {
+                "state": { "enum": ["counted"] },
+                "count": { "type": "integer" },
+                "fixed": { "description": "Versione del pacchetto che le corregge, se pubblicata.", "$ref": "#/$defs/stringOrNull" },
+                "findings": { "type": "array", "items": { "type": "string" } }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["state", "reason"],
+              "additionalProperties": false,
+              "properties": { "state": { "enum": ["not_covered", "unavailable"] }, "reason": { "type": "string" } }
+            }
+          ]
+        },
+        "actions": {
+          "description": "Azioni consigliate, in ordine di importanza; vuoto = nessuna.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "text"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": { "enum": ["update_package", "plan_distro_upgrade", "update_to", "switch_branch", "check_origin"] },
+              "text": { "type": "string" },
+              "target": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
