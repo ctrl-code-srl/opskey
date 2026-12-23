@@ -154,14 +154,25 @@ export interface CveEval {
   seq: number;
   generated_at: number;
 }
-/** Specchio di `CveFinding` in `crates/vault/src/model.rs`. */
+/** Specchio di `CveFinding` in `crates/vault/src/model.rs`: le CVE di un pacchetto. */
 export interface CveFinding {
   package: string;
   installed: string;
+  /** Versione che chiude tutte le CVE correggibili. */
   fixed?: string;
-  /** Millesimi. */
+  /** EPSS più alto, in millesimi. */
   epss: number;
   kernel: boolean;
+  /** Quante CVE; `cves` elenca solo le prime. */
+  total: number;
+  cves: CveRef[];
+}
+export interface CveRef {
+  id: string;
+  severity: Severity;
+  kev?: boolean;
+  epss?: number;
+  fixed?: string;
 }
 
 /** Cartella del pacchetto dati CVE: un percorso di questo dispositivo, quindi fuori dal vault. */

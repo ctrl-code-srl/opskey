@@ -242,8 +242,9 @@ pub struct Finding {
 ```
 
 - **Id stabile.** `<regola>` oppure `<regola>:<soggetto>` per le regole;
-  `cve:<CVE>:<pacchetto sorgente>` per le CVE. Esempi: `ssh.root-login`,
-  `net.data-port-exposed:5432`, `cve:CVE-2024-6387:openssh`. L'id non contiene
+  `cve-pkg:<pacchetto sorgente>` per le CVE (un riscontro per pacchetto, con
+  l'elenco delle CVE). Esempi: `ssh.root-login`,
+  `net.data-port-exposed:5432`, `cve-pkg:openssh`. L'id non contiene
   versioni né testo: lo stesso problema ha lo stesso id per sempre, su ogni
   dispositivo. È la chiave del registro.
 - **Evidenza.** Coppie chiave/valore ordinate (`installed = 1:9.2p1-2+deb12u2`,
@@ -660,10 +661,19 @@ Le CVE chiuse da più di 30 giorni su cui l'utente non è mai intervenuto escono
 dal registro con la loro storia (funzione del registro e dell'ora). Il `seq` più
 alto usato per il server resta nello stato della valutazione CVE (`cve.max_seq`,
 in S13 vince il massimo): con un pacchetto più vecchio le CVE di quel server
-sono non valutabili. Misurato: circa 565 byte per CVE aperta, quindi con un
-inventario di 600 pacchetti (45 KB) il limite di 256 KiB si supera verso le 380
-CVE. Un kernel Debian arretrato può averne di più: resta da decidere se
-raggrupparle per pacchetto.
+sono non valutabili.
+
+Riscontro di pacchetto `cve-pkg:<pacchetto>`: gravità ed EPSS sono i massimi,
+KEV se lo è almeno una CVE, la versione che corregge è la più alta necessaria.
+Elenca al massimo 10 CVE (KEV, gravità, EPSS) e conserva il totale. Si chiude
+quando non ne resta nessuna fra quelle che contano: con una correzione, in KEV
+o già elencate (quelle senza correzione non tengono aperto il riscontro). L'impronta copre CVE, versioni installate e
+presenza in KEV: se cambiano, accettazione e falso positivo decadono. Le CVE
+del kernel che si chiudono col riavvio stanno in `kernel.reboot-fixes-cves`.
+
+Misura con 600 pacchetti installati (scansione di 45 KB), 1000 CVE di cui due
+terzi del kernel: 113 KB con 61 pacchetti vulnerabili, 172 KB con 151 (222 KB
+dopo la chiusura), 282 KB con 334. Oltre il limite resta solo l'avviso.
 
 "Non valutabile" vale per soggetto: il motore riporta `<regola>:<soggetto>` per
 i soggetti senza dati (container non ispezionato, disco con uso illeggibile,
@@ -716,8 +726,8 @@ di testo. L'elenco completo dei pacchetti non parte.
 ```json
 {
   "summary": "…",
-  "order": ["cve:CVE-2024-6387:openssh", "net.data-port-exposed:6379"],
-  "plans": [ { "finding": "cve:CVE-2024-6387:openssh", "steps": ["apt update", "apt install --only-upgrade openssh-server"], "note": "…" } ],
+  "order": ["cve-pkg:openssh", "net.data-port-exposed:6379"],
+  "plans": [ { "finding": "cve-pkg:openssh", "steps": ["apt update", "apt install --only-upgrade openssh-server"], "note": "…" } ],
   "observations": [ { "type": "service-unexpected", "subject": "port:8081", "severity": "warning", "text": "…", "check": "…" } ]
 }
 ```

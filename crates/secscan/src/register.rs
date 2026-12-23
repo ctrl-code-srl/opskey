@@ -2,11 +2,14 @@
 //! a ogni scansione (tabella 4.3) ed eventi dell'utente. Funzioni pure: l'ora e il
 //! dispositivo sono parametri.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use opskey_vault::{CveFinding, EventKind, FindingState, FindingStatus, RegisterEvent, SecurityRegister, Severity, Verification, VerifyMethod, Waiver};
+use opskey_vault::{CveFinding, CveRef, EventKind, FindingState, FindingStatus, RegisterEvent, SecurityRegister, Severity, Verification, VerifyMethod, Waiver};
 
-use crate::cve::{CveMatch, CveReport, REBOOT_FIXES_CVES};
+use sha2::{Digest, Sha256};
+
+use crate::cve::{CveMatch, CveReport, REBOOT_FIXES_CVES, Scheme};
 use crate::engine::Finding;
 
 /// Scadenza predefinita e massima di un rischio accettato.
@@ -30,8 +33,11 @@ pub struct Observed {
     pub cve: Option<CveFinding>,
 }
 
-fn cve_id(m: &CveMatch) -> String {
-    format!("cve:{}:{}", m.id, m.package)
+/// CVE elencate in un riscontro di pacchetto; il conteggio resta quello totale.
+pub const CVE_LIST_MAX: usize = 10;
+
+fn package_id(package: &str) -> String {
+    format!("cve-pkg:{package}")
 }
 
 fn severity_of(s: &str) -> Severity {
@@ -43,20 +49,37 @@ fn severity_of(s: &str) -> Severity {
     }
 }
 
-fn observed_cve(m: &CveMatch) -> Observed {
-    let evidence = match &m.fixed {
-        Some(f) => format!("{} {} → {f}", m.package, m.installed),
-        None => format!("{} {}, nessuna correzione pubblicata", m.package, m.installed),
-    };
+/// Un riscontro per tutte le CVE di un pacchetto.
+fn observed_package(scheme: Scheme, package: &str, mut list: Vec<&CveMatch>) -> Observed {
+    list.sort_by(|a, b| (!a.kev, severity_of(&a.severity), Reverse(a.epss), &a.id).cmp(&(!b.kev, severity_of(&b.severity), Reverse(b.epss), &b.id)));
+    let older = |a: &&str, b: &&str| scheme.cmp(a, b);
+    let installed = list.iter().map(|m| m.installed.as_str()).min_by(older).unwrap_or_default().to_string();
+    let fixed = list.iter().filter_map(|m| m.fixed.as_deref()).max_by(older).map(str::to_string);
+    let kev = list.iter().any(|m| m.kev);
+    // L'impronta cambia, e un'accettazione o un falso positivo decadono (§4.3), se cambia la
+    // versione installata, l'insieme delle CVE o quali sono in KEV: la decisione non le copriva.
+    let mut keys: Vec<String> = list.iter().map(|m| format!("{} {} {}", m.id, m.installed, m.kev)).collect();
+    keys.sort();
+    let fingerprint = crate::pack::hex(&Sha256::digest(keys.join("\n"))[..8]);
+    let named: Vec<&str> = list.iter().take(3).map(|m| m.id.as_str()).collect();
+    let more = if list.len() > named.len() { ", …" } else { "" };
+    let target = fixed.as_ref().map(|f| format!(" → {f}")).unwrap_or_else(|| ", nessuna correzione pubblicata".into());
     Observed {
-        id: cve_id(m),
-        severity: severity_of(&m.severity),
-        title: format!("{} in {}", m.id, m.package),
-        // l'accettazione decade se cambia la versione installata (§4.3)
-        fingerprint: m.installed.clone(),
-        evidence: clip(&evidence),
-        kev: m.kev,
-        cve: Some(CveFinding { package: m.package.clone(), installed: m.installed.clone(), fixed: m.fixed.clone(), epss: m.epss, kernel: m.kernel }),
+        id: package_id(package),
+        severity: list.iter().map(|m| severity_of(&m.severity)).min().unwrap_or_default(),
+        title: format!("{} CVE in {package}", list.len()),
+        fingerprint,
+        evidence: clip(&format!("{package} {installed}{target}: {} CVE ({}{more})", list.len(), named.join(", "))),
+        kev,
+        cve: Some(CveFinding {
+            package: package.to_string(),
+            installed,
+            fixed,
+            epss: list.iter().map(|m| m.epss).max().unwrap_or(0),
+            kernel: list.iter().any(|m| m.kernel),
+            total: list.len() as u32,
+            cves: list.iter().take(CVE_LIST_MAX).map(|m| CveRef { id: m.id.clone(), severity: severity_of(&m.severity), kev: m.kev, epss: m.epss, fixed: m.fixed.clone() }).collect(),
+        }),
     }
 }
 
@@ -64,13 +87,19 @@ fn observed_cve(m: &CveMatch) -> Observed {
 /// (pacchetto assente o rifiutato, elenco dei pacchetti incompleto): nessuna CVE si chiude.
 pub fn cve_findings(reg: &SecurityRegister, report: Option<&CveReport>) -> (Vec<Observed>, BTreeSet<String>) {
     let Some(report) = report else {
-        return (Vec::new(), ["cve".to_string(), REBOOT_FIXES_CVES.to_string()].into());
+        return (Vec::new(), ["cve-pkg".to_string(), REBOOT_FIXES_CVES.to_string()].into());
     };
     // Solo con una correzione o in KEV: quelle senza correzione sono centinaia o più e il registro
-    // non si sincronizzerebbe. Quelle già nel registro si osservano sempre, per non chiuderle.
+    // non si sincronizzerebbe. Quelle già elencate nel riscontro restano, per non chiuderlo.
     // shortcut: niente gruppo «senza correzione», quando il registro potrà tenerlo fuori dalla sync
-    let listed = |m: &&CveMatch| m.fixed.is_some() || m.kev || reg.findings.contains_key(&cve_id(m));
-    let mut found: Vec<Observed> = report.matches.iter().filter(listed).map(observed_cve).collect();
+    let listed = |m: &CveMatch| m.fixed.is_some() || m.kev || reg.findings.get(&package_id(&m.package)).and_then(|s| s.cve.as_ref()).is_some_and(|c| c.cves.iter().any(|r| r.id == m.id));
+    // corretto ma non riavviato: il riscontro del pacchetto resta aperto finché non si riavvia
+    let pending_open = |m: &CveMatch| reg.findings.get(&package_id(&m.package)).is_some_and(|s| s.status != FindingStatus::Fixed);
+    let mut packages: BTreeMap<&str, Vec<&CveMatch>> = BTreeMap::new();
+    for m in report.matches.iter().filter(|m| listed(m)).chain(report.reboot_pending.iter().filter(|m| pending_open(m))) {
+        packages.entry(&m.package).or_default().push(m);
+    }
+    let mut found: Vec<Observed> = packages.into_iter().map(|(p, list)| observed_package(report.scheme, p, list)).collect();
     let mut unknown = BTreeSet::new();
     if report.kernel_running_unknown {
         // si è confrontato il kernel più recente installato: quello in esecuzione può essere più vecchio
@@ -79,8 +108,6 @@ pub fn cve_findings(reg: &SecurityRegister, report: Option<&CveReport>) -> (Vec<
     }
     let pending = &report.reboot_pending;
     if !pending.is_empty() {
-        // una CVE già nel registro resta aperta finché il riavvio non avviene
-        found.extend(pending.iter().filter(|m| reg.findings.get(&cve_id(m)).is_some_and(|s| s.status != FindingStatus::Fixed)).map(observed_cve));
         let running = pending[0].installed.clone();
         let ids: Vec<&str> = pending.iter().map(|m| m.id.as_str()).collect();
         found.push(Observed {
@@ -124,7 +151,7 @@ pub struct ScanContext {
 }
 
 /// `not_evaluable`: ambiti senza dati in questa scansione (id di regola, o prefisso come
-/// `cve` se mancano i pacchetti). Un riscontro `<ambito>` o `<ambito>:<soggetto>` non si
+/// `cve-pkg` se mancano i pacchetti). Un riscontro `<ambito>` o `<ambito>:<soggetto>` non si
 /// chiude mai per mancanza di dati.
 pub fn reconcile(reg: &mut SecurityRegister, found: &[Observed], not_evaluable: &BTreeSet<String>, ctx: &ScanContext) {
     let found: BTreeMap<&str, &Observed> = found.iter().map(|o| (o.id.as_str(), o)).collect();
@@ -372,7 +399,7 @@ fn prune_closed_cves(reg: &mut SecurityRegister, now: u64) {
     let old: BTreeSet<String> = closed
         .into_iter()
         .filter(|(id, at)| {
-            (id.starts_with("cve:") || *id == REBOOT_FIXES_CVES)
+            (id.starts_with("cve-pkg:") || *id == REBOOT_FIXES_CVES)
                 && !touched.contains(id)
                 && at.saturating_add(CVE_CLOSED_KEEP_SECS) < now
                 && reg.findings.get(*id).is_some_and(|s| s.status == FindingStatus::Fixed)

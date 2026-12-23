@@ -161,7 +161,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     const NOW: u64 = 1_797_900_000;
-    const ID: &str = "cve:CVE-2024-6387:openssh";
+    const ID: &str = "cve-pkg:openssh";
 
     fn key() -> SigningKey {
         SigningKey::from_bytes(&[42u8; 32])
@@ -276,7 +276,8 @@ mod tests {
         let st = &reg.findings[ID];
         assert!(st.kev && st.status == FindingStatus::Open);
         let c = st.cve.clone().unwrap();
-        assert_eq!((c.package.as_str(), c.installed.as_str(), c.fixed.as_deref(), c.epss), ("openssh", "1.0", Some("2.0"), 941));
+        assert_eq!((c.package.as_str(), c.installed.as_str(), c.fixed.as_deref(), c.epss, c.total), ("openssh", "1.0", Some("2.0"), 941, 1));
+        assert_eq!(c.cves[0].id, "CVE-2024-6387");
         assert_eq!((reg.events[0].pack_seq, std::fs::read_to_string(&seq).unwrap().as_str()), (5, "5"));
 
         // pacchetto assente, cartella non impostata, elenco incompleto: nessuna chiusura

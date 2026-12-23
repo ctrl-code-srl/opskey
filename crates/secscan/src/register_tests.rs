@@ -359,7 +359,7 @@ fn run_cve(reg: &mut SecurityRegister, report: &crate::cve::CveReport, now: u64)
 #[test]
 fn cve_del_kernel_riavvio_e_kernel_non_identificato() {
     use crate::cve::{CveReport, REBOOT_FIXES_CVES};
-    let k = "cve:CVE-1:linux";
+    let k = "cve-pkg:linux";
     let mut reg = SecurityRegister::default();
     let mut report = CveReport { matches: vec![cve_match("CVE-1", "linux", "6.1.0-9")], ..Default::default() };
     run_cve(&mut reg, &report, 100);
@@ -386,7 +386,7 @@ fn cve_chiuse_da_tempo_tolte_salvo_interventi_dell_utente() {
     let report = CveReport { matches: vec![cve_match("CVE-1", "a", "2"), cve_match("CVE-2", "b", "2")], ..Default::default() };
     let mut reg = SecurityRegister::default();
     run_cve(&mut reg, &report, 100);
-    apply_user(&mut reg, "cve:CVE-2:b", UserAction::DeclareFix { note: "fatto".into() }, "d", 150).unwrap();
+    apply_user(&mut reg, "cve-pkg:b", UserAction::DeclareFix { note: "fatto".into() }, "d", 150).unwrap();
     run_cve(&mut reg, &CveReport::default(), 200);
 
     run_cve(&mut reg, &CveReport::default(), 200 + CVE_CLOSED_KEEP_SECS);
@@ -395,8 +395,46 @@ fn cve_chiuse_da_tempo_tolte_salvo_interventi_dell_utente() {
     run_cve(&mut reg, &CveReport::default(), 201 + CVE_CLOSED_KEEP_SECS);
     run_cve(&mut again, &CveReport::default(), 201 + CVE_CLOSED_KEEP_SECS);
     assert_eq!(reg, again, "deterministico");
-    assert_eq!(reg.findings.keys().map(String::as_str).collect::<Vec<_>>(), ["cve:CVE-2:b"]);
-    assert!(reg.events.iter().all(|e| e.finding == "cve:CVE-2:b"));
+    assert_eq!(reg.findings.keys().map(String::as_str).collect::<Vec<_>>(), ["cve-pkg:b"]);
+    assert!(reg.events.iter().all(|e| e.finding == "cve-pkg:b"));
+}
+
+#[test]
+fn cve_raggruppate_per_pacchetto() {
+    use crate::cve::CveReport;
+    let id = "cve-pkg:openssl";
+    let mut low = cve_match("CVE-1", "openssl", "3.0.9-1");
+    low.severity = "low".into();
+    let mut high = cve_match("CVE-2", "openssl", "3.0.11-1");
+    (high.severity, high.epss) = ("critical".into(), 500);
+    let mut reg = SecurityRegister::default();
+    let report = |list: &[&crate::cve::CveMatch]| CveReport { matches: list.iter().map(|m| (*m).clone()).collect(), ..Default::default() };
+    run_cve(&mut reg, &report(&[&low, &high]), 100);
+    let st = reg.findings[id].clone();
+    let c = st.cve.unwrap();
+    assert_eq!((st.severity, st.kev, c.epss, c.total, c.fixed.as_deref()), (Severity::Critical, false, 500, 2, Some("3.0.11-1")));
+    assert_eq!(c.cves.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["CVE-2", "CVE-1"]);
+
+    // stesso insieme: l'accettazione resta; una CVE nuova la fa decadere
+    apply_user(&mut reg, id, UserAction::Accept { reason: "ok".into(), expires: 0 }, "d", 150).unwrap();
+    run_cve(&mut reg, &report(&[&high, &low]), 200);
+    assert_eq!(reg.findings[id].status, FindingStatus::Accepted);
+    let new = cve_match("CVE-3", "openssl", "3.0.9-1");
+    run_cve(&mut reg, &report(&[&low, &high, &new]), 300);
+    assert_eq!(reg.findings[id].status, FindingStatus::Open);
+    assert_eq!(reg.events.last().unwrap().kind, EventKind::WaiverVoid);
+
+    // ne resta una: aperto; nessuna: chiuso
+    run_cve(&mut reg, &report(&[&low]), 400);
+    assert_eq!((reg.findings[id].status, reg.findings[id].severity), (FindingStatus::Open, Severity::Info));
+    run_cve(&mut reg, &report(&[]), 500);
+    assert_eq!(reg.findings[id].status, FindingStatus::Fixed);
+
+    // l'elenco è limitato, il totale no
+    let many: Vec<_> = (0..25).map(|i| cve_match(&format!("CVE-{i}"), "openssl", "4")).collect();
+    run_cve(&mut reg, &CveReport { matches: many, ..Default::default() }, 600);
+    let c = reg.findings[id].cve.clone().unwrap();
+    assert_eq!((c.total, c.cves.len()), (25, CVE_LIST_MAX));
 }
 
 /// Misura, a mano: `cargo test -p opskey-secscan misura_registro -- --ignored --nocapture`.
@@ -408,21 +446,27 @@ fn misura_registro() {
     let packages = (0..600).map(|i| Package { name: format!("libesempio{i}"), source: format!("esempio{i}"), version: "1.2.3-4+deb12u1".into(), ..Default::default() }).collect();
     let mut scan = ServerScan::default();
     scan.inventory.packages = packages;
-    for n in [100, 300, 1000] {
+    // (CVE, pacchetti oltre al kernel): al kernel vanno i due terzi
+    for (n, others) in [(100, 10), (300, 30), (1000, 60), (1000, 150), (1000, 333)] {
         let matches = (0..n)
             .map(|i| {
-                let mut m = cve_match(&format!("CVE-2024-{:05}", 10000 + i), if i < n * 2 / 3 { "linux" } else { "openssl" }, "6.1.128-1");
-                m.installed = "6.1.55-1".into();
+                let package = if i < n * 2 / 3 { "linux".to_string() } else { format!("esempio{}", i % others) };
+                let mut m = cve_match(&format!("CVE-2024-{:05}", 10000 + i), &package, "6.1.128-1");
+                (m.installed, m.epss) = ("6.1.55-1".into(), 12);
                 m
             })
             .collect();
         let mut reg = SecurityRegister { scan: Some(scan.clone()), ..Default::default() };
         let base = serde_json::to_vec(&reg).unwrap().len();
         let report = CveReport { matches, ..Default::default() };
-        let (found, unknown) = cve_findings(&reg, Some(&report));
         let ctx = ScanContext { now: 1_797_900_000, device: "0123456789abcdef".into(), pack_seq: 1_797_800_000, rules_version: "0.1.0".into(), ..Default::default() };
+        let (found, unknown) = cve_findings(&reg, Some(&report));
         reconcile(&mut reg, &found, &unknown, &ctx);
-        let size = serde_json::to_vec(&reg).unwrap().len();
-        println!("{n} CVE: {size} byte (scansione {base}, {} per CVE), limite {}", (size - base) / n, opskey_vault::MAX_REMOTE_CT);
+        let open = serde_json::to_vec(&reg).unwrap().len();
+        // dopo l'aggiornamento del server: ogni riscontro ha anche la chiusura
+        let (found, unknown) = cve_findings(&reg, Some(&CveReport::default()));
+        reconcile(&mut reg, &found, &unknown, &ctx);
+        let closed = serde_json::to_vec(&reg).unwrap().len();
+        println!("{n} CVE in {} pacchetti: {open} byte aperti, {closed} dopo la chiusura (scansione {base}), limite {}", reg.findings.len(), opskey_vault::MAX_REMOTE_CT);
     }
 }

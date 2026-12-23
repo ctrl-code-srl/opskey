@@ -540,19 +540,38 @@ pub struct FindingState {
     pub cve: Option<CveFinding>,
 }
 
+/// Le CVE di un pacchetto, raccolte in un riscontro `cve-pkg:<pacchetto>`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct CveFinding {
     /// Nome su cui è indicizzato l'avviso (sorgente o binario).
     pub package: String,
     pub installed: String,
-    /// `None`: nessuna correzione pubblicata.
+    /// Versione che chiude tutte le CVE correggibili; `None`: nessuna correzione pubblicata.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixed: Option<String>,
-    /// EPSS in millesimi (0–1000).
+    /// EPSS più alto, in millesimi (0–1000).
     pub epss: u16,
     pub kernel: bool,
+    /// Quante CVE; `cves` ne elenca solo le prime.
+    pub total: u32,
+    /// In ordine di KEV, gravità ed EPSS.
+    pub cves: Vec<CveRef>,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CveRef {
+    pub id: String,
+    pub severity: Severity,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kev: bool,
+    #[serde(skip_serializing_if = "is_zero_u16")]
+    pub epss: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<String>,
+}
+
 
 /// Ambito in cui vale una decisione dell'utente: se l'evidenza cambia, decade.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -648,6 +667,10 @@ pub struct RegisterEvent {
     pub rules_version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<Verification>,
+}
+
+fn is_zero_u16(n: &u16) -> bool {
+    *n == 0
 }
 
 fn is_zero(n: &u64) -> bool {

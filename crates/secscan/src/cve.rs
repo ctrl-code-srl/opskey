@@ -13,16 +13,17 @@ use crate::pack::{FORMAT, Manifest, PackError, inflate};
 use crate::vercmp;
 
 /// Confronto versioni della distribuzione.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Scheme {
+    #[default]
     Dpkg,
     Rpm,
     Apk,
 }
 
 impl Scheme {
-    fn cmp(self, a: &str, b: &str) -> Ordering {
+    pub(crate) fn cmp(self, a: &str, b: &str) -> Ordering {
         match self {
             Self::Dpkg => vercmp::dpkg(a, b),
             Self::Rpm => vercmp::rpm(a, b),
@@ -122,6 +123,9 @@ pub struct CveMatch {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct CveReport {
+    /// Come si confrontano le versioni del rilascio.
+    #[serde(skip)]
+    pub scheme: Scheme,
     pub release: String,
     /// `seq` del pacchetto dati usato.
     pub seq: u64,
@@ -284,7 +288,7 @@ impl ReleaseDb {
         if expected != self.release {
             return Err(PackError::WrongRelease { expected, got: self.release.clone() });
         }
-        let mut report = CveReport { release: self.release.clone(), seq: self.seq, ..Default::default() };
+        let mut report = CveReport { scheme: self.scheme, release: self.release.clone(), seq: self.seq, ..Default::default() };
         let is_exposed = |k: &str| exposed.iter().any(|x| x == k);
 
         // Kernel: si confronta il kernel in esecuzione, non i pacchetti installati.

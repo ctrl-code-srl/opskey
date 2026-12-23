@@ -39,8 +39,8 @@ test("stati mostrati, ordine e richiesta di nuova scansione", () => {
 });
 
 test("CVE: riconoscimento, scheda e KEV in testa", () => {
-  assert.ok(isCve("cve:CVE-2024-6387:openssh") && isCve("kernel.reboot-fixes-cves") && !isCve("ssh.root-login"));
-  assert.equal(cveUrl("cve:CVE-2024-6387:openssh"), "https://osv.dev/vulnerability/CVE-2024-6387");
+  assert.ok(isCve("cve-pkg:openssh") && isCve("kernel.reboot-fixes-cves") && !isCve("ssh.root-login"));
+  assert.equal(cveUrl("CVE-2024-6387"), "https://osv.dev/vulnerability/CVE-2024-6387");
   const rows = registerRows({ scan: null, findings: { a: state({ severity: "critical" }), b: state({ severity: "info", kev: true }) }, events: [] } as unknown as SecurityRegister);
   assert.deepEqual(rows.map((r) => r.id), ["b", "a"]);
 });

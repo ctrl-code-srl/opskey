@@ -58,10 +58,10 @@ export interface Row {
 }
 
 /** Riscontri che vengono dal pacchetto dati CVE: li chiude solo una nuova scansione. */
-export const isCve = (finding: string) => finding.startsWith("cve:") || finding === "kernel.reboot-fixes-cves";
+export const isCve = (finding: string) => finding.startsWith("cve-pkg:") || finding === "kernel.reboot-fixes-cves";
 
 /** Pagina pubblica della CVE (solo testo: l'app non la apre). */
-export const cveUrl = (finding: string) => (finding.startsWith("cve:") ? `https://osv.dev/vulnerability/${finding.split(":")[1]}` : null);
+export const cveUrl = (cve: string) => `https://osv.dev/vulnerability/${cve}`;
 
 /** Righe del registro: prima le non chiuse, poi KEV, gravità ed EPSS. */
 export function registerRows(reg: SecurityRegister | null): Row[] {

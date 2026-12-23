@@ -164,16 +164,22 @@ async function submit() {
             </span>
           </summary>
           <div class="mt-1.5 space-y-1.5">
-            <dl v-if="r.state.cve" class="selectable grid grid-cols-[auto_1fr] gap-x-2 break-all text-[11px]">
-              <dt class="text-muted-foreground">Pacchetto</dt>
-              <dd>{{ r.state.cve.package }}</dd>
-              <dt class="text-muted-foreground">Versione</dt>
-              <dd>{{ r.state.cve.installed }} → {{ r.state.cve.fixed ?? "nessuna correzione" }}</dd>
-              <dt class="text-muted-foreground">EPSS</dt>
-              <dd>{{ (r.state.cve.epss / 10).toFixed(1) }}%</dd>
-              <dt class="text-muted-foreground">Scheda</dt>
-              <dd>{{ cveUrl(r.id) }}</dd>
-            </dl>
+            <template v-if="r.state.cve">
+              <p class="selectable break-all text-[11px]">
+                <span class="text-muted-foreground">{{ r.state.cve.package }}</span>
+                {{ r.state.cve.installed }} → {{ r.state.cve.fixed ?? "nessuna correzione" }} · EPSS massimo {{ (r.state.cve.epss / 10).toFixed(1) }}%
+              </p>
+              <ul class="selectable space-y-1 text-[11px]" :aria-label="`CVE di ${r.state.cve.package}`">
+                <li v-for="c in r.state.cve.cves" :key="c.id" class="break-all">
+                  <span v-if="c.kev" class="mr-1 inline-block rounded bg-danger px-1 text-[9px] font-bold text-white" title="Sfruttata attivamente (catalogo CISA KEV)">KEV</span>
+                  <span class="font-medium">{{ c.id }}</span> · {{ SEVERITY_INFO[c.severity].label }} · EPSS {{ ((c.epss ?? 0) / 10).toFixed(1) }}% · {{ c.fixed ? `corretta in ${c.fixed}` : "nessuna correzione" }}
+                  <span class="block text-muted-foreground">{{ cveUrl(c.id) }}</span>
+                </li>
+              </ul>
+              <p v-if="r.state.cve.total > r.state.cve.cves.length" class="text-[11px] text-muted-foreground">
+                Altre {{ r.state.cve.total - r.state.cve.cves.length }} CVE non elencate: quelle in KEV e le più gravi sono in testa.
+              </p>
+            </template>
             <p v-if="r.state.evidence" class="selectable break-words text-muted-foreground">{{ r.state.evidence }}</p>
             <p v-if="r.rescan" class="text-warning">La verifica dice risolto: lo stato cambia solo con una nuova scansione.</p>
             <div class="flex flex-wrap gap-1">
