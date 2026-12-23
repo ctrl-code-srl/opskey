@@ -18,6 +18,29 @@ fn check(compare: fn(&str, &str) -> Ordering, vectors: &[(&str, &str, &str)]) {
     }
 }
 
+/// Fine della stringa, `0` e `~` dopo un simbolo, anche con revisione ed epoca. `debversion`
+/// sbaglia quelli in cui un tratto numerico vuoto incontra uno `0`.
+#[test]
+fn dpkg_trailing_symbols() {
+    check(vercmp::dpkg, &[
+        ("8+", ">", "8+0~"),
+        ("8+", ">", "8+~"),
+        ("8+", "=", "8+0"),
+        ("8+", ">", "8+00~"),
+        ("8a", ">", "8a0~"),
+        ("8.", ">", "8.0~"),
+        ("8~", ">", "8~0~"),
+        ("8", "<", "8+0~"),
+        ("8", ">", "8~"),
+        ("8", "=", "8-0"),
+        ("8", ">", "8-0~"),
+        ("1-a", ">", "1-a0~"),
+        ("1-a.", ">", "1-a.0~"),
+        ("8+-1", ">", "8+0~-1"),
+        ("1:8+", ">", "1:8+0~"),
+    ]);
+}
+
 /// Dalla suite di dpkg (`Dpkg_Version.t`, GPL-2+).
 #[test]
 fn dpkg() {
