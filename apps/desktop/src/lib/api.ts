@@ -38,9 +38,10 @@ export interface Server {
   tunnels: TunnelDef[];
   /** Rilevato dal backend al collegamento SSH; `item_save` lo ignora. */
   os?: ServerOs | null;
-  /** Ultima scansione dell'architettura (`server_scan`); `item_save` la ignora. */
+  /** Ultima scansione dell'architettura (`server_scan`): dal vault v4 sta nel registro e il
+   *  backend la copia qui nelle voci che manda; `item_save` la ignora. */
   scan?: ServerScan | null;
-  /** Ultima analisi di sicurezza (`security_scan`, `security_review`); `item_save` la ignora. */
+  /** Ultima analisi di sicurezza (`security_scan`, `security_review`); come `scan`. */
   security?: SecurityReport | null;
 }
 /** Specchio di `TunnelDef` in `crates/vault/src/model.rs`: ascolto su 127.0.0.1:local_port. */
@@ -78,6 +79,70 @@ export interface Alert {
   remediation: string;
   source: "rule" | "ai";
 }
+/** Specchio di `SecurityRegister` e collegati in `crates/vault/src/model.rs`. */
+export type FindingStatus = "open" | "fixed" | "accepted" | "false_positive";
+export type RegisterEventKind =
+  | "detected" | "fix_not_confirmed" | "fix_verified" | "not_verifiable" | "regressed" | "waiver_void" | "waiver_expired"
+  | "fix_declared" | "accepted" | "false_positive" | "reopened" | "verified" | "legacy";
+export type VerifyMethod = { type: "check"; check: string } | { type: "manual"; reason: string };
+export type VerifyOutcome = "resolved" | "still_present" | "undetermined";
+export interface Verification {
+  method: VerifyMethod;
+  outcome: VerifyOutcome;
+}
+export interface Waiver {
+  fingerprint: string;
+  evidence: string;
+  severity: Severity;
+  kev: boolean;
+  /** Secondi Unix; 0 = nessuna scadenza. */
+  expires: number;
+}
+export interface FindingState {
+  status: FindingStatus;
+  severity: Severity;
+  title: string;
+  fingerprint: string;
+  evidence: string;
+  kev?: boolean;
+  first_seen: number;
+  last_seen: number;
+  fix_declared?: boolean;
+  fix_not_confirmed?: boolean;
+  not_verifiable?: boolean;
+  waiver?: Waiver | null;
+}
+export interface RegisterEvent {
+  id: string;
+  finding: string;
+  at: number;
+  device: string;
+  author?: string;
+  kind: RegisterEventKind;
+  before: FindingStatus | null;
+  after: FindingStatus | null;
+  note?: string;
+  evidence?: string;
+  expires?: number;
+  pack_seq?: number;
+  rules_version?: string;
+  verification?: Verification | null;
+}
+export interface SecurityRegister {
+  id: string;
+  server_id: string;
+  scan: ServerScan | null;
+  security: SecurityReport | null;
+  findings: Record<string, FindingState>;
+  events: RegisterEvent[];
+}
+/** Specchio di `UserAction` in `crates/secscan/src/register.rs`. `expires`: 0 = 90 giorni. */
+export type RegisterAction =
+  | { action: "declare_fix"; note: string }
+  | { action: "accept"; reason: string; expires: number }
+  | { action: "false_positive"; reason: string }
+  | { action: "reopen"; note: string }
+  | { action: "verify"; verification: Verification; evidence: string; note: string };
 /** Specchio di `CveReport`/`CveMatch` in `crates/secscan/src/cve.rs`. */
 export interface CveReport {
   release: string;
@@ -321,6 +386,11 @@ export const api = {
   securityScan: (itemId: string) => invoke<SecurityReport>("security_scan", { itemId }),
   /** CVE dell'ultima scansione con il pacchetto dati di una cartella locale (verificato). */
   securityCves: (itemId: string, dir: string) => invoke<CveReport>("security_cves", { itemId, dir }),
+  /** Registro dei riscontri (stato e storia); `null` se il server non è mai stato analizzato. */
+  securityRegister: (itemId: string) => invoke<SecurityRegister | null>("security_register", { itemId }),
+  /** Aggiunge un evento dell'utente al registro (anche una verifica) e lo ritorna. */
+  securityRegisterEvent: (itemId: string, finding: string, action: RegisterAction) =>
+    invoke<RegisterEvent>("security_register_event", { itemId, finding, action }),
   /** Aggiunge la revisione dell'AI; se fallisce resta il report delle regole. */
   securityReview: (itemId: string, includeHosts: boolean) => invoke<SecurityReport>("security_review", { itemId, includeHosts }),
   ollamaModels: () => invoke<string[]>("ollama_models"),

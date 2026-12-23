@@ -67,10 +67,12 @@ pub struct ChatContext {
 
 /// Inventario ripulito, alert (senza dettagli) e note della mappa di un server.
 fn infra_context(v: &opskey_vault::Vault, item_id: &str, include_hosts: bool) -> Result<Value, opskey_vault::Error> {
-    let server = v.item(item_id)?.server.as_ref().ok_or(opskey_vault::Error::NotFound)?;
-    let scan = server.scan.as_ref().ok_or(opskey_vault::Error::Invalid("esegui prima una scansione".into()))?;
+    v.item(item_id)?.server.as_ref().ok_or(opskey_vault::Error::NotFound)?;
+    let reg = v.register(item_id);
+    let scan = reg.and_then(|r| r.scan.as_ref()).ok_or(opskey_vault::Error::Invalid("esegui prima una scansione".into()))?;
     // Titoli e note li scrive l'AI e possono contenere host e IP di precedenti elaborazioni con `include_hosts`.
-    let alerts: Vec<Value> = server.security.iter().flat_map(|r| r.alerts.iter()).take(60)
+    // Il resto del registro (motivazioni, verifiche) non va al modello.
+    let alerts: Vec<Value> = reg.and_then(|r| r.security.as_ref()).iter().flat_map(|r| r.alerts.iter()).take(60)
         .map(|a| json!({ "severity": a.severity, "category": a.category, "title": include_hosts.then_some(&a.title), "component": a.component, "port": a.port, "cve": a.cve, "source": a.source }))
         .collect();
     Ok(json!({ "inventory": sanitized_inventory(&scan.inventory, include_hosts), "security_alerts": alerts, "map_notes": include_hosts.then_some(&scan.notes) }))
@@ -212,7 +214,7 @@ pub async fn security_review(app: AppHandle, state: State<'_, AppState>, item_id
             return Err(opskey_vault::Error::Invalid("il server è stato riscansionato durante la revisione: rilanciala".into()));
         }
         v.set_server_security(&item_id, opskey_vault::SecurityReport { analyzed_at: 0, provider_model, alerts })?;
-        Ok(v.item(&item_id)?.server.as_ref().and_then(|s| s.security.clone()).unwrap_or_default())
+        Ok(v.register(&item_id).and_then(|r| r.security.clone()).unwrap_or_default())
     })?;
     let _ = app.emit("vault-changed", ());
     Ok(report)

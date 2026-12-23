@@ -195,7 +195,7 @@ fn vault_snapshot(state: State<AppState>) -> Res<Snapshot> {
     with_vault(&state, |v| {
         Ok(Snapshot {
             nodes: v.data.nodes.clone(),
-            items: v.data.items.iter().map(Item::redacted).collect(),
+            items: v.data.items.iter().map(|i| v.with_register(i.redacted())).collect(),
             settings: v.data.settings.clone(),
         })
     })
@@ -203,7 +203,7 @@ fn vault_snapshot(state: State<AppState>) -> Res<Snapshot> {
 
 #[tauri::command]
 fn item_get(state: State<AppState>, id: String) -> Res<Item> {
-    with_vault(&state, |v| v.item(&id).cloned())
+    with_vault(&state, |v| v.item(&id).cloned().map(|i| v.with_register(i)))
 }
 
 /// Id dei documenti il cui testo corrisponde alla query (il testo non esce dal backend).
@@ -227,7 +227,7 @@ fn item_save(state: State<AppState>, mut item: Item) -> Res<Item> {
         let own = s.jump_host_id.clone().filter(|j| !j.is_empty());
         ssh::jump_chain(&item.id, |id| if id == item.id { own.clone().map(|j| jump_target(&v.data.items, &item.title, j)).transpose() } else { jump_of(&v.data.items, id) })?;
     }
-    with_vault(&state, |v| v.save_item(item))
+    with_vault(&state, |v| v.save_item(item).map(|i| v.with_register(i)))
 }
 
 #[tauri::command]
@@ -570,15 +570,31 @@ async fn server_scan(app: AppHandle, state: State<'_, AppState>, item_id: String
             v.set_server_os(&item_id, os)?;
         }
         v.set_server_scan(&item_id, inv)?;
-        Ok(v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.clone()).unwrap_or_default())
+        Ok(v.register(&item_id).and_then(|r| r.scan.clone()).unwrap_or_default())
     })?;
     let _ = app.emit("vault-changed", ());
     Ok(scan)
 }
 
-/// Ultima scansione salvata sulla voce server.
+/// Ultima scansione salvata nel registro del server.
 fn last_scan(v: &Vault, item_id: &str) -> Result<opskey_vault::ServerScan, opskey_vault::Error> {
-    v.item(item_id)?.server.as_ref().and_then(|s| s.scan.clone()).ok_or(opskey_vault::Error::Invalid("esegui prima una scansione".into()))
+    v.item(item_id)?;
+    v.register(item_id).and_then(|r| r.scan.clone()).ok_or(opskey_vault::Error::Invalid("esegui prima una scansione".into()))
+}
+
+/// Id di questa installazione per gli eventi del registro: casuale, fuori dal vault (ogni
+/// dispositivo ha il suo), creato al primo uso.
+fn device_id(app: &AppHandle) -> Res<String> {
+    let path = app.path().app_data_dir().map_err(err)?.join("device-id");
+    if let Ok(id) = std::fs::read_to_string(&path) {
+        if !id.trim().is_empty() {
+            return Ok(id.trim().to_string());
+        }
+    }
+    let id = opskey_vault::new_id();
+    std::fs::create_dir_all(path.parent().ok_or("cartella dati non valida")?).map_err(err)?;
+    std::fs::write(&path, &id).map_err(err)?;
+    Ok(id)
 }
 
 /// Report delle sole regole locali. Gli alert dell'AI della revisione precedente restano
@@ -598,14 +614,45 @@ fn rules_report(scan: &opskey_vault::ServerScan, previous: Option<&opskey_vault:
 /// Regole locali sull'ultima scansione, senza rete né AI; salva il report sulla voce.
 #[tauri::command]
 fn security_scan(app: AppHandle, state: State<'_, AppState>, item_id: String) -> Res<opskey_vault::SecurityReport> {
+    let device = device_id(&app)?;
     let report = with_vault(&state, |v| {
         let scan = last_scan(v, &item_id)?;
-        let report = rules_report(&scan, v.item(&item_id)?.server.as_ref().and_then(|s| s.security.as_ref()));
-        v.set_server_security(&item_id, report)?;
-        Ok(v.item(&item_id)?.server.as_ref().and_then(|s| s.security.clone()).unwrap_or_default())
+        let report = rules_report(&scan, v.register(&item_id).and_then(|r| r.security.as_ref()));
+        let now = opskey_vault::now();
+        let eval = opskey_secscan::engine::scan(&scan.inventory, now);
+        let found: Vec<_> = eval.findings.iter().map(opskey_secscan::register::Observed::from).collect();
+        let ctx = opskey_secscan::register::ScanContext { now, device, pack_seq: 0, rules_version: env!("CARGO_PKG_VERSION").into() };
+        v.update_register(&item_id, |r| {
+            r.security = Some(opskey_vault::SecurityReport { analyzed_at: now, ..report });
+            opskey_secscan::register::reconcile(r, &found, &eval.not_evaluable.into_iter().collect(), &ctx);
+            Ok(())
+        })?;
+        Ok(v.register(&item_id).and_then(|r| r.security.clone()).unwrap_or_default())
     })?;
     let _ = app.emit("vault-changed", ());
     Ok(report)
+}
+
+/// Registro dei riscontri del server (stato e storia); `null` se non è mai stato analizzato.
+/// Contiene solo dati già ripuliti dalla raccolta e testo scritto dall'utente.
+#[tauri::command]
+fn security_register(state: State<AppState>, item_id: String) -> Res<Option<opskey_vault::SecurityRegister>> {
+    with_vault(&state, |v| {
+        v.item(&item_id)?;
+        Ok(v.register(&item_id).cloned())
+    })
+}
+
+/// Azione dell'utente su un riscontro (dichiara corretto, accetta, falso positivo, riapri,
+/// verifica): aggiunge l'evento al registro e lo ritorna.
+#[tauri::command]
+fn security_register_event(app: AppHandle, state: State<'_, AppState>, item_id: String, finding: String, action: opskey_secscan::register::UserAction) -> Res<opskey_vault::RegisterEvent> {
+    let device = device_id(&app)?;
+    let ev = with_vault(&state, |v| {
+        v.update_register(&item_id, |r| opskey_secscan::register::apply_user(r, &finding, action, &device, opskey_vault::now()).map_err(opskey_vault::Error::Invalid))
+    })?;
+    let _ = app.emit("vault-changed", ());
+    Ok(ev)
 }
 
 /// CVE dell'ultima scansione con il pacchetto dati di una cartella locale (`docs/SECPACK-FORMAT.md`).
@@ -915,6 +962,8 @@ pub fn run() {
             ai::ai_map,
             security_scan,
             security_cves,
+            security_register,
+            security_register_event,
             ai::security_review,
             term_write,
             term_resize,
