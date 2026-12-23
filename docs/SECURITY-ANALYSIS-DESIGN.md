@@ -656,6 +656,15 @@ gli ultimi 50 (`register::compact`, funzione dell'insieme degli eventi, quindi
 compatibile con l'unione per id). Oltre i 3/4 del limite di una busta del sync
 l'app avvisa l'utente.
 
+Le CVE chiuse da più di 30 giorni su cui l'utente non è mai intervenuto escono
+dal registro con la loro storia (funzione del registro e dell'ora). Il `seq` più
+alto usato per il server resta nello stato della valutazione CVE (`cve.max_seq`,
+in S13 vince il massimo): con un pacchetto più vecchio le CVE di quel server
+sono non valutabili. Misurato: circa 565 byte per CVE aperta, quindi con un
+inventario di 600 pacchetti (45 KB) il limite di 256 KiB si supera verso le 380
+CVE. Un kernel Debian arretrato può averne di più: resta da decidere se
+raggrupparle per pacchetto.
+
 "Non valutabile" vale per soggetto: il motore riporta `<regola>:<soggetto>` per
 i soggetti senza dati (container non ispezionato, disco con uso illeggibile,
 versione non riconosciuta) anche quando la stessa regola ha riscontri su altri

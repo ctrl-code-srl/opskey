@@ -22,7 +22,7 @@ JSON UTF-8, al massimo 1 MiB. I tempi sono secondi Unix (interi: niente date da 
 ```json
 {
   "format": 1,
-  "seq": 412,
+  "seq": 1797900000,
   "generated_at": 1797908400,
   "expires_at": 1800500400,
   "min_engine": 1,
@@ -38,7 +38,7 @@ JSON UTF-8, al massimo 1 MiB. I tempi sono secondi Unix (interi: niente date da 
 | Campo | Regola |
 |---|---|
 | `format` | deve valere 1, altrimenti "serve aggiornare l'app" |
-| `seq` | cresce a ogni pubblicazione; il client rifiuta un `seq` minore dell'ultimo accettato |
+| `seq` | in produzione sono i secondi Unix della compilazione (predefinito del compilatore, `--seq` serve solo ai test); il client rifiuta un `seq` minore dell'ultimo accettato |
 | `generated_at` | oltre 7 giorni da questo istante i dati restano validi ma ogni analisi li segnala come vecchi |
 | `expires_at` | deve essere dopo `generated_at`; oltre questo istante il pacchetto è rifiutato. Il compilatore usa `generated_at` + 30 giorni |
 | `generated_at` nel futuro | oltre un giorno rispetto all'orologio del dispositivo il pacchetto è rifiutato (vedi sotto) |
@@ -92,8 +92,11 @@ un server Debian 12 lanciare la scansione. In un terminale nuovo, con la chiave 
 pubblica va rimessa a mano in `$env:OPSKEY_SECPACK_DEV_KEY` (la stampa anche `build`).
 
 L'ultimo `seq` accettato sta in `secpack-seq`, nella cartella dati dell'app (accanto a
-`device-id`): un pacchetto più vecchio viene rifiutato. Il `seq` predefinito è l'ora di
-compilazione, quindi ricostruire il pacchetto va sempre bene.
+`device-id`), o in `secpack-seq-dev` quando è attiva la chiave di prova: un pacchetto più vecchio
+viene rifiutato. Fa da soglia anche il registro di ciascun server (sincronizzato): un pacchetto più
+vecchio di quello già usato per quel server non chiude né apre CVE. Vale anche per i pacchetti di
+prova: dopo una prova, quel server accetta solo pacchetti compilati più tardi. Se il file è
+danneggiato va cancellato; la soglia del registro resta.
 
 ### Ordine dei controlli sul client
 
@@ -264,7 +267,7 @@ chiamante). Ordine dei riscontri: priorità decrescente, EPSS decrescente, id, p
 - La scadenza dipende dall'orologio del dispositivo: un orologio indietro accetta dati
   scaduti, uno avanti li rifiuta prima.
 - Un'installazione nuova non ha un `seq` di riferimento: accetta qualunque pacchetto firmato
-  e non scaduto. La finestra di replay è quindi `expires_at`.
+  e non scaduto. La finestra di replay è quindi `expires_at`. Per i server che hanno già un registro fa da soglia il `seq` scritto lì.
 - Stream dei moduli RHEL (`nodejs:18` e `nodejs:20`, `mysql:8.0`…): l'inventario non dice quale
   stream è abilitato. `introduced` evita i falsi positivi quando i rami hanno versioni
   disgiunte (il caso comune); se due stream si sovrappongono nelle versioni restano falsi
