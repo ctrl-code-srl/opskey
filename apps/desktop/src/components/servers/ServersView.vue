@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { confirmAiSend } from "@/lib/aiSend";
 import { api } from "@/lib/api";
+import { busyKind, jobs, runBatch, type JobKind } from "@/lib/jobs";
 import { SEVERITIES, SEVERITY_INFO, filterRows, serverRows, sortRows, type SortKey } from "@/lib/servers";
 import { useApp } from "@/stores/app";
 
@@ -33,33 +34,7 @@ function sortBy(key: SortKey) {
   sort.value = { key, desc: sort.value.key === key ? !sort.value.desc : false };
 }
 
-const scanning = reactive(new Set<string>());
-/** Errore dell'ultima operazione per riga: in un'azione su più server un solo banner perderebbe i precedenti. */
-const failed = reactive(new Map<string, { label: string; msg: string }>());
-async function scan(id: string) {
-  scanning.add(id);
-  failed.delete(id);
-  try {
-    await api.serverScan(id); // aggiorna anche l'OS
-  } catch (e) {
-    failed.set(id, { label: "Scansione fallita", msg: String(e) });
-  }
-  scanning.delete(id);
-  await app.refresh();
-}
-/** Un passo dell'analisi (regole o revisione AI) su un server; l'errore resta segnato sulla riga. */
-async function analyzeStep(id: string, label: string, step: () => Promise<unknown>) {
-  scanning.add(id);
-  failed.delete(id);
-  try {
-    await step();
-  } catch (e) {
-    failed.set(id, { label, msg: String(e) });
-  }
-  scanning.delete(id);
-  await app.refresh();
-}
-const bulk = ref<{ label: string; done: number; total: number; stop: boolean } | null>(null);
+const bulk = computed(() => jobs.batches.find((b) => b.bulk && !b.finished));
 // selezione multipla: conta solo sulle righe visibili, così la ricerca non lancia server nascosti
 const picked = reactive(new Set<string>());
 const pickedRows = computed(() => rows.value.filter((r) => picked.has(r.id)));
@@ -72,31 +47,29 @@ function toggleAll() {
   else rows.value.forEach((r) => picked.add(r.id));
 }
 const targets = () => (pickedRows.value.length ? pickedRows.value : rows.value);
-/** Esegue `step` in sequenza sui server, con avanzamento e "Ferma" (termina dopo quello in corso). */
-async function runBulk(label: string, ids: string[], step: (id: string) => Promise<void>) {
-  bulk.value = { label, done: 0, total: ids.length, stop: false };
-  for (const id of ids) {
-    if (bulk.value.stop) break;
-    await step(id);
-    bulk.value.done++;
-  }
-  const stopped = bulk.value.stop;
-  bulk.value = null;
-  return stopped;
-}
-const scanAll = () => runBulk("Scansione", targets().map((r) => r.id), scan);
+/** Rilegge il vault dopo ogni server; da bloccato non c'è nulla da rileggere. */
+const after = async () => {
+  if (app.unlocked) await app.run(app.refresh());
+};
+type Target = { id: string; title: string };
+const run = (kind: JobKind, label: string, errorLabel: string, targets: Target[], step: (id: string) => Promise<unknown>, many = true) =>
+  runBatch({ kind, label, errorLabel, targets: targets.map(({ id, title }) => ({ id, title })), step, after, bulk: many });
+// la scansione aggiorna anche l'OS
+const scan = (list: Target[], many = true) => run("scan", "Scansione", "Scansione fallita", list, api.serverScan, many);
+const scanAll = () => scan(targets());
 const includeHosts = ref(false);
 async function secureAll() {
   // solo i server già scansionati: l'analisi lavora sull'inventario salvato
-  const ids = targets().filter((r) => !r.noScan).map((r) => r.id);
-  if (!ids.length) return;
+  const list = targets().filter((r) => !r.noScan);
+  if (!list.length) return;
   // prima le regole locali su tutti, poi la revisione AI dove sono andate a buon fine
-  if (await runBulk("Analisi", ids, (id) => analyzeStep(id, "Analisi fallita", () => api.securityScan(id)))) return;
-  const reviewable = ids.filter((id) => !failed.has(id));
+  const first = await run("security", "Analisi", "Analisi fallita", list, api.securityScan);
+  if (first.stopped) return;
+  const reviewable = list.filter((r) => !first.failed.has(r.id));
   const provider = app.settings.ai?.provider ?? "";
   if (!provider || !reviewable.length || !(await confirmAiSend(provider, includeHosts.value, { extra: ["indirizzo di bind delle porte (tutte le interfacce / loopback / specifico)", "kernel, uso di disco e memoria"], servers: reviewable.length }))) return;
   const hosts = includeHosts.value;
-  await runBulk("Revisione AI", reviewable, (id) => analyzeStep(id, "AI non riuscita (restano le regole locali)", () => api.securityReview(id, hosts)));
+  await run("review", "Revisione AI", "AI non riuscita (restano le regole locali)", reviewable, (id) => api.securityReview(id, hosts));
 }
 const securable = computed(() => targets().filter((r) => !r.noScan).length);
 
@@ -117,7 +90,7 @@ const pctCls = (p: number) => (p >= 90 ? "text-destructive" : p >= 75 ? "text-wa
         <Search class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
         <input v-model="query" class="input pl-8" placeholder="Cerca cliente, IP, OS…" aria-label="Cerca tra i server" />
       </div>
-      <span v-if="!bulk && failed.size" class="text-[11px] text-danger">{{ failed.size }} operazioni fallite</span>
+      <span v-if="!bulk && jobs.failed.size" class="text-[11px] text-danger">{{ jobs.failed.size }} operazioni fallite</span>
       <template v-if="bulk">
         <span class="flex items-center gap-1.5 text-[12px] text-muted-foreground" role="status"><Loader2 class="size-4 animate-spin" /> {{ bulk.label }} {{ bulk.done }}/{{ bulk.total }}</span>
       </template>
@@ -231,7 +204,7 @@ const pctCls = (p: number) => (p >= 90 ? "text-destructive" : p >= 75 ? "text-wa
               <div class="flex flex-wrap gap-1">
                 <Badge v-if="r.osStale" variant="warning" class="h-5 px-2 text-[10px]">{{ r.osCheckedAt ? "OS da verificare" : "OS non rilevato" }}</Badge>
                 <Badge v-if="r.secretExpired" variant="warning" class="h-5 px-2 text-[10px]">Segreto da ruotare</Badge>
-                <Badge v-if="failed.has(r.id)" variant="warning" class="h-5 px-2 text-[10px] text-danger" :title="failed.get(r.id)!.msg">{{ failed.get(r.id)!.label }}</Badge>
+                <Badge v-if="jobs.failed.has(r.id)" variant="warning" class="h-5 px-2 text-[10px] text-danger" :title="jobs.failed.get(r.id)!.msg">{{ jobs.failed.get(r.id)!.label }}</Badge>
                 <Badge v-if="r.noScan" variant="paused" class="h-5 px-2 text-[10px]">Nessuna scansione</Badge>
               </div>
             </td>
@@ -240,8 +213,8 @@ const pctCls = (p: number) => (p >= 90 ? "text-destructive" : p >= 75 ? "text-wa
                 <Button variant="ghost" size="icon-xs" title="Terminale SSH" :aria-label="`Terminale ${r.title}`" @click.stop="app.openTab('ssh', r.id, r.title)"><SquareTerminal /></Button>
                 <Button variant="ghost" size="icon-xs" title="SFTP" :aria-label="`SFTP ${r.title}`" @click.stop="app.openTab('sftp', r.id, `SFTP ${r.title}`)"><FolderOpen /></Button>
                 <Button variant="ghost" size="icon-xs" title="Modifica nel vault" :aria-label="`Modifica ${r.title}`" @click.stop="app.editItem(r.id)"><Pencil /></Button>
-                <Button variant="ghost" size="icon-xs" :disabled="scanning.has(r.id)" title="Scansiona (aggiorna anche l'OS)" :aria-label="`Scansiona ${r.title}`" @click.stop="scan(r.id)">
-                  <Loader2 v-if="scanning.has(r.id)" class="animate-spin" /><Radar v-else />
+                <Button variant="ghost" size="icon-xs" :disabled="!!busyKind(r.id)" title="Scansiona (aggiorna anche l'OS)" :aria-label="`Scansiona ${r.title}`" @click.stop="scan([r], false)">
+                  <Loader2 v-if="busyKind(r.id)" class="animate-spin" /><Radar v-else />
                 </Button>
               </div>
             </td>

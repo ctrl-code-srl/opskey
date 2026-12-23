@@ -7,6 +7,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import { confirmAiSend } from "@/lib/aiSend";
 import { api, type Alert, type SecurityReport, type ServerScan, type Severity } from "@/lib/api";
+import { busyKind, runBatch, type JobKind } from "@/lib/jobs";
 import { KIND_INFO, type MapEdge, type MapNode, buildMap } from "@/lib/archmap";
 import { SEVERITIES, SEVERITY_INFO, alertCounts, securityStale } from "@/lib/servers";
 import { useApp } from "@/stores/app";
@@ -29,7 +30,8 @@ const graph = computed(() => (scan.value ? buildMap(scan.value.inventory, view.v
 const nodes = ref<MapNode[]>([]);
 const edges = ref<MapEdge[]>([]);
 watch(graph, (g) => ((nodes.value = g.nodes), (edges.value = g.edges)), { immediate: true });
-const busy = ref<"" | "scan" | "ai" | "security" | "review">("");
+// anche i lavori lanciati dalla sezione Server
+const busy = computed(() => busyKind(props.tab.target));
 const err = ref("");
 /** Esito dell'ultima azione andata a buon fine, accanto agli errori. */
 const status = ref("");
@@ -64,21 +66,21 @@ onMounted(async () => {
 watch(graph, fit);
 watch(() => props.visible, (v) => v && fit());
 
-async function task(kind: "scan" | "ai" | "security" | "review", p: () => Promise<unknown>) {
-  busy.value = kind;
+/** Lavoro su questo server; `undefined` se è fallito (l'errore è già in `err`). */
+async function task<T>(kind: JobKind, label: string, p: () => Promise<T>, errorText = (e: string) => e): Promise<T | undefined> {
   err.value = "";
   status.value = "";
-  try {
-    await p();
-    await app.refresh();
-  } catch (e) {
-    err.value = String(e);
-  } finally {
-    busy.value = "";
-  }
+  const id = props.tab.target;
+  const after = async () => {
+    if (app.unlocked) await app.run(app.refresh());
+  };
+  const res = await runBatch({ kind, label, errorLabel: `${label}: errore`, targets: [{ id, title: item.value?.title ?? props.tab.target }], step: p, after });
+  const failure = res.failed.get(id);
+  if (failure !== undefined) err.value = errorText(failure);
+  return res.results.get(id);
 }
 
-const scanNow = () => task("scan", () => api.serverScan(props.tab.target));
+const scanNow = () => task("scan", "Scansione", () => api.serverScan(props.tab.target));
 
 async function analyze() {
   if (!provider.value) {
@@ -86,7 +88,7 @@ async function analyze() {
     return;
   }
   if (!(await confirmAiSend(provider.value, includeHosts.value))) return;
-  await task("ai", async () => {
+  await task("ai", "Mappa AI", async () => {
     const res = await api.aiMap(props.tab.target, includeHosts.value);
     view.value = "ai";
     const g = res.graph;
@@ -124,20 +126,14 @@ async function analyzeSecurity() {
   panel.value = "security";
   const id = props.tab.target;
   // prima le regole locali, subito visibili; la revisione AI si aggiunge dopo
-  await task("security", async () => {
+  await task("security", "Analisi", async () => {
     const n = (await api.securityScan(id)).alerts.length;
     status.value = `Analisi sicurezza salvata: ${n} alert.`;
   });
   if (err.value || !provider.value) return;
   if (!(await confirmAiSend(provider.value, includeHosts.value, { extra: ["indirizzo di bind delle porte (tutte le interfacce / loopback / specifico)", "kernel, uso di disco e memoria"] }))) return;
-  await task("review", async () => {
-    try {
-      const report = await api.securityReview(id, includeHosts.value);
-      status.value = `Revisione AI aggiunta: ${report.alerts.length} alert (regole locali + ${report.provider_model}).`;
-    } catch (e) {
-      throw `Revisione AI non riuscita: ${e}. Restano gli alert delle regole locali.`;
-    }
-  });
+  const review = await task("review", "Revisione AI", () => api.securityReview(id, includeHosts.value), (e) => `Revisione AI non riuscita: ${e}. Restano gli alert delle regole locali.`);
+  if (review) status.value = `Revisione AI aggiunta: ${review.alerts.length} alert (regole locali + ${review.provider_model}).`;
 }
 
 /** Seleziona e inquadra il nodo dell'alert. */
