@@ -522,10 +522,10 @@ impl Vault {
         for (id, raw) in read_records(&dir.join("entries"), "json", &mut warnings)? {
             let res = open_envelope(&collections, &id, &raw).and_then(|(env, plain, body)| {
                 match body {
-                    Body::Node(n) if n.id == id => data.nodes.push(n),
-                    Body::Item(i) if i.id == id => data.items.push(*i),
+                    Body::Node(n) if n.id == id && !SecurityRegister::is_register_id(&id) => data.nodes.push(n),
+                    Body::Item(i) if i.id == id && !SecurityRegister::is_register_id(&id) => data.items.push(*i),
                     Body::Settings(s) if id == SETTINGS_ID => (data.settings, data.ai_keys) = (s.settings, s.ai_keys),
-                    Body::Register(r) if r.id == id => data.registers.push(*r),
+                    Body::Register(r) if r.id == id && id == SecurityRegister::id_for(&r.server_id) => data.registers.push(*r),
                     _ => return Err(Unreadable::Format),
                 }
                 written.insert(id.clone(), Written { collection: env.collection, rev: env.rev, plain, file: file_hash(&raw) });
@@ -569,6 +569,22 @@ impl Vault {
                 w.plain = Zeroizing::new(vec![]);
             }
         }
+        // un registro sta nella collezione del suo server, o in quella da cui il server si è
+        // spostato (lapide; spostamento interrotto, `save` lo riallinea). Altrove è un
+        // registro estraneo (scritto da chi ha un'altra collezione): si salta e non si tocca.
+        data.registers.retain(|r| {
+            let Some(rc) = written.get(&r.id).map(|w| w.collection.clone()) else { return false };
+            let Some(sc) = written.get(&r.server_id).map(|w| w.collection.as_str()) else { return true };
+            let moved_from = tombs.get(&r.server_id).is_some_and(|t| t.contains_key(&rc));
+            if sc == rc || moved_from {
+                return true;
+            }
+            warnings.push(format!("Registro dei riscontri ignorato: entries/{}.json non sta nella collezione del suo server. Il file non viene modificato né cancellato.", r.id));
+            unreadable.insert(r.id.clone());
+            false
+        });
+        // come una voce illeggibile: `save` non lo conosce, quindi non lo riscrive né lo toglie
+        written.retain(|id, _| !unreadable.contains(id) || id == SETTINGS_ID);
         // l'ordine di read_dir dipende dal filesystem: si fissa per id
         data.nodes.sort_by(|a, b| a.id.cmp(&b.id));
         data.items.sort_by(|a, b| a.id.cmp(&b.id));
@@ -604,23 +620,34 @@ impl Vault {
         let of_node = self.node_collections();
         let cid = |n: Option<&String>| n.and_then(|n| of_node.get(n)).cloned().unwrap_or_else(|| personal.clone());
         let ser = |b: &BodyRef| -> Result<Zeroizing<Vec<u8>>> { Ok(Zeroizing::new(serde_json::to_vec(b)?)) };
+        // registro orfano: il suo server è stato eliminato (c'è la lapide e non la voce), anche
+        // da un altro dispositivo mentre qui si modificava il registro. Si elimina con lui.
+        let (items, tombs) = (&self.data.items, &self.tombs);
+        self.data.registers.retain(|r| items.iter().any(|i| i.id == r.server_id) || !tombs.contains_key(&r.server_id));
         let mut want = Vec::with_capacity(self.data.nodes.len() + self.data.registers.len() + self.data.items.len() + 1);
         for n in &self.data.nodes {
             want.push((n.id.clone(), cid(Some(&n.id)), ser(&BodyRef::Node(n))?, false));
         }
-        // registri prima delle voci: la migrazione v3 → v4 scrive il registro prima di
-        // togliere la scansione dalla voce del server
+        // registri prima delle voci (la migrazione v3 → v4 scrive il registro prima di togliere
+        // la scansione dalla voce del server), tranne quelli che cambiano collezione: dopo il
+        // server, così un'interruzione lascia il registro dove il server ha la lapide
+        let mut moving = Vec::new();
         for r in &self.data.registers {
             let collection = match self.data.items.iter().find(|i| i.id == r.server_id) {
                 Some(s) => cid(s.node_id.as_ref()),
                 // server non (ancora) letto: il registro resta dov'è
                 None => self.written.get(&r.id).map(|w| w.collection.clone()).unwrap_or_else(|| personal.clone()),
             };
-            want.push((r.id.clone(), collection, ser(&BodyRef::Register(r))?, false));
+            let entry = (r.id.clone(), collection, ser(&BodyRef::Register(r))?, false);
+            match self.written.get(&r.id).is_some_and(|w| w.collection != entry.1) {
+                true => moving.push(entry),
+                false => want.push(entry),
+            }
         }
         for i in &self.data.items {
             want.push((i.id.clone(), cid(i.node_id.as_ref()), ser(&BodyRef::Item(i))?, i.file.is_some()));
         }
+        want.extend(moving);
         let settings = BodyRef::Settings { settings: &self.data.settings, ai_keys: &self.data.ai_keys };
         want.push((SETTINGS_ID.to_string(), personal.clone(), ser(&settings)?, false));
 
@@ -1003,9 +1030,11 @@ impl Vault {
                 // un modulo aperto prima del primo collegamento non deve azzerare l'impronta TOFU
                 s.host_key = slot.server.as_ref().map(|s| s.host_key.clone()).unwrap_or_default();
                 s.os = slot.server.as_ref().and_then(|s| s.os.clone());
-                // scansione e report stanno nel registro: la copia arrivata dall'interfaccia non conta
-                s.scan = None;
-                s.security = None;
+                // scansione e report stanno nel registro: la copia arrivata dall'interfaccia non
+                // conta, resta quella salvata (di norma nessuna; una scritta da un'app v3 o con il
+                // registro illeggibile è l'unica copia e la migra lo sblocco successivo)
+                s.scan = slot.server.as_ref().and_then(|s| s.scan.clone());
+                s.security = slot.server.as_ref().and_then(|s| s.security.clone());
             }
             // shortcut: un testo vuoto non sovrascrive mai quello salvato (lo snapshot non lo porta),
             // quindi un documento non si svuota del tutto dal form; da rivedere con un flag esplicito.
@@ -1059,8 +1088,8 @@ impl Vault {
     pub fn with_register(&self, mut item: Item) -> Item {
         let reg = self.register(&item.id);
         if let Some(s) = item.server.as_mut() {
-            s.scan = reg.and_then(|r| r.scan.clone());
-            s.security = reg.and_then(|r| r.security.clone());
+            s.scan = newer_scan(reg.and_then(|r| r.scan.clone()), s.scan.take());
+            s.security = newer_report(reg.and_then(|r| r.security.clone()), s.security.take());
         }
         item
     }
@@ -1093,9 +1122,20 @@ impl Vault {
     /// Sostituisce il registro del server con `f(registro)` e salva: è così che la
     /// riconciliazione e gli eventi dell'utente lo aggiornano.
     pub fn update_register<T>(&mut self, server_id: &str, f: impl FnOnce(&mut SecurityRegister) -> Result<T>) -> Result<T> {
+        let existed = self.register(server_id).is_some();
         let reg = self.register_mut(server_id)?;
         let mut copy = reg.clone();
-        let out = f(&mut copy)?;
+        let out = match f(&mut copy) {
+            Ok(out) => out,
+            Err(e) => {
+                // non resta un registro vuoto creato solo per questa azione
+                if !existed {
+                    let id = SecurityRegister::id_for(server_id);
+                    self.data.registers.retain(|r| r.id != id);
+                }
+                return Err(e);
+            }
+        };
         // id e server non li decide il chiamante
         (copy.id, copy.server_id) = (reg.id.clone(), reg.server_id.clone());
         *reg = copy;

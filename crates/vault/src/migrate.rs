@@ -228,11 +228,10 @@ pub(crate) fn lift_scans(v: &mut Vault) -> Result<()> {
                 v.data.registers.last_mut().ok_or(Error::Corrupt)?
             }
         };
-        // una migrazione interrotta può aver già scritto il registro: il contenuto della voce è lo stesso
-        if let Some(scan) = scan {
-            reg.scan = Some(scan);
-        }
-        if let Some(report) = security {
+        // vince la più recente: un'app v3 può riscrivere la voce con una scansione vecchia
+        // (a parità è la stessa: migrazione interrotta e ripresa)
+        reg.scan = newer_scan(reg.scan.take(), scan);
+        if let Some(report) = security.filter(|r| reg.security.as_ref().is_none_or(|cur| r.analyzed_at >= cur.analyzed_at)) {
             let at = if report.analyzed_at > 0 { report.analyzed_at } else { at };
             for a in &report.alerts {
                 let ev = legacy_event(a, at);

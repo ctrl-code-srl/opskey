@@ -243,6 +243,25 @@ fn registro_dei_riscontri_si_sincronizza_senza_copie_in_conflitto() {
     assert!(b.vault.register(&s.id).is_none());
 }
 
+/// Server eliminato su A mentre B ne aggiorna il registro: il registro non resta orfano.
+#[test]
+fn registro_di_un_server_eliminato_non_risorge() {
+    let (mut a, mut server) = first();
+    let mut s: Item = serde_json::from_value(json!({ "id": "", "node_id": null, "kind": "server", "title": "srv", "server": { "host": "h" } })).unwrap();
+    s = a.vault.save_item(s).unwrap();
+    a.vault.set_server_scan(&s.id, opskey_vault::ServerInventory::default()).unwrap();
+    a.ok(&mut server);
+    let mut b = join(&a, &mut server);
+    b.ok(&mut server);
+    a.vault.delete_item(&s.id).unwrap();
+    b.vault.set_server_scan(&s.id, opskey_vault::ServerInventory { hostname: "B".into(), ..Default::default() }).unwrap();
+    a.ok(&mut server);
+    settle(&mut [&mut a, &mut b], &mut server);
+    assert_converged(&[&a, &b]);
+    assert!(a.vault.data.registers.is_empty() && b.vault.data.registers.is_empty());
+    assert!(b.vault.item(&s.id).is_err());
+}
+
 #[test]
 fn una_modifica_vince_su_un_eliminazione() {
     let (mut a, mut server) = first();

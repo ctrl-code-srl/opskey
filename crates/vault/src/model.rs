@@ -322,10 +322,10 @@ pub struct Server {
     /// Sistema operativo rilevato all'ultimo collegamento SSH; lo scrive solo
     /// [`crate::Vault::set_server_os`], `save_item` conserva quello salvato.
     pub os: Option<ServerOs>,
-    /// Dal v4 la scansione sta nel registro ([`SecurityRegister::scan`]): qui si
-    /// legge solo da una voce v3 da migrare, e la riempie l'app nella copia per
-    /// l'interfaccia. Nel vault resta `null` (si scrive com'era: le voci senza
-    /// scansione non cambiano con la migrazione).
+    /// Dal v4 la scansione sta nel registro ([`SecurityRegister::scan`]): qui c'è
+    /// solo in una voce scritta da un'app v3 (migrata allo sblocco successivo) o
+    /// finché il registro è illeggibile; nella copia per l'interfaccia la riempie
+    /// [`crate::Vault::with_register`] con la più recente delle due.
     pub scan: Option<ServerScan>,
     /// Come `scan`: dal v4 sta in [`SecurityRegister::security`].
     pub security: Option<SecurityReport>,
@@ -448,7 +448,30 @@ pub struct SecurityRegister {
 
 impl SecurityRegister {
     pub fn id_for(server_id: &str) -> String {
-        format!("sr-{server_id}")
+        format!("{REGISTER_PREFIX}{server_id}")
+    }
+
+    /// `id` è riservato ai registri: un nodo o una voce con questo prefisso si rifiuta.
+    pub fn is_register_id(id: &str) -> bool {
+        id.starts_with(REGISTER_PREFIX)
+    }
+}
+
+const REGISTER_PREFIX: &str = "sr-";
+
+/// La più recente fra due scansioni (a parità, `a`).
+pub fn newer_scan(a: Option<ServerScan>, b: Option<ServerScan>) -> Option<ServerScan> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if b.scanned_at > a.scanned_at { b } else { a }),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Il più recente fra due report (a parità, `a`).
+pub fn newer_report(a: Option<SecurityReport>, b: Option<SecurityReport>) -> Option<SecurityReport> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if b.analyzed_at > a.analyzed_at { b } else { a }),
+        (a, b) => a.or(b),
     }
 }
 

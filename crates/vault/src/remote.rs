@@ -120,8 +120,8 @@ pub(crate) fn verify_remote(collections: &HashMap<String, Collection>, personal:
         r => refused(&r.to_string()),
     })?;
     let ok = match &body {
-        Body::Node(n) => n.id == env.id && env.id != SETTINGS_ID,
-        Body::Item(i) => i.id == env.id && env.id != SETTINGS_ID,
+        Body::Node(n) => n.id == env.id && env.id != SETTINGS_ID && !SecurityRegister::is_register_id(&env.id),
+        Body::Item(i) => i.id == env.id && env.id != SETTINGS_ID && !SecurityRegister::is_register_id(&env.id),
         Body::Settings(_) => env.id == SETTINGS_ID && env.collection == personal,
         Body::Register(r) => r.id == env.id && r.id == SecurityRegister::id_for(&r.server_id),
         Body::Deleted => env.id != SETTINGS_ID,
@@ -406,6 +406,15 @@ impl Vault {
     fn apply_verified(&mut self, collection: &str, raw: &[u8], expected: Option<&[u8; 32]>, moved_from: Option<&[u8; 32]>, adopt: bool) -> Result<()> {
         let v = verify_remote(&self.collections, &self.personal(), collection, raw)?;
         let id = v.env.id.clone();
+        // un registro sta con il suo server (o dove il server ha la lapide): uno in un'altra
+        // collezione l'ha scritto chi non ha accesso al server, e non si accetta
+        if let Body::Register(r) = &v.body {
+            let server_at = self.written.get(&r.server_id).map(|w| w.collection.as_str());
+            let moved_from = self.tombs.get(&r.server_id).is_some_and(|t| t.contains_key(collection));
+            if server_at.is_some_and(|c| c != collection) && !moved_from {
+                return Err(refused(&format!("il registro {id} non sta nella collezione del suo server")));
+            }
+        }
         let local = self.local_record(collection, &id)?.map(|(r, _)| r);
         // solo propri dispositivi firmano buste valide, e la `rev` cresce di 1 a
         // scrittura: questo limite non si raggiunge, ma non si gira all'infinito

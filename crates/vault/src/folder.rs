@@ -40,7 +40,8 @@ impl Vault {
         let skipped = std::mem::take(&mut self.skipped_files);
         *self = fresh;
         self.skipped_files = skipped;
-        Ok(())
+        // voci server scritte da un'app v3 nel frattempo: scansione e report nel registro
+        crate::migrate::lift_scans(self)
     }
 
     /// C'è una voce (o le impostazioni) che non si è potuta leggere?

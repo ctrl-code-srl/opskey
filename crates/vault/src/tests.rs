@@ -2332,3 +2332,134 @@ fn register_moves_with_its_server() {
     assert!(v.open_warnings().is_empty(), "{:?}", v.open_warnings());
     assert!(v.register(&s.id).unwrap().scan.is_some());
 }
+
+fn server_with_scan(v: &mut Vault, at: u64) -> Item {
+    let mut s = item(ItemKind::Server, "srv");
+    s.server = Some(Server { host: "h".into(), ..Default::default() });
+    let s = v.save_item(s).unwrap();
+    v.update_register(&s.id, |r| {
+        r.scan = Some(ServerScan { scanned_at: at, notes: format!("registro {at}"), ..Default::default() });
+        r.security = Some(SecurityReport { analyzed_at: at, ..Default::default() });
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+/// Come la scriverebbe un'app v3: la voce del server con scansione e report dentro.
+fn write_as_v3(v: &mut Vault, id: &str, at: u64) {
+    let srv = v.data.items.iter_mut().find(|i| i.id == id).unwrap().server.as_mut().unwrap();
+    srv.scan = Some(ServerScan { scanned_at: at, notes: format!("voce {at}"), ..Default::default() });
+    srv.security = Some(SecurityReport { analyzed_at: at, alerts: vec![Alert { id: "x".into(), ..Default::default() }], ..Default::default() });
+    v.save().unwrap();
+}
+
+#[test]
+fn lift_keeps_the_newer_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let s = server_with_scan(&mut v, 200);
+    // un'app v3 riscrive la voce con una scansione più vecchia: il registro non arretra
+    write_as_v3(&mut v, &s.id, 100);
+    drop(v);
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    let r = v.register(&s.id).unwrap();
+    assert_eq!((r.scan.as_ref().unwrap().scanned_at, r.security.as_ref().unwrap().analyzed_at), (200, 200));
+    assert!(r.events.is_empty(), "un report più vecchio non entra nella storia");
+    assert_eq!(v.item(&s.id).unwrap().server.as_ref().unwrap().scan, None, "tolta dalla voce");
+    // una più recente invece vince, anche rilevata da `reload` (sync a cartella)
+    write_as_v3(&mut v, &s.id, 300);
+    v.reload().unwrap();
+    let r = v.register(&s.id).unwrap();
+    assert_eq!((r.scan.as_ref().unwrap().notes.as_str(), r.security.as_ref().unwrap().analyzed_at), ("voce 300", 300));
+    assert_eq!(r.events.len(), 1);
+    assert_eq!(v.item(&s.id).unwrap().server.as_ref().unwrap().scan, None);
+}
+
+/// `save_item` non butta mai l'unica copia di una scansione rimasta nella voce del server.
+#[test]
+fn save_item_keeps_a_scan_not_yet_in_the_register() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let s = server_with_scan(&mut v, 200);
+    let rid = SecurityRegister::id_for(&s.id);
+    write_as_v3(&mut v, &s.id, 300);
+    drop(v);
+    // registro illeggibile: la scansione resta nella voce
+    let path = dir.path().join("entries").join(format!("{rid}.json"));
+    let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    raw["rev"] = 999.into();
+    fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.register(&s.id).is_none());
+    let mut form = v.with_register(v.item(&s.id).unwrap().clone());
+    assert_eq!(form.server.as_ref().unwrap().scan.as_ref().unwrap().scanned_at, 300, "l'interfaccia la vede");
+    form.title = "rinominato".into();
+    form.server.as_mut().unwrap().scan = None;
+    let saved = v.save_item(form).unwrap();
+    assert_eq!(saved.server.as_ref().unwrap().scan.as_ref().unwrap().scanned_at, 300);
+    drop(v);
+    assert_eq!(Vault::unlock(dir.path(), PW).unwrap().item(&s.id).unwrap().server.as_ref().unwrap().scan.as_ref().unwrap().scanned_at, 300);
+}
+
+#[test]
+fn failed_register_update_leaves_no_empty_register() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let mut s = item(ItemKind::Server, "srv");
+    s.server = Some(Server::default());
+    let s = v.save_item(s).unwrap();
+    assert!(v.update_register(&s.id, |_| Err::<(), _>(Error::Invalid("no".into()))).is_err());
+    assert!(v.register(&s.id).is_none());
+    // registro esistente: l'errore non lo cambia
+    let s2 = server_with_scan(&mut v, 5);
+    let before = v.register(&s2.id).cloned();
+    assert!(v.update_register(&s2.id, |r| { r.scan = None; Err::<(), _>(Error::Invalid("no".into())) }).is_err());
+    assert_eq!(v.register(&s2.id).cloned(), before);
+}
+
+/// Registro scritto in una collezione diversa da quella del suo server: estraneo.
+#[test]
+fn register_outside_its_server_collection_is_ignored() {
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut v = Vault::create(da.path(), PW).unwrap();
+    let cli = v.save_node(node(None, NodeKind::Client, "c")).unwrap();
+    let other = v.create_collection(&cli.id).unwrap();
+    let s = server_with_scan(&mut v, 7);
+    let rid = SecurityRegister::id_for(&s.id);
+    let mut b = new_device(&v, db.path());
+    let plain = v.written[&rid].plain.clone();
+    v.write_entry(&rid, &other, 99, &plain).unwrap();
+    let raw = fs::read(da.path().join("entries").join(format!("{rid}.json"))).unwrap();
+    // nel sync si rifiuta
+    let srv_raw = v.read_record_raw(&v.personal(), &s.id).unwrap();
+    b.apply_remote(&b.personal(), &srv_raw, None, None).unwrap();
+    assert!(b.apply_remote(&other, &raw, None, None).is_err());
+    drop(v);
+    // all'apertura si salta, si segnala e non si tocca
+    let path = da.path().join("entries").join(format!("{rid}.json"));
+    let bytes = fs::read(&path).unwrap();
+    let mut v = Vault::unlock(da.path(), PW).unwrap();
+    assert!(v.open_warnings().iter().any(|w| w.contains(&rid)), "{:?}", v.open_warnings());
+    assert!(v.register(&s.id).is_none());
+    v.save().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+/// Gli id `sr-…` sono dei registri: un nodo o una voce con quell'id si rifiuta.
+#[test]
+fn register_ids_are_reserved() {
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = Vault::create(da.path(), PW).unwrap();
+    let mut b = new_device(&a, db.path());
+    let mut fake = item(ItemKind::Document, "finto");
+    fake.id = "sr-abc".into();
+    a.data.items.push(fake);
+    a.save().unwrap();
+    let p = a.personal();
+    assert!(b.apply_remote(&p, &a.read_record_raw(&p, "sr-abc").unwrap(), None, None).is_err());
+    drop(a);
+    let a = Vault::unlock(da.path(), PW).unwrap();
+    assert!(a.item("sr-abc").is_err());
+    assert!(a.open_warnings().iter().any(|w| w.contains("sr-abc")));
+}
