@@ -98,6 +98,9 @@ vecchio di quello già usato per quel server non chiude né apre CVE. Vale anche
 prova: dopo una prova, quel server accetta solo pacchetti compilati più tardi. Se il file è
 danneggiato va cancellato; la soglia del registro resta.
 
+Con il vault reale non usare `--seq` per i pacchetti di prova: un valore alto resta nel registro
+sincronizzato e blocca i pacchetti di produzione su quel server finché non lo si corregge a mano.
+
 ### Ordine dei controlli sul client
 
 1. dimensione del manifest;
