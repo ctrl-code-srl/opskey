@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use opskey_secscan::cve::{ReleaseDb, release_file, release_key};
-use opskey_secscan::pack::{self, PackError, TRUSTED_KEYS, verify_manifest};
+use opskey_secscan::lifecycle::{self, Lifecycle};
+use opskey_secscan::pack::{self, Manifest, PackError, TRUSTED_KEYS, verify_manifest};
 use opskey_secscan::register::{self, Observed};
 use opskey_vault::{CveEval, Fact, OsRelease, SecurityRegister, ServerInventory};
 
@@ -48,22 +49,45 @@ pub fn seq_file_name() -> &'static str {
 /// Verifica `dir/manifest.json` con le chiavi date e carica il file di `release`; ritorna anche
 /// la data di generazione del pacchetto.
 pub fn load_release(dir: &Path, trusted: &[[u8; 32]], last_seq: u64, now: u64, release: &str) -> Result<(u64, ReleaseDb), String> {
-    let read = |name: &str, max: usize| -> Result<Vec<u8>, String> {
-        let p = dir.join(name);
-        let len = std::fs::metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?.len();
-        if len > max as u64 {
-            return Err(PackError::TooLarge.to_string());
-        }
-        std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
-    };
-    let manifest = read("manifest.json", pack::MAX_MANIFEST)?;
-    let sig = read("manifest.sig", 64)?;
-    let m = verify_manifest(&manifest, &sig, trusted, last_seq, now).map_err(|e| e.to_string())?;
+    let m = manifest(dir, trusted, last_seq, now)?;
+    let read = |name: &str, max: usize| read_limited(dir, name, max);
     let entry = m.file(&release_file(release)).ok_or_else(|| format!("nessun dato CVE per {release} nel pacchetto"))?;
     // il nome viene dal manifest firmato, e `parse_manifest` ha già controllato che sia esadecimale
     let gz = read(&format!("files/{}.gz", entry.sha256), pack::MAX_FILE)?;
     let db = ReleaseDb::load(&m, release, &gz).map_err(|e| e.to_string())?;
     Ok((m.generated_at, db))
+}
+
+fn read_limited(dir: &Path, name: &str, max: usize) -> Result<Vec<u8>, String> {
+    let p = dir.join(name);
+    let len = std::fs::metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?.len();
+    if len > max as u64 {
+        return Err(PackError::TooLarge.to_string());
+    }
+    std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+fn manifest(dir: &Path, trusted: &[[u8; 32]], last_seq: u64, now: u64) -> Result<Manifest, String> {
+    let manifest = read_limited(dir, "manifest.json", pack::MAX_MANIFEST)?;
+    let sig = read_limited(dir, "manifest.sig", 64)?;
+    verify_manifest(&manifest, &sig, trusted, last_seq, now).map_err(|e| e.to_string())
+}
+
+/// Ciclo di vita dal file `lifecycle` del pacchetto di `dir`; la tabella inclusa se la cartella
+/// non è impostata, il pacchetto non si verifica o non ha il file (pacchetti precedenti).
+pub fn lifecycle(dir: &str, trusted: &[[u8; 32]], seq_file: &Path, now: u64) -> Lifecycle {
+    let load = || -> Result<Option<Lifecycle>, String> {
+        if dir.is_empty() {
+            return Ok(None);
+        }
+        let dir = Path::new(dir);
+        let m = manifest(dir, trusted, last_seq(seq_file)?, now)?;
+        let Some(entry) = m.file(lifecycle::FILE) else { return Ok(None) };
+        let gz = read_limited(dir, &format!("files/{}.gz", entry.sha256), pack::MAX_FILE)?;
+        Lifecycle::load(&m, &gz).map(Some).map_err(|e| e.to_string())
+    };
+    // l'errore del pacchetto lo riporta già la valutazione delle CVE
+    load().ok().flatten().unwrap_or_else(|| Lifecycle::builtin().clone())
 }
 
 /// Ultimo `seq` accettato; 0 se non ce n'è ancora uno. Un file illeggibile è un errore: ripartire
@@ -330,5 +354,18 @@ mod tests {
         for m in r.matches.iter().chain(&r.reboot_pending) {
             println!("{}\t{}\t{}\t{}", m.id, m.package, m.fixed.as_deref().unwrap_or("-"), m.severity);
         }
+    }
+
+    #[test]
+    fn ciclo_di_vita_senza_file_usa_la_tabella_inclusa() {
+        let tmp = tempfile::tempdir().unwrap();
+        let seq = tmp.path().join("seq");
+        let k = [key().verifying_key().to_bytes()];
+        assert_eq!(lifecycle("", &k, &seq, NOW).origin, "builtin");
+        // pacchetto valido ma senza `lifecycle` (formato precedente)
+        let dir = pack_dir(tmp.path(), 3);
+        assert_eq!(lifecycle(dir.to_str().unwrap(), &k, &seq, NOW).origin, "builtin");
+        // firma non fidata: mai i dati del pacchetto
+        assert_eq!(lifecycle(dir.to_str().unwrap(), &[[0; 32]], &seq, NOW).origin, "builtin");
     }
 }

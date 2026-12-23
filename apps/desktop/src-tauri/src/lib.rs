@@ -646,13 +646,18 @@ async fn security_scan(app: AppHandle, state: State<'_, AppState>, item_id: Stri
     let os = with_vault(&state, |v| Ok(last_scan(v, &item_id)?.inventory.os_release))?;
     let seq_file = app.path().app_data_dir().map_err(err)?.join(secdata::seq_file_name());
     let file = seq_file.clone();
-    let pack = tauri::async_runtime::spawn_blocking(move || secdata::open(&dir, &secdata::trusted_keys(), &file, opskey_vault::now(), &os)).await.map_err(err)?;
+    let (pack, lc) = tauri::async_runtime::spawn_blocking(move || {
+        let keys = secdata::trusted_keys();
+        (secdata::open(&dir, &keys, &file, opskey_vault::now(), &os), secdata::lifecycle(&dir, &keys, &file, opskey_vault::now()))
+    })
+    .await
+    .map_err(err)?;
     let device = device_id(&app);
     let report = with_vault(&state, |v| {
         let scan = last_scan(v, &item_id)?;
         let report = rules_report(&scan, v.register(&item_id).and_then(|r| r.security.as_ref()));
         let now = opskey_vault::now();
-        let eval = opskey_secscan::engine::scan(&scan.inventory, now);
+        let eval = opskey_secscan::engine::scan_with(&scan.inventory, now, &lc);
         let found: Vec<_> = eval.findings.iter().map(opskey_secscan::register::Observed::from).collect();
         let mut used_seq = 0;
         v.update_register(&item_id, |r| {
@@ -682,6 +687,18 @@ async fn security_scan(app: AppHandle, state: State<'_, AppState>, item_id: Stri
 
 /// Registro dei riscontri del server (stato e storia); `null` se non è mai stato analizzato.
 /// Contiene solo dati già ripuliti dalla raccolta e testo scritto dall'utente.
+/// Scheda per componente dell'ultima scansione (`docs/component-card.schema.json`), con il ciclo
+/// di vita del pacchetto dati di `dir` se c'è e le CVE del registro.
+#[tauri::command]
+async fn component_sheet(app: AppHandle, state: State<'_, AppState>, item_id: String, dir: String) -> Res<opskey_secscan::component::Sheet> {
+    let seq_file = app.path().app_data_dir().map_err(err)?.join(secdata::seq_file_name());
+    let lc = tauri::async_runtime::spawn_blocking(move || secdata::lifecycle(&dir, &secdata::trusted_keys(), &seq_file, opskey_vault::now())).await.map_err(err)?;
+    with_vault(&state, |v| {
+        let scan = last_scan(v, &item_id)?;
+        Ok(opskey_secscan::component::sheet(&scan.inventory, v.register(&item_id), &lc, opskey_vault::now()))
+    })
+}
+
 #[tauri::command]
 fn security_register(state: State<AppState>, item_id: String) -> Res<Option<opskey_vault::SecurityRegister>> {
     with_vault(&state, |v| {
@@ -1044,6 +1061,7 @@ pub fn run() {
             server_scan,
             ai::ai_map,
             security_scan,
+            component_sheet,
             security_register,
             security_register_event,
             security_verify,
