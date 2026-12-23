@@ -13,6 +13,42 @@ use crate::pack::{Manifest, PackError, inflate};
 pub const FORMAT: u32 = 1;
 /// Nome del file nel manifest.
 pub const FILE: &str = "lifecycle";
+/// Prodotti compilati da endoflife.date: id dell'inventario, nome mostrato, prodotto sul sito.
+/// Java manca di proposito: `java -version` non dice di quale distribuzione di OpenJDK si tratta
+/// e le date cambiano molto fra fornitori.
+pub const PRODUCTS: &[(&str, &str, &str)] = &[
+    ("os:debian", "Debian", "debian"),
+    ("os:ubuntu", "Ubuntu", "ubuntu"),
+    ("os:rhel", "Red Hat Enterprise Linux", "rhel"),
+    ("os:almalinux", "AlmaLinux", "almalinux"),
+    ("os:rocky", "Rocky Linux", "rocky-linux"),
+    ("os:centos", "CentOS", "centos"),
+    ("os:alpine", "Alpine Linux", "alpine-linux"),
+    ("kernel", "Kernel Linux", "linux"),
+    ("nginx", "nginx", "nginx"),
+    ("apache", "Apache HTTP Server", "apache-http-server"),
+    ("haproxy", "HAProxy", "haproxy"),
+    ("traefik", "Traefik", "traefik"),
+    ("caddy", "Caddy", "caddy"),
+    ("php", "PHP", "php"),
+    ("node", "Node.js", "nodejs"),
+    ("python", "Python", "python"),
+    ("dotnet", ".NET", "dotnet"),
+    ("go", "Go", "go"),
+    ("mysql", "MySQL", "mysql"),
+    ("mariadb", "MariaDB", "mariadb"),
+    ("postgres", "PostgreSQL", "postgresql"),
+    ("redis", "Redis", "redis"),
+    ("mongod", "MongoDB", "mongodb"),
+    ("rabbitmq", "RabbitMQ", "rabbitmq"),
+    ("elasticsearch", "Elasticsearch", "elasticsearch"),
+    ("docker", "Docker Engine", "docker-engine"),
+    ("containerd", "containerd", "containerd"),
+    ("podman", "Podman", "podman"),
+    ("kubectl", "Kubernetes", "kubernetes"),
+    ("openssl", "OpenSSL", "openssl"),
+];
+
 /// Giorni prima della fine supporto da cui un ramo è "in scadenza".
 pub const ENDING_DAYS: u64 = 180;
 

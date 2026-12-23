@@ -23,3 +23,7 @@ kev.json
 epss.csv
   Fonte: EPSS di FIRST, https://www.first.org/epss/ (file epss_scores-2026-12-22.csv.gz).
   Uso libero con attribuzione a FIRST.
+
+eol/php.json, eol/debian.json
+  Fonte: endoflife.date, https://endoflife.date/api/php.json e /api/debian.json (estratti di
+  alcuni rami, scaricati il 2026-12-24). Licenza: MIT, copyright endoflife.date contributors.

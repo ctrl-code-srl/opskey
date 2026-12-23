@@ -8,6 +8,7 @@ use std::path::Path;
 use ed25519_dalek::SigningKey;
 use opskey_secpack::{Options, VALIDITY_SECS, build};
 use opskey_secscan::cve::{ReleaseDb, release_file};
+use opskey_secscan::lifecycle::{FILE, Lifecycle, Limit};
 use opskey_secscan::pack::{PackError, verify_manifest};
 use opskey_vault::{OsRelease, Package, ServerInventory};
 
@@ -131,4 +132,36 @@ fn errori_rumorosi() {
     fs::copy(Path::new(FIXTURES).join("kev.json"), inp.join("kev.json")).unwrap();
     fs::remove_dir_all(inp.join("osv")).unwrap();
     assert!(build(&inp, &tmp.path().join("o"), &test_key(), &opts).unwrap_err().contains("nessun rilascio"));
+}
+
+#[test]
+fn ciclo_di_vita_da_endoflife() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (inp, out) = (tmp.path().join("in"), tmp.path().join("out"));
+    input(&inp);
+    fs::create_dir_all(inp.join("eol")).unwrap();
+    for f in ["php.json", "debian.json"] {
+        fs::copy(Path::new(FIXTURES).join("eol").join(f), inp.join("eol").join(f)).unwrap();
+    }
+    let (m, _) = build(&inp, &out, &test_key(), &Options { now: NOW, seq: Some(5), releases: vec![] }).unwrap();
+    assert!(m.sources.iter().any(|s| s.name == "endoflife.date" && s.license == "MIT"));
+    let e = m.file(FILE).unwrap();
+    let lc = Lifecycle::load(&m, &fs::read(out.join(format!("files/{}.gz", e.sha256))).unwrap()).unwrap();
+    assert_eq!(lc.products.keys().collect::<Vec<_>>(), ["os:debian", "php"]);
+    let php = &lc.products["php"];
+    assert_eq!(php.cycles.iter().map(|c| c.cycle.as_str()).collect::<Vec<_>>(), ["8.4", "8.3", "7.4"]);
+    assert_eq!((php.cycles[0].latest.as_str(), &php.cycles[0].eol, &php.cycles[0].support), ("8.4.29", &Limit::Date("2028-12-31".into()), &Some(Limit::Date("2026-12-31".into()))));
+    let (_, c) = lc.find("os:debian", "12").unwrap();
+    assert_eq!(c.eol, Limit::Date("2028-06-30".into()));
+    // senza cartella eol/ il pacchetto resta quello di prima
+    let inp2 = tmp.path().join("in2");
+    input(&inp2);
+    let (m2, _) = build(&inp2, &tmp.path().join("out2"), &test_key(), &Options { now: NOW, seq: Some(5), releases: vec![] }).unwrap();
+    assert!(m2.file(FILE).is_none());
+}
+
+#[test]
+fn rami_con_booleani_e_numeri() {
+    let c = opskey_secpack::endoflife_cycles(br#"[{"cycle":7.4,"eol":true,"latest":"7.4.33"},{"cycle":"8","eol":false},{"cycle":"x","eol":null}]"#).unwrap();
+    assert_eq!(c.iter().map(|c| (c.cycle.as_str(), c.eol.clone())).collect::<Vec<_>>(), [("8", Limit::Flag(false)), ("7.4", Limit::Flag(true))]);
 }

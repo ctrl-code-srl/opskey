@@ -1,0 +1,29 @@
+[
+ {
+  "cycle": "8.4",
+  "releaseDate": "2024-11-21",
+  "eol": "2028-12-31",
+  "latest": "8.4.29",
+  "latestReleaseDate": "2026-12-17",
+  "lts": false,
+  "support": "2026-12-31"
+ },
+ {
+  "cycle": "8.3",
+  "releaseDate": "2023-11-23",
+  "eol": "2027-12-31",
+  "latest": "8.3.38",
+  "latestReleaseDate": "2026-12-17",
+  "lts": false,
+  "support": "2025-12-31"
+ },
+ {
+  "cycle": "7.4",
+  "releaseDate": "2019-11-28",
+  "eol": "2022-11-28",
+  "latest": "7.4.33",
+  "latestReleaseDate": "2022-11-03",
+  "lts": false,
+  "support": "2021-11-28"
+ }
+]

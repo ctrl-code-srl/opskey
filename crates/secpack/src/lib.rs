@@ -21,6 +21,7 @@ use std::time::UNIX_EPOCH;
 
 use ed25519_dalek::{Signer, SigningKey};
 use opskey_secscan::cve::{CveInfo, Entry, KeyBy, ReleaseDb, Scheme, release_file};
+use opskey_secscan::lifecycle::{self, Cycle, Lifecycle, Limit, Product};
 use opskey_secscan::pack::{self, FORMAT, FileEntry, Manifest, SIGN_LABEL, hex};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -507,24 +508,40 @@ pub fn build(input: &Path, out: &Path, key: &SigningKey, opts: &Options) -> Res<
     fs::create_dir_all(&files_dir).map_err(|e| format!("{}: {e}", files_dir.display()))?;
     let mut entries = Vec::new();
     let mut written = Vec::new();
-    for db in &dbs {
-        let json = serde_json::to_vec(db).map_err(|e| e.to_string())?;
+    let mut put = |name: String, json: &[u8]| -> Res<usize> {
         let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-        enc.write_all(&json).map_err(|e| e.to_string())?;
+        enc.write_all(json).map_err(|e| e.to_string())?;
         let gz = enc.finish().map_err(|e| e.to_string())?;
         if gz.len() > pack::MAX_FILE || json.len() > pack::MAX_INFLATED {
-            return Err(format!("{}: {} byte compressi, {} decompressi: oltre i limiti del formato", db.release, gz.len(), json.len()));
+            return Err(format!("{name}: {} byte compressi, {} decompressi: oltre i limiti del formato", gz.len(), json.len()));
         }
         let sha = hex(&Sha256::digest(&gz));
         fs::write(files_dir.join(format!("{sha}.gz")), &gz).map_err(|e| e.to_string())?;
-        entries.push(FileEntry { name: release_file(&db.release), sha256: sha, size: gz.len() as u64 });
+        entries.push(FileEntry { name, sha256: sha, size: gz.len() as u64 });
+        Ok(gz.len())
+    };
+    // ciclo di vita: facoltativo, i client vecchi ignorano il file e quelli nuovi senza file usano la tabella inclusa
+    let eol_dir = input.join("eol");
+    if eol_dir.is_dir() {
+        let lc = read_lifecycle(&eol_dir)?;
+        if !lc.products.is_empty() {
+            let json = serde_json::to_vec(&lc).map_err(|e| e.to_string())?;
+            // il client rilegge con le sue regole
+            Lifecycle::parse(&json).map_err(|e| format!("lifecycle non valido: {e}"))?;
+            put(lifecycle::FILE.into(), &json)?;
+            sources.push(pack::Source { name: "endoflife.date".into(), license: "MIT".into(), url: "https://endoflife.date".into(), fetched_at: mtime(&eol_dir) });
+        }
+    }
+    for db in &dbs {
+        let json = serde_json::to_vec(db).map_err(|e| e.to_string())?;
+        let gz_len = put(release_file(&db.release), &json)?;
         written.push(Written {
             release: db.release.clone(),
             packages: db.packages.len(),
             entries: db.packages.values().map(Vec::len).sum(),
             cves: db.cves.len(),
             json_bytes: json.len(),
-            gz_bytes: gz.len(),
+            gz_bytes: gz_len,
         });
     }
     let manifest = Manifest {
@@ -543,6 +560,46 @@ pub fn build(input: &Path, out: &Path, key: &SigningKey, opts: &Options) -> Res<
     fs::write(out.join("manifest.json"), &bytes).map_err(|e| e.to_string())?;
     fs::write(out.join("manifest.sig"), sig.to_bytes()).map_err(|e| e.to_string())?;
     Ok((manifest, written))
+}
+
+/// Legge `eol/<prodotto>.json` (risposte di `https://endoflife.date/api/<prodotto>.json`) per i
+/// prodotti di [`lifecycle::PRODUCTS`]; un prodotto senza file manca dal pacchetto.
+pub fn read_lifecycle(dir: &Path) -> Res<Lifecycle> {
+    let mut lc = Lifecycle { format: lifecycle::FORMAT, ..Default::default() };
+    for (id, name, slug) in lifecycle::PRODUCTS {
+        let path = dir.join(format!("{slug}.json"));
+        if !path.is_file() {
+            continue;
+        }
+        let cycles = endoflife_cycles(&fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?).map_err(|e| format!("{}: {e}", path.display()))?;
+        lc.products.insert((*id).into(), Product { name: (*name).into(), slug: (*slug).into(), cycles });
+    }
+    Ok(lc)
+}
+
+/// Rami di una risposta di endoflife.date, dal più recente. `support` e `eol` possono essere
+/// una data o un booleano; il ramo può essere un numero.
+pub fn endoflife_cycles(json: &[u8]) -> Res<Vec<Cycle>> {
+    let list: Vec<serde_json::Value> = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+    let limit = |v: Option<&serde_json::Value>| match v {
+        Some(serde_json::Value::String(d)) if lifecycle::valid_date(d) => Some(Limit::Date(d.clone())),
+        Some(serde_json::Value::Bool(b)) => Some(Limit::Flag(*b)),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for c in &list {
+        let cycle = match c.get("cycle") {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Number(n)) => n.to_string(),
+            _ => continue,
+        };
+        // senza data di fine il ramo non si valuta: meglio sconosciuto che "supportato"
+        let Some(eol) = limit(c.get("eol")) else { continue };
+        let latest = c.get("latest").and_then(|v| v.as_str()).unwrap_or("").chars().take(40).collect();
+        out.push(Cycle { cycle: cycle.chars().take(40).collect(), support: limit(c.get("support")), eol, latest });
+    }
+    out.sort_by(|a, b| lifecycle::numbers(&b.cycle).cmp(&lifecycle::numbers(&a.cycle)).then_with(|| a.cycle.cmp(&b.cycle)));
+    Ok(out)
 }
 
 fn read_epss(input: &Path) -> Res<(String, PathBuf)> {

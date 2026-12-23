@@ -80,6 +80,9 @@ New-Item -ItemType Directory -Force "$d\input\osv\Debian" | Out-Null
 Invoke-WebRequest https://storage.googleapis.com/osv-vulnerabilities/Debian/all.zip -OutFile "$d\input\osv\Debian\all.zip"
 Invoke-WebRequest https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json -OutFile "$d\input\kev.json"
 Invoke-WebRequest https://epss.empiricalsecurity.com/epss_scores-current.csv.gz -OutFile "$d\input\epss.csv.gz"
+# facoltativo: ciclo di vita (file `lifecycle`), un file per prodotto di `lifecycle::PRODUCTS`
+New-Item -ItemType Directory -Force "$d\input\eol" | Out-Null
+foreach ($p in "debian","ubuntu","php","python","nodejs","nginx") { Invoke-WebRequest "https://endoflife.date/api/$p.json" -OutFile "$d\input\eol\$p.json" }
 
 # keygen stampa la chiave pubblica e non sovrascrive un file esistente
 $env:OPSKEY_SECPACK_DEV_KEY = cargo run --release -q -p opskey-secpack -- keygen "$d\chiave-di-prova"
@@ -199,6 +202,45 @@ Come le scrive il compilatore oggi (Debian e Ubuntu, `crates/secpack`):
   fuzzing per un guadagno non misurato; SQLite o zstd porterebbero codice C nella build.
 - Il JSON resta leggibile: chiunque ricostruisce il pacchetto con `opskey-secpack` e confronta.
 - Se S6 misurasse tempi o dimensioni inaccettabili si cambia formato con `format: 2`.
+
+## File del ciclo di vita: `lifecycle` (facoltativo)
+
+Date di fine supporto e ultima versione per ramo, compilate da
+[endoflife.date](https://endoflife.date) (licenza MIT, "Copyright endoflife.date contributors";
+in `sources` con `license: "MIT"`). Il compilatore non scarica nulla: legge
+`<input>/eol/<prodotto>.json`, cioè le risposte di `https://endoflife.date/api/<prodotto>.json`,
+per i prodotti di `lifecycle::PRODUCTS` (`crates/secscan/src/lifecycle.rs`) che trova. Senza la
+cartella `eol/` il file non c'è.
+
+```json
+{
+  "format": 1,
+  "products": {
+    "php": { "name": "PHP", "slug": "php", "cycles": [
+      { "cycle": "8.4", "support": "2026-12-31", "eol": "2028-12-31", "latest": "8.4.29" },
+      { "cycle": "7.4", "eol": true, "latest": "7.4.33" }
+    ] },
+    "os:debian": { "name": "Debian", "slug": "debian", "cycles": [ { "cycle": "12", "support": "2026-07-11", "eol": "2028-06-30", "latest": "12.15" } ] }
+  }
+}
+```
+
+| Campo | Significato |
+|---|---|
+| chiave di `products` | id dell'inventario: id del componente (`php`, `node`, `postgres`, `kernel`…) o `os:<ID di os-release>` |
+| `cycles` | dal ramo più recente; un ramo senza `eol` utilizzabile non entra (meglio "sconosciuto" che "supportato") |
+| `support` | fine del supporto attivo; assente se il prodotto non la distingue |
+| `eol` | fine degli aggiornamenti di sicurezza: data `AAAA-MM-GG`, `true` (finito, data non nota), `false` (nessuna fine annunciata). Per le distribuzioni è il campo `eol` del sito, senza il supporto a pagamento (`extendedSupport`: ESM di Ubuntu, ELTS di Debian) |
+| `latest` | ultima versione del ramo; vuota se non nota |
+
+Il client rifiuta un `format` diverso da 1 e date non nel formato `AAAA-MM-GG`.
+
+**Retrocompatibilità.** È un file in più nel manifest: i client che non lo conoscono lo ignorano
+(cercano solo `cve/<rilascio>`), `format` del manifest non cambia. Un client nuovo con un pacchetto
+che non ha `lifecycle` (o senza pacchetto) usa la tabella inclusa `crates/secscan/data/eol.json`:
+solo la data di fine per ramo, niente ultima versione. La tabella resta come ripiego perché le
+regole EOL devono funzionare anche senza pacchetto (è facoltativo e oggi non ancora pubblicato);
+si potrà togliere quando il pacchetto sarà distribuito a tutti.
 
 ## Corrispondenza (client)
 
