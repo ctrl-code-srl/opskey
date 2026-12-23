@@ -555,10 +555,12 @@ scansione nella voce del server può essere l'unica copia.
 
 **Un'app v3 davanti a un registro.** Un client v3 non apre un vault v4 (header),
 ma nel sync cloud può ricevere da un dispositivo v4 una busta
-`security_register`: per lui è un contenuto sconosciuto, la segnala come voce
-illeggibile e non la tocca. Non si può cambiare un client già rilasciato; lato
-v4 non serve nessuna azione: le buste restano valide e il v3 non le
-sovrascrive. Il caso si chiude aggiornando l'app su tutti i dispositivi.
+`security_register`: per lui è un contenuto non valido, la rifiuta e il suo
+giro di sync si ferma con un errore, senza scrivere nulla. Nella sync a
+cartella la vede come voce illeggibile, la segnala e non la tocca. Non si può
+cambiare un client già rilasciato; lato v4 non serve nessuna azione: le buste
+restano valide e il v3 non le sovrascrive. Il caso si chiude aggiornando l'app
+su tutti i dispositivi.
 
 Un'app v3 rifiuta un v4 con `versione del vault non supportata: 4`, con
 l'invito ad aggiornare l'app, senza toccare file. Questa versione rifiuta allo
