@@ -175,6 +175,14 @@ elif h rpm; then
   echo '#manager rpm'
   tl rpm -qa --qf '%{NAME}\t%{EPOCH}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{VENDOR}\n' 2>/dev/null; echo "#rc $?"
 else echo '#manager none'; fi
+# origine apt dei pacchetti dei componenti: sorgenti con la loro origine (`o=`), poi la policy di ognuno
+if [ -s /var/lib/dpkg/status ] && h apt-cache && h dpkg-query; then
+  s aptorigin
+  t apt-cache policy 2>/dev/null | grep -E '^ *-?[0-9]+ [^ ]+/|^ +release ' | head -n 300
+  for p in $(t dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' nginx nginx-core apache2 haproxy caddy 'php*-fpm' 'php*-cli' 'php*-common' nodejs python3 'python3.*-minimal' 'openjdk*-jre-headless' 'mariadb-server*' 'mysql*-server*' 'postgresql-1*' postgresql redis-server 'mongodb*-server' mongodb-org-server rabbitmq-server elasticsearch docker-ce docker.io containerd.io containerd podman openssh-server openssl certbot fail2ban netbird wireguard-tools "linux-image-$(uname -r)" 2>/dev/null | awk '$1=="ii"{print $2}' | head -n 40); do
+    echo "#pkg $p"; t apt-cache policy "$p" 2>/dev/null | head -n 30
+  done
+fi
 "####;
 
 /// Uscita massima letta dal server.
@@ -582,7 +590,61 @@ pub fn parse(out: &str) -> ServerInventory {
     if sec.contains_key("pkgs") {
         inv.facts.insert("packages".into(), outcome);
     }
+    inv.facts.extend(apt_origins(&lines("aptorigin")));
     inv
+}
+
+/// Fatti `origin.<pacchetto>` (`opskey_secscan::component::ORIGIN_FACT`) dalla sezione
+/// `aptorigin`: origini (`o=` del Release) dei repository che offrono la versione installata.
+/// Nessun repository = assente; una sorgente di cui non si conosce l'origine = sconosciuto.
+fn apt_origins(lines: &[&str]) -> BTreeMap<String, Fact> {
+    // "500 http://deb.debian.org/debian bookworm/main amd64 Packages" → origine della riga `release` seguente
+    let mut table: BTreeMap<&str, String> = BTreeMap::new();
+    let mut last: Option<&str> = None;
+    let mut out = BTreeMap::new();
+    let mut pkg: Option<(String, bool, Vec<Option<String>>)> = None;
+    fn source(l: &str) -> Option<&str> {
+        let (prio, rest) = l.trim().split_once(' ')?;
+        (prio.parse::<i32>().is_ok() && rest.split_whitespace().next()?.contains('/')).then(|| rest.trim())
+    }
+    let finish = |p: Option<(String, bool, Vec<Option<String>>)>, out: &mut BTreeMap<String, Fact>| {
+        let Some((name, _, list)) = p else { return };
+        let fact = if list.is_empty() {
+            Fact::Absent
+        } else if list.iter().any(Option::is_none) {
+            Fact::Unknown
+        } else {
+            let set: BTreeSet<String> = list.into_iter().flatten().collect();
+            Fact::Value(clean(&set.into_iter().collect::<Vec<_>>().join(","), 200))
+        };
+        out.insert(format!("{}{}", opskey_secscan::component::ORIGIN_FACT, clean(&name, 100)), fact);
+    };
+    for l in lines {
+        if let Some(name) = l.strip_prefix("#pkg ") {
+            finish(pkg.take(), &mut out);
+            pkg = Some((name.trim().to_string(), false, Vec::new()));
+        } else if let Some((_, in_installed, list)) = pkg.as_mut() {
+            let t = l.trim();
+            if let Some(rest) = t.strip_prefix("*** ") {
+                *in_installed = !rest.is_empty();
+            } else if let Some(src) = source(l) {
+                if *in_installed && src != "/var/lib/dpkg/status" {
+                    list.push(table.get(src).cloned());
+                }
+            } else if t.split_whitespace().count() == 2 {
+                // un'altra versione della tabella
+                *in_installed = false;
+            }
+        } else if let Some(rel) = l.trim().strip_prefix("release ") {
+            if let (Some(src), Some(o)) = (last, rel.split(',').find_map(|kv| kv.strip_prefix("o="))) {
+                table.insert(src, o.to_string());
+            }
+        } else {
+            last = source(l);
+        }
+    }
+    finish(pkg, &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -873,6 +935,60 @@ mod golden {
             let json = serde_json::to_vec(&inv).unwrap().len();
             println!("{name}: {} pacchetti, {} byte di uscita, {json} byte di inventario", inv.packages.len(), out.len());
             assert!(json < MAX_PACKAGES_JSON);
+        }
+    }
+
+    #[test]
+    fn origine_apt() {
+        let out = "### opskey:aptorigin
+ 500 http://deb.debian.org/debian bookworm/main amd64 Packages
+     release v=12.8,o=Debian,a=stable,n=bookworm,l=Debian,c=main,b=amd64
+ 500 https://packages.sury.org/php bookworm/main amd64 Packages
+     release o=deb.sury.org,a=bookworm,n=bookworm,l=deb.sury.org,c=main,b=amd64
+ 500 http://mirror.example/debian-security bookworm-security/main amd64 Packages
+#pkg php8.3-fpm
+php8.3-fpm:
+  Installed: 8.3.14-1+0~20241122.43+debian12~1.gbp2bdb1c
+  Candidate: 8.3.14-1+0~20241122.43+debian12~1.gbp2bdb1c
+  Version table:
+ *** 8.3.14-1+0~20241122.43+debian12~1.gbp2bdb1c 500
+        500 https://packages.sury.org/php bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+#pkg nginx
+nginx:
+  Installed: 1.22.1-9
+  Candidate: 1.22.1-9+deb12u1
+  Version table:
+     1.22.1-9+deb12u1 500
+        500 https://packages.sury.org/php bookworm/main amd64 Packages
+ *** 1.22.1-9 500
+        500 http://deb.debian.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+#pkg myapp
+myapp:
+  Installed: 1.0
+  Candidate: 1.0
+  Version table:
+ *** 1.0 100
+        100 /var/lib/dpkg/status
+#pkg openssl
+openssl:
+  Installed: 3.0.15-1~deb12u1
+  Version table:
+ *** 3.0.15-1~deb12u1 500
+        500 http://mirror.example/debian-security bookworm-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+";
+        let inv = parse(out);
+        let o = |p: &str| inv.fact(&format!("origin.{p}"));
+        assert_eq!(o("php8.3-fpm"), Fact::Value("deb.sury.org".into()));
+        assert_eq!(o("nginx"), Fact::Value("Debian".into()));
+        assert_eq!(o("myapp"), Fact::Absent);
+        assert_eq!(o("openssl"), Fact::Unknown, "sorgente senza riga release");
+        // ogni componente con pacchetti dpkg è nella sonda
+        let probe = SCRIPT.lines().find(|l| l.contains("for p in $(t dpkg-query")).unwrap();
+        for (id, pats) in opskey_secscan::component::PACKAGES {
+            assert!(pats.iter().any(|p| probe.contains(&format!(" {p} ")) || probe.contains(&format!(" '{p}' "))), "{id} manca nella sonda aptorigin");
         }
     }
 }

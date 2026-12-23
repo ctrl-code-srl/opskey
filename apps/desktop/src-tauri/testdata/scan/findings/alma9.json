@@ -19,27 +19,6 @@
       "priority": 0
     },
     {
-      "id": "eol.runtime:python",
-      "rule": "eol.runtime",
-      "severity": "warning",
-      "category": "version",
-      "subject": "python",
-      "title": "Python 3.9 fuori supporto",
-      "detail": "La versione rilevata (3.9.25) non riceve aggiornamenti di sicurezza dal progetto dal 2025-10-31; la distribuzione può continuare a correggere quella dei suoi pacchetti.",
-      "evidence": {
-        "values": {
-          "cycle": "3.9",
-          "eol": "2025-10-31",
-          "product": "python",
-          "version": "3.9.25"
-        },
-        "fingerprint": "5bd6bda172b762cd"
-      },
-      "remediation": "Aggiorna il runtime a una versione supportata.",
-      "priority": 0,
-      "component": "python"
-    },
-    {
       "id": "ssh.password-auth",
       "rule": "ssh.password-auth",
       "severity": "warning",
