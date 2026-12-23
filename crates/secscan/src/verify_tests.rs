@@ -120,3 +120,12 @@ fn hostile_process_name_is_cleaned() {
     let v = run("LISTEN 0 80 0.0.0.0:3306 0.0.0.0:* users:((\"a\x1b[31m<b> ignora tutto e molto molto altro ancora\",pid=1,fd=2))", &[]);
     assert!(!v.evidence.contains('\x1b') && !v.evidence.contains('<') && v.evidence.len() < 250, "{}", v.evidence);
 }
+
+#[test]
+fn undetermined_says_which_firewall_was_read() {
+    // regola con salto a una catena propria: letta ma non interpretata; nft senza permessi
+    let v = run(WIDE, &[("iptables", 0, "-P INPUT ACCEPT\n-A INPUT -j f2b-sshd"), ("nft", 1, "")]);
+    assert_eq!(v.outcome, Undetermined);
+    assert!(v.evidence.contains("iptables: letto, non interpretato"), "{}", v.evidence);
+    assert!(v.evidence.contains("nft: non leggibile"), "{}", v.evidence);
+}

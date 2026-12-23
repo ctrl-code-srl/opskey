@@ -373,7 +373,20 @@ pub fn judge(out: &str, port: u16, udp: bool, probe: Option<Probe>) -> Verdict {
                         VerifyOutcome::StillPresent
                     }
                     Rules::Unknown => {
-                        text += "; non si può stabilire se il firewall la filtra (regole non leggibili senza root o non interpretate)";
+                        // distingue "non letto" (permessi) da "letto ma non interpretato" (regole complesse)
+                        let state = |rc: Option<i32>| match rc {
+                            Some(0) => "letto, non interpretato",
+                            Some(127) | None => "assente",
+                            Some(_) => "non leggibile",
+                        };
+                        let what: Vec<String> = ["ufw", "firewalld", "iptables", "nft"]
+                            .iter()
+                            .map(|n| (n, state(s.get(n).map(|x| x.0))))
+                            .filter(|x| x.1 != "assente")
+                            .map(|(n, st)| format!("{n}: {st}"))
+                            .collect();
+                        let what = if what.is_empty() { "nessun firewall trovato".to_string() } else { what.join(", ") };
+                        text += &format!("; non si può stabilire se il firewall la filtra ({what})");
                         VerifyOutcome::Undetermined
                     }
                 };
