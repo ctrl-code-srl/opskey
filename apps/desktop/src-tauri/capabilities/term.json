@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "term",
+  "description": "Finestre dei terminali staccati (term-*): eventi per lo stato del vault, appunti in lettura per incollare, dialoghi per le conferme dell'assistente e per caricare/scaricare dalla colonna SFTP. Niente controllo delle finestre: chiusura e riaggancio passano dal backend.",
+  "windows": ["term-*"],
+  "permissions": [
+    "core:event:default",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    "dialog:allow-ask",
+    "clipboard-manager:allow-read-text"
+  ]
+}

@@ -21,10 +21,10 @@ use russh::ChannelMsg;
 use russh_sftp::client::SftpSession;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use opskey_vault::{Item, Node, Settings, SshKey, TunnelDef, Vault};
 
-use term::{Session, SshInput};
+use term::{Output, Session, SshInput};
 
 type Res<T> = Result<T, String>;
 
@@ -119,6 +119,7 @@ async fn vault_create(app: AppHandle, state: State<'_, AppState>, password: Stri
     let dir = vault_dir(&app)?;
     let v = tauri::async_runtime::spawn_blocking(move || Vault::create(&dir, &password)).await.map_err(err)?.map_err(err)?;
     *state.vault.lock().unwrap() = Some(v);
+    let _ = app.emit("vault-state", true);
     Ok(())
 }
 
@@ -148,6 +149,7 @@ async fn vault_unlock(app: AppHandle, state: State<'_, AppState>, password: Stri
     notices.extend(synced);
     notices.extend(v.open_warnings().iter().cloned());
     *state.vault.lock().unwrap() = Some(v);
+    let _ = app.emit("vault-state", true);
     Ok(notices)
 }
 
@@ -170,6 +172,8 @@ fn vault_lock(app: AppHandle, state: State<AppState>) {
     clear_clipboard(&app, None);
     // terminali, SFTP e tunnel restano aperti: sono già autenticati e non leggono più il vault
     state.vault.lock().unwrap().take();
+    // le finestre dei terminali staccati si nascondono anche loro (`vault-state`)
+    let _ = app.emit("vault-state", false);
 }
 
 #[tauri::command]
@@ -497,10 +501,11 @@ async fn term_open_ssh(app: AppHandle, state: State<'_, AppState>, item_id: Stri
     let (mut rd, wr) = ch.split();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SshInput>();
     let id = opskey_vault::new_id();
+    let out = Output::new(on_data);
     {
         let mut terms = state.terms.lock().unwrap();
         ensure_unlocked(&state)?;
-        terms.insert(id.clone(), Session::Ssh(tx));
+        terms.insert(id.clone(), Session::Ssh(tx, out.clone()));
     }
     let id2 = id.clone();
     let item_id2 = item_id.clone();
@@ -520,14 +525,14 @@ async fn term_open_ssh(app: AppHandle, state: State<'_, AppState>, item_id: Stri
                 },
                 msg = rd.wait() => match msg {
                     Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                        if !term::send(&on_data, data.to_vec()) { break }
+                        out.lock().unwrap().push(data.to_vec());
                     }
                     Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) | None => break,
                     _ => {}
                 },
             }
         }
-        term::send(&on_data, b"\r\n\x1b[2m[connessione chiusa]\x1b[0m\r\n".to_vec());
+        out.lock().unwrap().push(b"\r\n\x1b[2m[connessione chiusa]\x1b[0m\r\n".to_vec());
         remove_term(&app, &id2);
     });
     Ok(id)
@@ -630,6 +635,47 @@ fn term_close(state: State<AppState>, id: String) {
     if let Some(s) = state.terms.lock().unwrap().remove(&id) {
         s.close();
     }
+}
+
+/// Collega una sessione già aperta alla finestra che chiama (scheda staccata o riagganciata):
+/// la shell resta la stessa, il primo messaggio su `on_data` è la coda dell'uscita recente.
+#[tauri::command]
+fn term_attach(state: State<AppState>, id: String, on_data: Channel<InvokeResponseBody>) -> Res<()> {
+    let out = state.terms.lock().unwrap().get(&id).ok_or("sessione chiusa")?.out().clone();
+    out.lock().unwrap().attach(on_data);
+    Ok(())
+}
+
+/// Etichetta della finestra di una scheda staccata; la capability `term` vale per `term-*`.
+fn term_window(tab: &str) -> Res<String> {
+    if tab.is_empty() || !tab.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("scheda non valida".into());
+    }
+    Ok(format!("term-{tab}"))
+}
+
+/// Apre la scheda `tab` in una finestra sua, o porta davanti quella già aperta. `query` porta
+/// sessione e dati della scheda alla pagina (`DetachedTerm.vue`). Async: creare una finestra
+/// in un comando sincrono blocca il ciclo degli eventi su Windows.
+#[tauri::command]
+async fn term_detach(app: AppHandle, tab: String, title: String, query: String) -> Res<()> {
+    let label = term_window(&tab)?;
+    if let Some(w) = app.get_webview_window(&label) {
+        return w.set_focus().map_err(err);
+    }
+    let url = tauri::WebviewUrl::App(format!("index.html?{query}").into());
+    tauri::WebviewWindowBuilder::new(&app, label, url).title(format!("{title} — OpsKey")).inner_size(960.0, 620.0).min_inner_size(480.0, 320.0).build().map_err(err)?;
+    Ok(())
+}
+
+/// Chiude la finestra della scheda `tab`: la sessione non si chiude, torna alla principale
+/// (vedi `on_window_event`).
+#[tauri::command]
+async fn term_undetach(app: AppHandle, tab: String) -> Res<()> {
+    if let Some(w) = app.get_webview_window(&term_window(&tab)?) {
+        w.destroy().map_err(err)?;
+    }
+    Ok(())
 }
 
 // ---------- sftp ----------
@@ -791,6 +837,18 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|w, ev| {
+            if !matches!(ev, WindowEvent::Destroyed) {
+                return;
+            }
+            if w.label() == "main" {
+                // la principale chiusa è l'uscita dall'app: chiude anche le finestre staccate
+                w.app_handle().exit(0);
+            } else if let Some(tab) = w.label().strip_prefix("term-") {
+                // chiudere una finestra staccata riaggancia la scheda, la sessione resta viva
+                let _ = w.emit_to("main", "term-reattach", tab);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             vault_status,
             vault_create,
@@ -834,6 +892,9 @@ pub fn run() {
             term_write,
             term_resize,
             term_close,
+            term_attach,
+            term_detach,
+            term_undetach,
             sftp_open,
             sftp_list,
             sftp_download,

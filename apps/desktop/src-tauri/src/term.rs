@@ -1,8 +1,10 @@
 //! Sessioni di terminale: shell locali (PowerShell, cmd, Git Bash, WSL...) via PTY
 //! e shell remote via SSH. L'output va al frontend su un `Channel` come byte grezzi.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::Serialize;
@@ -11,8 +13,65 @@ use tokio::sync::mpsc::UnboundedSender;
 
 pub enum Session {
     /// `_kube`: file per `KUBECONFIG`, cancellato quando la sessione viene rilasciata.
-    Local { writer: Box<dyn Write + Send>, master: Box<dyn MasterPty + Send>, child: Box<dyn Child + Send + Sync>, _kube: Option<crate::kube::KubeFile> },
-    Ssh(UnboundedSender<SshInput>),
+    Local { writer: Box<dyn Write + Send>, master: Box<dyn MasterPty + Send>, child: Box<dyn Child + Send + Sync>, out: Sink, _kube: Option<crate::kube::KubeFile> },
+    Ssh(UnboundedSender<SshInput>, Sink),
+}
+
+/// Uscita di una sessione, condivisa fra chi la produce e `term_attach`.
+pub type Sink = Arc<Mutex<Output>>;
+
+/// Byte di uscita tenuti per ridisegnare lo schermo quando la scheda cambia finestra.
+const TAIL_MAX: usize = 256 * 1024;
+
+/// Coda delle ultime uscite di una sessione. Contiene quello che il terminale ha già mostrato
+/// (come lo scrollback di xterm nella webview), mai input digitato che la shell non ha ripetuto.
+#[derive(Default)]
+pub struct Tail {
+    buf: VecDeque<u8>,
+    cut: bool,
+}
+
+impl Tail {
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.buf.extend(bytes);
+        if self.buf.len() > TAIL_MAX {
+            self.buf.drain(..self.buf.len() - TAIL_MAX);
+            self.cut = true;
+        }
+    }
+
+    /// Da rimandare a un terminale nuovo. Se l'inizio è stato tagliato riparte dalla prima riga
+    /// intera, per non cominciare a metà di una sequenza di escape o di un carattere UTF-8.
+    pub fn replay(&self) -> Vec<u8> {
+        let skip = if self.cut { self.buf.iter().position(|&b| b == b'\n').map_or(self.buf.len(), |i| i + 1) } else { 0 };
+        self.buf.iter().skip(skip).copied().collect()
+    }
+}
+
+pub struct Output {
+    ch: Option<Channel<InvokeResponseBody>>,
+    tail: Tail,
+}
+
+impl Output {
+    pub fn new(ch: Channel<InvokeResponseBody>) -> Sink {
+        Arc::new(Mutex::new(Output { ch: Some(ch), tail: Tail::default() }))
+    }
+
+    /// Conserva e manda alla finestra collegata. Una finestra chiusa non ferma la sessione:
+    /// l'uscita resta nella coda finché un'altra non si collega.
+    pub fn push(&mut self, bytes: Vec<u8>) {
+        self.tail.push(&bytes);
+        if self.ch.as_ref().is_some_and(|ch| !send(ch, bytes)) {
+            self.ch = None;
+        }
+    }
+
+    /// Sposta l'uscita su `ch`: il primo messaggio è sempre la coda (anche vuota), poi i dati nuovi.
+    /// Tutto sotto lo stesso lock di `push`, quindi niente byte persi o doppi nel passaggio.
+    pub fn attach(&mut self, ch: Channel<InvokeResponseBody>) {
+        self.ch = send(&ch, self.tail.replay()).then_some(ch);
+    }
 }
 
 pub enum SshInput {
@@ -25,7 +84,7 @@ impl Session {
     pub fn write(&mut self, data: &[u8]) -> Result<(), String> {
         match self {
             Session::Local { writer, .. } => writer.write_all(data).and_then(|_| writer.flush()).map_err(|e| e.to_string()),
-            Session::Ssh(tx) => tx.send(SshInput::Data(data.to_vec())).map_err(|_| "sessione chiusa".into()),
+            Session::Ssh(tx, _) => tx.send(SshInput::Data(data.to_vec())).map_err(|_| "sessione chiusa".into()),
         }
     }
 
@@ -34,7 +93,7 @@ impl Session {
             Session::Local { master, .. } => {
                 let _ = master.resize(size(cols, rows));
             }
-            Session::Ssh(tx) => {
+            Session::Ssh(tx, _) => {
                 let _ = tx.send(SshInput::Resize(cols.into(), rows.into()));
             }
         }
@@ -45,9 +104,15 @@ impl Session {
             Session::Local { mut child, .. } => {
                 let _ = child.kill();
             }
-            Session::Ssh(tx) => {
+            Session::Ssh(tx, _) => {
                 let _ = tx.send(SshInput::Close);
             }
+        }
+    }
+
+    pub fn out(&self) -> &Sink {
+        match self {
+            Session::Local { out, .. } | Session::Ssh(_, out) => out,
         }
     }
 }
@@ -163,22 +228,17 @@ pub fn spawn_local(
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let out = Output::new(out);
+    let sink = out.clone();
     std::thread::spawn(move || {
         let mut buf = vec![0u8; 16 * 1024];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if !send(&out, buf[..n].to_vec()) {
-                        break;
-                    }
-                }
-            }
+        while let Ok(n @ 1..) = reader.read(&mut buf) {
+            sink.lock().unwrap().push(buf[..n].to_vec());
         }
-        send(&out, b"\r\n\x1b[2m[processo terminato]\x1b[0m\r\n".to_vec());
+        sink.lock().unwrap().push(b"\r\n\x1b[2m[processo terminato]\x1b[0m\r\n".to_vec());
         on_exit();
     });
-    Ok(Session::Local { writer, master: pair.master, child, _kube: kube })
+    Ok(Session::Local { writer, master: pair.master, child, out, _kube: kube })
 }
 
 #[cfg(test)]
@@ -187,5 +247,21 @@ mod tests {
     fn parses_utf16_wsl_list() {
         let raw: Vec<u8> = "\u{feff}Ubuntu\r\nDebian\r\n\r\n".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
         assert_eq!(super::parse_wsl_list(&raw), vec!["Ubuntu", "Debian"]);
+    }
+
+    #[test]
+    fn tail_keeps_the_end_from_a_whole_line() {
+        let mut t = super::Tail::default();
+        t.push(b"uno\r\ndue");
+        assert_eq!(t.replay(), b"uno\r\ndue");
+        // oltre il limite si perde l'inizio e si riparte dopo il primo a capo rimasto
+        t.push(&vec![b'x'; super::TAIL_MAX - 4]);
+        t.push(b"\nfine");
+        let r = t.replay();
+        assert!(r.len() < super::TAIL_MAX && r.ends_with(b"fine"));
+        assert_eq!(r, b"fine");
+        // nessun a capo nella parte rimasta: meglio niente che una sequenza tagliata
+        t.push(&vec![b'y'; super::TAIL_MAX]);
+        assert!(t.replay().is_empty());
     }
 }
