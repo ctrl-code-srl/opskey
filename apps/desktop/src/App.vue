@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { listen } from "@tauri-apps/api/event";
 import { FolderLock, Lock, Server, Settings, SquareTerminal } from "lucide-vue-next";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import JobsPopup from "@/components/JobsPopup.vue";
@@ -38,6 +39,8 @@ onBeforeUnmount(() => {
   clearInterval(timer);
 });
 watch(() => app.unlocked, touch);
+// attività nelle finestre dei terminali staccati (DetachedTerm.vue)
+void listen("term-activity", touch);
 
 // conferma della copia, visibile per poco
 const copyMsg = ref("");

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Bot, Copy, FolderOpen, Network, Plus, Server, SquareTerminal, X } from "lucide-vue-next";
+import { Bot, Copy, FolderOpen, Network, PanelTopClose, PanelTopOpen, Plus, Server, SquareTerminal, X } from "lucide-vue-next";
 import { ContextMenuContent, ContextMenuItem, ContextMenuPortal, ContextMenuRoot, ContextMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from "reka-ui";
 import { computed, defineAsyncComponent, onMounted, ref } from "vue";
 import { Button } from "@/components/ui/button";
@@ -151,6 +151,12 @@ const activeMeta = computed(() => app.tabs.find((t) => t.id === app.activeTab));
             <ContextMenuItem :class="itemCls" @select="app.duplicateTab(t.id)">
               <Copy class="size-4 text-muted-foreground" /> Duplica <span class="ml-auto pl-4 font-mono text-[11px] text-muted-foreground">Ctrl+Shift+D</span>
             </ContextMenuItem>
+            <ContextMenuItem v-if="app.sessions[t.id] && !app.detached[t.id]" :class="itemCls" @select="app.detachTab(t.id)">
+              <PanelTopOpen class="size-4 text-muted-foreground" /> Stacca in una finestra
+            </ContextMenuItem>
+            <ContextMenuItem v-if="app.detached[t.id]" :class="itemCls" @select="app.reattachTab(t.id)">
+              <PanelTopClose class="size-4 text-muted-foreground" /> Riaggancia
+            </ContextMenuItem>
             <ContextMenuItem :class="itemCls" @select="app.closeTab(t.id)">
               <X class="size-4 text-muted-foreground" /> Chiudi
             </ContextMenuItem>
@@ -201,6 +207,15 @@ const activeMeta = computed(() => app.tabs.find((t) => t.id === app.activeTab));
       >
         <SftpPane v-if="t.kind === 'sftp'" :tab="t" />
         <MapPane v-else-if="t.kind === 'map'" :tab="t" :visible="tabGroup.get(t.id)!.group.active === t.id && app.section === 'terminals'" />
+        <div v-else-if="app.detached[t.id]" class="grid h-full place-items-center">
+          <div class="text-center">
+            <p class="mb-3 text-[13px] text-muted-foreground">Questa sessione è in una finestra separata.</p>
+            <div class="flex justify-center gap-2">
+              <Button variant="secondary" size="sm" @click="app.detachTab(t.id)"><PanelTopOpen /> Mostra la finestra</Button>
+              <Button variant="secondary" size="sm" @click="app.reattachTab(t.id)"><PanelTopClose /> Riaggancia</Button>
+            </div>
+          </div>
+        </div>
         <TerminalPane
           v-else
           :tab="t"

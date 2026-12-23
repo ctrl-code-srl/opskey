@@ -25,6 +25,8 @@ export const useApp = defineStore("app", () => {
   const tabs = ref<Tab[]>([]);
   // id scheda → id sessione backend (per scrivere nel terminale dall'assistente)
   const sessions = ref<Record<string, string>>({});
+  // schede mostrate in una finestra propria: il pannello qui è smontato ma la sessione resta
+  const detached = ref<Record<string, true>>({});
   const assistantOpen = ref(false);
   // barra dell'assistente rapido sotto i terminali, ricordata tra un avvio e l'altro
   const assistBar = ref(localStorage.getItem("assistBar") !== "0");
@@ -207,9 +209,34 @@ export const useApp = defineStore("app", () => {
     openTab(t.kind, t.target, t.title, t.kube);
   }
 
+  /** Sposta il terminale della scheda in una finestra nativa; la sessione è la stessa. */
+  async function detachTab(id: string) {
+    const t = tabs.value.find((x) => x.id === id);
+    const sid = sessions.value[id];
+    if (!t || !sid || (t.kind !== "local" && t.kind !== "ssh")) return;
+    detached.value[id] = true; // prima di smontare il pannello, che altrimenti chiuderebbe la sessione
+    const query = new URLSearchParams({ term: id, sid, kind: t.kind, target: t.target, title: t.title }).toString();
+    if ((await run(api.termDetach(id, t.title, query))) === undefined) delete detached.value[id];
+  }
+  /** Riporta la scheda qui e chiude la sua finestra (anche se non si è mai aperta). */
+  function reattachTab(id: string) {
+    delete detached.value[id];
+    api.termUndetach(id).catch(() => {});
+  }
+  // finestra staccata chiusa (anche dal suo "Riaggancia"): il pannello si rimonta e si ricollega alla sessione
+  void listen<string>("term-reattach", (e) => void delete detached.value[e.payload]);
+
   function closeTab(id: string) {
     const i = tabs.value.findIndex((t) => t.id === id);
     if (i < 0) return;
+    if (detached.value[id]) {
+      // nessun pannello montato che la chiuda: sessione e finestra si chiudono da qui
+      delete detached.value[id];
+      const sid = sessions.value[id];
+      delete sessions.value[id];
+      if (sid) api.termClose(sid).catch(() => {});
+      api.termUndetach(id).catch(() => {});
+    }
     tabs.value.splice(i, 1);
     delete chats.value[id];
     layout.value = L.removeTab(layout.value, id);
@@ -232,7 +259,7 @@ export const useApp = defineStore("app", () => {
   }
 
   return {
-    sessions, assistantOpen, assistBar, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, sftpWidth, duplicateTab,
+    sessions, detached, detachTab, reattachTab, assistantOpen, assistBar, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, sftpWidth, duplicateTab,
     unlocked, notice, snap, scope, query, selected, section, tabs, layout, focusedGroup, activeTab, error,
     nodes, items, settings, results, securityFocus, tunnels, refreshTunnels, startTunnel, stopTunnel,
     refresh, run, afterUnlock, lock, unsaved, reloadVault, saveItem, duplicateItem, deleteItem, saveNode, deleteNode, saveSettings, openTab, openMap, editItem, closeTab, selectTab, moveTab,

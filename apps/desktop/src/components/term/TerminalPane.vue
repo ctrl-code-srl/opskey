@@ -3,7 +3,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { Terminal } from "@xterm/xterm";
-import { ClipboardPaste, Copy, PanelRightClose, PanelRightOpen, Sparkles, X } from "lucide-vue-next";
+import { ClipboardPaste, Copy, PanelTopClose, PanelTopOpen, PanelRightClose, PanelRightOpen, Sparkles, X } from "lucide-vue-next";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
@@ -15,8 +15,13 @@ import AssistantBar from "./AssistantBar.vue";
 import ServerNav from "./ServerNav.vue";
 import SftpPane from "./SftpPane.vue";
 
-/** Un terminale xterm collegato a una shell locale o a una sessione SSH. */
-const props = defineProps<{ tab: Tab; visible: boolean; focused: boolean }>();
+/**
+ * Un terminale xterm collegato a una shell locale o a una sessione SSH. Se la scheda ha già una
+ * sessione (`app.sessions`) si ricollega a quella invece di aprirne una nuova: così la scheda passa
+ * fra la finestra principale e una staccata (`detached`) senza ricominciare.
+ */
+const props = defineProps<{ tab: Tab; visible: boolean; focused: boolean; detached?: boolean }>();
+const emit = defineEmits<{ reattach: [] }>();
 const app = useApp();
 const el = ref<HTMLDivElement>();
 // barra del server solo per le sessioni SSH
@@ -173,15 +178,22 @@ onMounted(async () => {
 
   const onData = new Channel<ArrayBuffer>();
   onData.onmessage = (buf) => term?.write(new Uint8Array(buf));
+  const existing = app.sessions[props.tab.id];
   try {
-    term.write(props.tab.kind === "ssh" ? "\x1b[2mconnessione in corso…\x1b[0m\r\n" : "");
-    sid = props.tab.kind === "ssh" ? await api.termOpenSsh(props.tab.target, term.cols, term.rows, onData) : await api.termOpenLocal(props.tab.target, term.cols, term.rows, onData, props.tab.kube);
+    if (existing) {
+      // il primo messaggio è l'uscita recente della sessione: ridisegna lo schermo
+      await api.termAttach(existing, onData);
+      sid = existing;
+    } else {
+      term.write(props.tab.kind === "ssh" ? "\x1b[2mconnessione in corso…\x1b[0m\r\n" : "");
+      sid = props.tab.kind === "ssh" ? await api.termOpenSsh(props.tab.target, term.cols, term.rows, onData) : await api.termOpenLocal(props.tab.target, term.cols, term.rows, onData, props.tab.kube);
+    }
   } catch (e) {
     term.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
     return;
   }
-  // scheda chiusa mentre si collegava: la sessione non deve restare orfana
-  if (gone) return void api.termClose(sid!).catch(() => {});
+  // scheda chiusa mentre si collegava: la sessione non deve restare orfana (se staccata la tiene l'altra finestra)
+  if (gone) return void (keep() || api.termClose(sid!).catch(() => {}));
   app.sessions[props.tab.id] = sid;
   // i fit fatti mentre la sessione si apriva (font caricato, scheda mostrata) non sono arrivati alla shell:
   // senza questo la shell resta alla dimensione iniziale e il testo si sovrappone finché non si ridimensiona
@@ -226,14 +238,20 @@ watch(
   },
 );
 
+// smontato perché la scheda cambia finestra: la sessione resta aperta
+const keep = () => props.detached || !!app.detached[props.tab.id];
+
 onBeforeUnmount(() => {
   gone = true;
   ro?.disconnect();
   bodyRo?.disconnect();
-  delete app.sessions[props.tab.id];
   delete app.termSnapshot[props.tab.id];
-  if (sid) api.termClose(sid).catch(() => {});
+  if (!keep()) {
+    delete app.sessions[props.tab.id];
+    if (sid) api.termClose(sid).catch(() => {});
+  }
   term?.dispose();
+  term = undefined; // il canale può ricevere ancora qualche byte prima che il backend lo sostituisca
 });
 </script>
 
@@ -241,7 +259,7 @@ onBeforeUnmount(() => {
   <div class="flex h-full min-w-0 flex-col" @keydown="onKey">
     <header class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
       <h2 class="min-w-0 flex-1 truncate text-[13px] font-semibold">{{ server?.title ?? tab.title }}</h2>
-      <ServerNav v-if="server" :id="server.id" :title="server.title" current="ssh" />
+      <ServerNav v-if="server && !detached" :id="server.id" :title="server.title" current="ssh" />
       <Button size="icon-sm" variant="ghost" :disabled="!hasSelection" title="Copia la selezione (Ctrl+Shift+C)" aria-label="Copia la selezione" @click="copySelection"><Copy /></Button>
       <Button size="icon-sm" variant="ghost" title="Incolla (Ctrl+Shift+V)" aria-label="Incolla" @click="paste"><ClipboardPaste /></Button>
       <Button
@@ -264,6 +282,17 @@ onBeforeUnmount(() => {
         @click="toggleSftp"
       >
         <PanelRightClose v-if="sftpOpen" /><PanelRightOpen v-else />
+      </Button>
+      <Button v-if="detached" size="icon-sm" variant="ghost" title="Riaggancia alla finestra principale" aria-label="Riaggancia alla finestra principale" @click="emit('reattach')"><PanelTopClose /></Button>
+      <Button
+        v-else-if="app.sessions[tab.id]"
+        size="icon-sm"
+        variant="ghost"
+        title="Stacca in una finestra"
+        aria-label="Stacca in una finestra"
+        @click="app.detachTab(tab.id)"
+      >
+        <PanelTopOpen />
       </Button>
     </header>
     <div ref="body" class="flex min-h-0 flex-1">
