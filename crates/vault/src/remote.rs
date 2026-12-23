@@ -312,6 +312,22 @@ impl Vault {
         write_atomic(&path, raw)
     }
 
+    /// Un registro del server `server_id` in `collection` sta fuori posto: il server vive in
+    /// un'altra collezione e non ha la lapide in questa. L'ha scritto chi non ha accesso al
+    /// server, e non si accetta.
+    fn misplaced(&self, server_id: &str, collection: &str) -> bool {
+        let server_at = self.written.get(server_id).map(|w| w.collection.as_str());
+        let moved_from = self.tombs.get(server_id).is_some_and(|t| t.contains_key(collection));
+        server_at.is_some_and(|c| c != collection) && !moved_from
+    }
+
+    /// La busta ricevuta per `collection` è un registro fuori posto (vedi `apply_remote`)?
+    /// Il sync lo salta con un avviso invece di fermare il giro.
+    pub fn is_misplaced_register(&self, collection: &str, raw: &[u8]) -> Result<bool> {
+        let v = verify_remote(&self.collections, &self.personal(), collection, raw)?;
+        Ok(matches!(&v.body, Body::Register(r) if self.misplaced(&r.server_id, collection)))
+    }
+
     /// Verifica una busta o una lapide ricevuta per `collection` come
     /// `apply_remote`, senza scrivere nulla.
     pub fn check_remote(&self, collection: &str, raw: &[u8]) -> Result<RemoteRecord> {
@@ -406,14 +422,8 @@ impl Vault {
     fn apply_verified(&mut self, collection: &str, raw: &[u8], expected: Option<&[u8; 32]>, moved_from: Option<&[u8; 32]>, adopt: bool) -> Result<()> {
         let v = verify_remote(&self.collections, &self.personal(), collection, raw)?;
         let id = v.env.id.clone();
-        // un registro sta con il suo server (o dove il server ha la lapide): uno in un'altra
-        // collezione l'ha scritto chi non ha accesso al server, e non si accetta
-        if let Body::Register(r) = &v.body {
-            let server_at = self.written.get(&r.server_id).map(|w| w.collection.as_str());
-            let moved_from = self.tombs.get(&r.server_id).is_some_and(|t| t.contains_key(collection));
-            if server_at.is_some_and(|c| c != collection) && !moved_from {
-                return Err(refused(&format!("il registro {id} non sta nella collezione del suo server")));
-            }
+        if matches!(&v.body, Body::Register(r) if self.misplaced(&r.server_id, collection)) {
+            return Err(refused(&format!("il registro {id} non sta nella collezione del suo server")));
         }
         let local = self.local_record(collection, &id)?.map(|(r, _)| r);
         // solo propri dispositivi firmano buste valide, e la `rev` cresce di 1 a

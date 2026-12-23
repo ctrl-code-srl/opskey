@@ -73,6 +73,9 @@ pub struct Report {
     /// Voci non inviate perché gli altri dispositivi le rifiuterebbero (oltre
     /// 256 KiB di `ct`): restano solo in locale, l'app lo segnala (2.7).
     pub too_large: Vec<String>,
+    /// Registri dei riscontri ricevuti fuori dalla collezione del loro server: non
+    /// applicati, il giro prosegue; l'app lo segnala.
+    pub misplaced: Vec<String>,
     /// Versioni remote scritte in locale (`Apply` e `Adopt`).
     pub applied: usize,
     /// Record inviati.
@@ -260,6 +263,11 @@ impl Syncer {
                     Action::Overwritten { .. } => {}
                     Action::Apply { collection: c, expected, moved_from } | Action::Adopt { collection: c, expected, moved_from } => {
                         let raw = &views[c].raws[id].1;
+                        if views[c].raws[id].0.kind == RecordKind::Register && vault.is_misplaced_register(c, raw)? {
+                            // tutte le azioni di questo id: le successive presuppongono questa
+                            report.misplaced.push(id.clone());
+                            break;
+                        }
                         match a {
                             Action::Apply { .. } => vault.apply_remote(c, raw, expected.as_ref(), moved_from.as_ref())?,
                             _ => vault.adopt_remote(c, raw, expected.as_ref(), moved_from.as_ref())?,

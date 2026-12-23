@@ -262,6 +262,38 @@ fn registro_di_un_server_eliminato_non_risorge() {
     assert!(b.vault.item(&s.id).is_err());
 }
 
+/// Un registro che arriva fuori dalla collezione dove questo dispositivo ha il server si
+/// salta con un avviso e il giro prosegue. Qui succede perché l'id del server è scelto
+/// per essere elaborato dopo il suo registro (con gli uuid veri il server viene prima).
+#[test]
+fn registro_fuori_collezione_saltato_senza_fermare_il_giro() {
+    let (mut a, mut server) = first();
+    let t = a.add_node(None, "cliente");
+    let c = a.vault.create_collection(&t).unwrap();
+    let mut s: Item = serde_json::from_value(json!({ "id": "zz-server", "node_id": null, "kind": "server", "title": "srv", "server": { "host": "h" } })).unwrap();
+    s.updated_at = 1;
+    a.vault.data.items.push(s.clone());
+    a.vault.save().unwrap();
+    a.vault.set_server_scan(&s.id, opskey_vault::ServerInventory::default()).unwrap();
+    a.ok(&mut server);
+    let mut b = join(&a, &mut server);
+    b.ok(&mut server);
+    let mut moved = b.vault.item(&s.id).unwrap().clone();
+    moved.node_id = Some(t.clone());
+    b.vault.save_item(moved).unwrap();
+    let x = b.add(None, "altra");
+    b.ok(&mut server);
+    let r = a.ok(&mut server);
+    assert_eq!(r.misplaced, vec![opskey_vault::SecurityRegister::id_for(&s.id)]);
+    // il giro è andato avanti: server spostato e voce nuova arrivati
+    assert_eq!(a.vault.collection_of(&s.id), Some(c.as_str()));
+    assert!(a.item(&x).is_some());
+    settle(&mut [&mut a, &mut b], &mut server);
+    assert_converged(&[&a, &b]);
+    assert_eq!(a.vault.data.registers, b.vault.data.registers);
+    assert_eq!(a.vault.collection_of(&opskey_vault::SecurityRegister::id_for(&s.id)), Some(c.as_str()));
+}
+
 #[test]
 fn una_modifica_vince_su_un_eliminazione() {
     let (mut a, mut server) = first();
