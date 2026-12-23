@@ -2463,3 +2463,39 @@ fn register_ids_are_reserved() {
     assert!(a.item("sr-abc").is_err());
     assert!(a.open_warnings().iter().any(|w| w.contains("sr-abc")));
 }
+
+/// Server spostato (lapide nella vecchia collezione) e poi illeggibile: il registro non è
+/// orfano, non si elimina e non nasce nessuna lapide `sr-…`.
+#[test]
+fn register_of_an_unreadable_moved_server_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let cli = v.save_node(node(None, NodeKind::Client, "c")).unwrap();
+    let c = v.create_collection(&cli.id).unwrap();
+    let s = server_with_scan(&mut v, 5);
+    let mut moved = v.item(&s.id).unwrap().clone();
+    moved.node_id = Some(cli.id.clone());
+    v.save_item(moved).unwrap();
+    let rid = SecurityRegister::id_for(&s.id);
+    assert_eq!(v.written[&rid].collection, c);
+    assert!(v.tombs[&s.id].contains_key(&v.personal()), "lapide dello spostamento");
+    drop(v);
+    let path = dir.path().join("entries").join(format!("{}.json", s.id));
+    let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    raw["rev"] = 999.into();
+    fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    // la lapide `sr-…` nella vecchia collezione è dello spostamento; nessuna nuova
+    let tombs = || -> Vec<(String, Vec<u8>)> {
+        let mut t: Vec<_> = fs::read_dir(dir.path().join("tombstones")).unwrap().flat_map(|d| fs::read_dir(d.unwrap().path()).unwrap()).map(|f| f.unwrap().path()).filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("sr-")).map(|p| (p.display().to_string(), fs::read(&p).unwrap())).collect();
+        t.sort();
+        t
+    };
+    let before = tombs();
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.item(&s.id).is_err());
+    v.save_item(item(ItemKind::Document, "altra")).unwrap();
+    assert!(v.register(&s.id).is_some());
+    assert_eq!(v.written[&rid].collection, c);
+    assert!(dir.path().join("entries").join(format!("{rid}.json")).exists());
+    assert_eq!(tombs(), before);
+}

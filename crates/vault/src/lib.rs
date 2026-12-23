@@ -625,10 +625,14 @@ impl Vault {
         let of_node = self.node_collections();
         let cid = |n: Option<&String>| n.and_then(|n| of_node.get(n)).cloned().unwrap_or_else(|| personal.clone());
         let ser = |b: &BodyRef| -> Result<Zeroizing<Vec<u8>>> { Ok(Zeroizing::new(serde_json::to_vec(b)?)) };
-        // registro orfano: il suo server è stato eliminato (c'è la lapide e non la voce), anche
-        // da un altro dispositivo mentre qui si modificava il registro. Si elimina con lui.
-        let (items, tombs) = (&self.data.items, &self.tombs);
-        self.data.registers.retain(|r| items.iter().any(|i| i.id == r.server_id) || !tombs.contains_key(&r.server_id));
+        // registro orfano: il suo server è stato eliminato (anche da un altro dispositivo mentre
+        // qui si modificava il registro). Eliminato vuol dire lapide e nessuna voce in nessuna
+        // collezione, né leggibile né illeggibile: la lapide di uno spostamento non basta.
+        let (items, tombs, written, unreadable) = (&self.data.items, &self.tombs, &self.written, &self.unreadable);
+        self.data.registers.retain(|r| {
+            let s = &r.server_id;
+            items.iter().any(|i| &i.id == s) || written.contains_key(s) || unreadable.contains(s) || !tombs.contains_key(s)
+        });
         let mut want = Vec::with_capacity(self.data.nodes.len() + self.data.registers.len() + self.data.items.len() + 1);
         for n in &self.data.nodes {
             want.push((n.id.clone(), cid(Some(&n.id)), ser(&BodyRef::Node(n))?, false));
