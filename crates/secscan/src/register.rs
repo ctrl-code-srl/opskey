@@ -4,8 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use opskey_vault::{EventKind, FindingState, FindingStatus, RegisterEvent, SecurityRegister, Severity, Verification, VerifyMethod, Waiver};
+use opskey_vault::{CveFinding, EventKind, FindingState, FindingStatus, RegisterEvent, SecurityRegister, Severity, Verification, VerifyMethod, Waiver};
 
+use crate::cve::{CveMatch, CveReport, REBOOT_FIXES_CVES};
 use crate::engine::Finding;
 
 /// Scadenza predefinita e massima di un rischio accettato.
@@ -26,6 +27,73 @@ pub struct Observed {
     /// Evidenza sintetica e leggibile (es. `sshd.permitrootlogin=yes`).
     pub evidence: String,
     pub kev: bool,
+    pub cve: Option<CveFinding>,
+}
+
+fn cve_id(m: &CveMatch) -> String {
+    format!("cve:{}:{}", m.id, m.package)
+}
+
+fn severity_of(s: &str) -> Severity {
+    match s.to_ascii_lowercase().as_str() {
+        "critical" => Severity::Critical,
+        "high" | "important" => Severity::High,
+        "medium" | "moderate" => Severity::Warning,
+        _ => Severity::Info,
+    }
+}
+
+fn observed_cve(m: &CveMatch) -> Observed {
+    let evidence = match &m.fixed {
+        Some(f) => format!("{} {} → {f}", m.package, m.installed),
+        None => format!("{} {}, nessuna correzione pubblicata", m.package, m.installed),
+    };
+    Observed {
+        id: cve_id(m),
+        severity: severity_of(&m.severity),
+        title: format!("{} in {}", m.id, m.package),
+        // l'accettazione decade se cambia la versione installata (§4.3)
+        fingerprint: m.installed.clone(),
+        evidence: clip(&evidence),
+        kev: m.kev,
+        cve: Some(CveFinding { package: m.package.clone(), installed: m.installed.clone(), fixed: m.fixed.clone(), epss: m.epss, kernel: m.kernel }),
+    }
+}
+
+/// Riscontri CVE e ambiti non valutabili da passare a [`reconcile`]. `None` = nessun dato
+/// (pacchetto assente o rifiutato, elenco dei pacchetti incompleto): nessuna CVE si chiude.
+pub fn cve_findings(reg: &SecurityRegister, report: Option<&CveReport>) -> (Vec<Observed>, BTreeSet<String>) {
+    let Some(report) = report else {
+        return (Vec::new(), ["cve".to_string(), REBOOT_FIXES_CVES.to_string()].into());
+    };
+    // Solo con una correzione o in KEV: quelle senza correzione sono centinaia o più e il registro
+    // non si sincronizzerebbe. Quelle già nel registro si osservano sempre, per non chiuderle.
+    // shortcut: niente gruppo «senza correzione», quando il registro potrà tenerlo fuori dalla sync
+    let listed = |m: &&CveMatch| m.fixed.is_some() || m.kev || reg.findings.contains_key(&cve_id(m));
+    let mut found: Vec<Observed> = report.matches.iter().filter(listed).map(observed_cve).collect();
+    let mut unknown = BTreeSet::new();
+    if report.kernel_running_unknown {
+        // si è confrontato il kernel più recente installato: quello in esecuzione può essere più vecchio
+        unknown.insert(REBOOT_FIXES_CVES.to_string());
+        unknown.extend(reg.findings.iter().filter(|(_, s)| s.cve.as_ref().is_some_and(|c| c.kernel)).map(|(id, _)| id.clone()));
+    }
+    let pending = &report.reboot_pending;
+    if !pending.is_empty() {
+        // una CVE già nel registro resta aperta finché il riavvio non avviene
+        found.extend(pending.iter().filter(|m| reg.findings.get(&cve_id(m)).is_some_and(|s| s.status != FindingStatus::Fixed)).map(observed_cve));
+        let running = pending[0].installed.clone();
+        let ids: Vec<&str> = pending.iter().map(|m| m.id.as_str()).collect();
+        found.push(Observed {
+            id: REBOOT_FIXES_CVES.to_string(),
+            severity: pending.iter().map(|m| severity_of(&m.severity)).min().unwrap_or_default(),
+            title: "Riavvio necessario per chiudere CVE del kernel".into(),
+            evidence: clip(&format!("in esecuzione {running}; il riavvio chiude {} CVE: {}", ids.len(), ids.join(", "))),
+            fingerprint: running,
+            kev: pending.iter().any(|m| m.kev),
+            cve: None,
+        });
+    }
+    (found, unknown)
 }
 
 impl ScanContext {
@@ -37,7 +105,7 @@ impl ScanContext {
 impl From<&Finding> for Observed {
     fn from(f: &Finding) -> Self {
         let evidence = f.evidence.values.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ");
-        Observed { id: f.id.clone(), severity: f.severity, title: f.title.clone(), fingerprint: f.evidence.fingerprint.clone(), evidence: clip(&evidence), kev: false }
+        Observed { id: f.id.clone(), severity: f.severity, title: f.title.clone(), fingerprint: f.evidence.fingerprint.clone(), evidence: clip(&evidence), kev: false, cve: None }
     }
 }
 
@@ -246,6 +314,7 @@ fn seen(st: &mut FindingState, o: &Observed, now: u64) {
     st.fingerprint = o.fingerprint.clone();
     st.evidence = o.evidence.clone();
     st.kev = o.kev;
+    st.cve = o.cve.clone();
     st.last_seen = now;
     st.not_verifiable = false;
 }

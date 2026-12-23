@@ -515,6 +515,23 @@ pub struct FindingState {
     /// Ambito di `accepted` / `false_positive`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiver: Option<Waiver>,
+    /// Solo per le CVE: i dati dell'ultima rilevazione.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cve: Option<CveFinding>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CveFinding {
+    /// Nome su cui è indicizzato l'avviso (sorgente o binario).
+    pub package: String,
+    pub installed: String,
+    /// `None`: nessuna correzione pubblicata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<String>,
+    /// EPSS in millesimi (0–1000).
+    pub epss: u16,
+    pub kernel: bool,
 }
 
 /// Ambito in cui vale una decisione dell'utente: se l'evidenza cambia, decade.

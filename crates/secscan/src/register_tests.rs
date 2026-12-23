@@ -6,7 +6,7 @@ use opskey_vault::VerifyOutcome;
 const T0: u64 = 1_800_000_000;
 
 fn obs(id: &str, fp: &str) -> Observed {
-    Observed { id: id.into(), severity: Severity::High, title: "titolo".into(), fingerprint: fp.into(), evidence: format!("valore={fp}"), kev: false }
+    Observed { id: id.into(), severity: Severity::High, title: "titolo".into(), fingerprint: fp.into(), evidence: format!("valore={fp}"), kev: false, cve: None }
 }
 
 fn ctx(now: u64) -> ScanContext {
