@@ -389,6 +389,8 @@ export const api = {
   /** Registro dei riscontri (stato e storia); `null` se il server non è mai stato analizzato. */
   securityRegister: (itemId: string) => invoke<SecurityRegister | null>("security_register", { itemId }),
   /** Aggiunge un evento dell'utente al registro (anche una verifica) e lo ritorna. */
+  /** Controllo di un riscontro di porta; `probe`: l'utente ha appena confermato il tentativo TCP da questo PC. */
+  securityVerify: (itemId: string, finding: string, probe: boolean) => invoke<RegisterEvent>("security_verify", { itemId, finding, probe }),
   securityRegisterEvent: (itemId: string, finding: string, action: RegisterAction) =>
     invoke<RegisterEvent>("security_register_event", { itemId, finding, action }),
   /** Aggiunge la revisione dell'AI; se fallisce resta il report delle regole. */

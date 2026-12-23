@@ -4,7 +4,7 @@
  */
 import { reactive } from "vue";
 
-export type JobKind = "scan" | "ai" | "security" | "review";
+export type JobKind = "scan" | "ai" | "security" | "review" | "verify";
 
 export interface Batch {
   id: number;

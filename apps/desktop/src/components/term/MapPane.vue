@@ -11,6 +11,7 @@ import { busyKind, runBatch, type JobKind } from "@/lib/jobs";
 import { KIND_INFO, type MapEdge, type MapNode, buildMap } from "@/lib/archmap";
 import { SEVERITIES, SEVERITY_INFO, alertCounts, securityStale } from "@/lib/servers";
 import { useApp } from "@/stores/app";
+import RegisterPanel from "./RegisterPanel.vue";
 import ServerNav from "./ServerNav.vue";
 
 /**
@@ -98,7 +99,7 @@ async function analyze() {
 }
 
 // --- sicurezza ---
-const panel = ref<"components" | "security">("components");
+const panel = ref<"components" | "security" | "register">("components");
 const report = computed<SecurityReport | null>(() => item.value?.server?.security ?? null);
 const stale = computed(() => securityStale(report.value, scan.value?.scanned_at ?? 0));
 const counts = computed(() => alertCounts(report.value?.alerts ?? []));
@@ -247,7 +248,7 @@ const sides = [["top", Position.Top], ["right", Position.Right], ["bottom", Posi
       <aside v-if="scan" class="flex w-80 shrink-0 flex-col border-l border-border" aria-label="Dettagli">
         <div class="flex border-b border-border text-[12px]" role="tablist">
           <button
-            v-for="t in (['components', 'security'] as const)"
+            v-for="t in (['components', 'security', 'register'] as const)"
             :key="t"
             role="tab"
             :aria-selected="panel === t"
@@ -255,7 +256,7 @@ const sides = [["top", Position.Top], ["right", Position.Right], ["bottom", Posi
             :class="panel === t ? 'border-b-2 border-[var(--lime)] font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'"
             @click="panel = t"
           >
-            {{ t === "components" ? "Componenti" : "Sicurezza" }}<template v-if="t === 'security' && report"> ({{ report.alerts.length }})</template>
+            {{ t === "components" ? "Componenti" : t === "security" ? "Sicurezza" : "Registro" }}<template v-if="t === 'security' && report"> ({{ report.alerts.length }})</template>
           </button>
         </div>
 
@@ -280,7 +281,7 @@ const sides = [["top", Position.Top], ["right", Position.Right], ["bottom", Posi
           </ul>
         </template>
 
-        <template v-else>
+        <template v-else-if="panel === 'security'">
           <div v-if="!report" class="p-3 text-[12px] text-muted-foreground">
             Nessuna analisi. «Analisi sicurezza» applica regole locali (porte esposte, versioni fuori supporto, risorse) e, se l'assistente è configurato, la revisione dell'AI.
           </div>
@@ -337,6 +338,7 @@ const sides = [["top", Position.Top], ["right", Position.Right], ["bottom", Posi
             </div>
           </template>
         </template>
+        <RegisterPanel v-else :server-id="tab.target" />
         <p class="border-t border-border px-3 py-2 text-[11px] text-subtle-foreground">
           {{ scan.inventory.cpus }} CPU · RAM {{ scan.inventory.mem_used_mb }}/{{ scan.inventory.mem_total_mb }} MB · {{ scan.inventory.uptime }}
         </p>

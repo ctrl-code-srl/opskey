@@ -227,6 +227,14 @@ tunnel (usano lo stesso collegamento). I jump host in ciclo sono rifiutati.
 chiudono con la sessione SSH, a mano o all'uscita; il blocco del vault non li chiude. Un altro utente della stessa macchina può comunque
 connettersi a una porta in ascolto su loopback.
 
+**Verifica di un riscontro.** Su un riscontro di porta esposta, "Verifica"
+rilegge sul server porte in ascolto e regole del firewall con comandi di sola
+lettura. Solo se l'utente conferma, ogni volta, OpsKey tenta anche una
+connessione TCP dal PC dell'utente a quella porta (un tentativo, 3 secondi,
+nessun dato inviato): su reti controllate può essere registrato, e il
+risultato vale solo per la rete da cui è fatto. Dati mancanti o regole
+illeggibili danno "non determinabile", mai "risolto".
+
 **Kubeconfig.** "Apri terminale kubectl" scrive il kubeconfig in un file
 temporaneo con nome casuale (`kubeconfig-<id>.yaml`, creato con `create_new`),
 passa `KUBECONFIG` alla shell e lo cancella alla chiusura della scheda, al blocco
