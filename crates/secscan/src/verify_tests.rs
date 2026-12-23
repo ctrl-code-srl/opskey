@@ -54,7 +54,9 @@ fn iptables_rules() {
     assert_eq!((v.outcome, v.check.as_str()), (Resolved, "port-filtered:3306"));
     let with = |extra: &str| run(WIDE, &[("iptables", 0, &format!("{drop}\n{extra}"))]).outcome;
     assert_eq!(with("-A INPUT -p tcp -m multiport --dports 80,3300:3310 -j ACCEPT"), StillPresent);
-    assert_eq!(with("-A INPUT -s 10.0.0.0/8 -p tcp --dport 3306 -j ACCEPT"), Undetermined);
+    assert_eq!(with("-A INPUT -s 10.0.0.0/8 -p tcp --dport 3306 -j ACCEPT"), Resolved);
+    assert_eq!(with("! -s 10.0.0.0/8 -A INPUT -p tcp --dport 3306 -j ACCEPT"), Resolved, "riga non di INPUT");
+    assert_eq!(with("-A INPUT ! -s 10.0.0.0/8 -p tcp --dport 3306 -j ACCEPT"), Undetermined, "origine negata");
     assert_eq!(with("-A INPUT -j my-chain"), Undetermined);
     assert_eq!(run(WIDE, &[("iptables", 0, "-P INPUT ACCEPT"), ("nft", 127, "")]).outcome, StillPresent);
     // nft illeggibile: potrebbe filtrare lui
@@ -128,4 +130,35 @@ fn undetermined_says_which_firewall_was_read() {
     assert_eq!(v.outcome, Undetermined);
     assert!(v.evidence.contains("iptables: letto, non interpretato"), "{}", v.evidence);
     assert!(v.evidence.contains("nft: non leggibile"), "{}", v.evidence);
+}
+
+/// Regole reali (VestaCP + fail2ban): policy DROP, salti a catene solo per altre porte,
+/// un'origine ammessa su tutte le porte. IP di documentazione al posto di quelli veri.
+const VESTA: &str = "-P INPUT DROP
+-A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd
+-A INPUT -p tcp -m tcp --dport 8083 -j fail2ban-VESTA
+-A INPUT -p tcp -m multiport --dports 25,465,587,2525,110,995,143,993 -j fail2ban-MAIL
+-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
+-A INPUT -s 203.0.113.7/32 -j ACCEPT
+-A INPUT -s 127.0.0.1/32 -j ACCEPT
+-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT
+-A INPUT -p tcp -m multiport --dports 21,12000:12100 -j ACCEPT
+-A INPUT -s 198.51.100.28/32 -p tcp -m tcp --dport 8083 -j ACCEPT
+-A INPUT -p icmp -j ACCEPT";
+
+#[test]
+fn source_restricted_accept_is_filtered_with_exceptions() {
+    let v = run(WIDE, &[("iptables", 0, VESTA), ("nft", 127, "")]);
+    assert_eq!(v.outcome, Resolved, "{}", v.evidence);
+    assert!(v.evidence.contains("ammessa solo da: 203.0.113.7/32"), "{}", v.evidence);
+    assert!(!v.evidence.contains("198.51.100.28"), "regola di un'altra porta: {}", v.evidence);
+}
+
+#[test]
+fn dual_stack_needs_ip6tables_too() {
+    let star = "LISTEN 0 80 *:3306 *:* users:((\"mysqld\",pid=812,fd=22))";
+    let open6 = run(star, &[("iptables", 0, VESTA), ("ip6tables", 0, "-P INPUT ACCEPT"), ("nft", 127, "")]);
+    assert_eq!(open6.outcome, StillPresent, "{}", open6.evidence);
+    let closed6 = run(star, &[("iptables", 0, VESTA), ("ip6tables", 0, "-P INPUT DROP"), ("nft", 127, "")]);
+    assert_eq!(closed6.outcome, Resolved, "{}", closed6.evidence);
 }

@@ -55,10 +55,12 @@ pub struct Verdict {
 }
 
 /// Effetto di una sorgente di regole sulla porta, per una famiglia di indirizzi.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Rules {
     /// Prova che il traffico in ingresso viene scartato.
     Blocked,
+    /// Scartato, salvo da queste origini (elenco separato da virgole).
+    Restricted(String),
     /// Regola che lo ammette esplicitamente.
     Allowed,
     /// Letta per intero: non filtra.
@@ -163,6 +165,8 @@ fn iptables(lines: &[&str], port: u16, udp: bool) -> Rules {
     let proto = if udp { "udp" } else { "tcp" };
     let Some(policy) = lines.iter().find_map(|l| l.strip_prefix("-P INPUT ")) else { return Rules::Unknown };
     let rules: Vec<&str> = lines.iter().filter_map(|l| l.strip_prefix("-A INPUT ")).collect();
+    let mut allowed_from: Vec<String> = Vec::new();
+    let blocked = |from: &[String]| if from.is_empty() { Rules::Blocked } else { Rules::Restricted(from.join(", ")) };
     for rule in &rules {
         // il commento può contenere spazi e opzioni finte
         let rule = match rule.split_once("--comment \"") {
@@ -170,15 +174,21 @@ fn iptables(lines: &[&str], port: u16, udp: bool) -> Rules {
             None => rule.to_string(),
         };
         let w: Vec<&str> = rule.split_whitespace().collect();
-        let (mut jump, mut ports, mut p, mut lo, mut state, mut source, mut other) = ("", None, "", false, "", false, false);
+        let (mut jump, mut ports, mut p, mut lo, mut state, mut source, mut other) = ("", None, "", false, "", "", false);
         let mut i = 0;
         while i < w.len() {
+            // negazione: condizione non interpretata, e senza questo le coppie si sfaserebbero
+            if w[i] == "!" {
+                other = true;
+                i += 1;
+                continue;
+            }
             let v = w.get(i + 1).copied().unwrap_or("");
             match w[i] {
                 "-j" => jump = v,
                 "-p" => p = v,
                 "-i" if v == "lo" => lo = true,
-                "-s" => source = true,
+                "-s" => source = v,
                 "--dport" | "--dports" => ports = Some(v),
                 "--ctstate" | "--state" => state = v,
                 "-m" if matches!(v, "tcp" | "udp" | "conntrack" | "state" | "multiport" | "comment" | "icmp" | "icmp6") => {}
@@ -198,16 +208,28 @@ fn iptables(lines: &[&str], port: u16, udp: bool) -> Rules {
             Some(None) => None,
             _ => Some(()),
         };
-        let plain = hit.is_some() && !source && !other && state.is_empty();
+        // il traffico da loopback non arriva dalla rete
+        if source.starts_with("127.") || source == "::1/128" {
+            continue;
+        }
+        let any_source = matches!(source, "" | "0.0.0.0/0" | "::/0");
+        let simple = hit.is_some() && !other && state.is_empty();
+        let plain = simple && any_source;
         match jump {
+            // ammessa solo da un'origine precisa: la si annota e si guarda il resto della catena
+            "ACCEPT" if simple && !any_source => {
+                if !allowed_from.iter().any(|s| s.as_str() == source) {
+                    allowed_from.push(source.to_string());
+                }
+            }
             "ACCEPT" => return if plain { Rules::Allowed } else { Rules::Unknown },
-            "DROP" | "REJECT" if plain => return Rules::Blocked,
+            "DROP" | "REJECT" if plain => return blocked(&allowed_from),
             "DROP" | "REJECT" | "LOG" | "" => {}
             _ => return Rules::Unknown,
         }
     }
     match policy {
-        "DROP" | "REJECT" => Rules::Blocked,
+        "DROP" | "REJECT" => blocked(&allowed_from),
         _ if rules.is_empty() => Rules::NoFilter,
         _ => Rules::Unknown,
     }
@@ -308,16 +330,26 @@ fn firewall(s: &BTreeMap<&str, (i32, Vec<&str>)>, port: u16, udp: bool, v6: bool
         .into_iter()
         .flatten()
         .collect();
-        found.extend(&got);
-        got.iter().find(|x| x.0 == Rules::Blocked).map(|x| x.1)
+        found.extend(got.iter().cloned());
+        // la famiglia non filtra affatto: tabella letta e ogni sorgente senza filtro
+        let open = read(table).is_some() && s.get("nft").is_some_and(|x| x.0 == 0 || x.0 == 127) && got.iter().all(|x| x.0 == Rules::NoFilter);
+        (got.into_iter().find(|x| matches!(x.0, Rules::Blocked | Rules::Restricted(_))), open)
     };
-    let v4_block = family(false);
-    let v6_block = if v6 { family(true) } else { v4_block };
-    if let (Some(by), Some(_)) = (v4_block, v6_block) {
-        return (Rules::Blocked, by);
+    let (v4_block, v4_open) = family(false);
+    let (v6_block, v6_open) = if v6 { family(true) } else { (v4_block.clone(), v4_open) };
+    // una famiglia filtrata e l'altra no: la porta resta raggiungibile da quella aperta
+    match (&v4_block, &v6_block) {
+        (Some(_), None) if v6_open => return (Rules::NoFilter, "ip6tables (IPv6)"),
+        (None, Some(_)) if v4_open => return (Rules::NoFilter, "iptables (IPv4)"),
+        _ => {}
+    }
+    if let (Some((a, by)), Some((b, _))) = (v4_block, v6_block) {
+        let mut from: Vec<String> = [a, b].into_iter().filter_map(|r| if let Rules::Restricted(s) = r { Some(s) } else { None }).collect();
+        from.dedup();
+        return (if from.is_empty() { Rules::Blocked } else { Rules::Restricted(from.join(", ")) }, by);
     }
     if let Some(x) = found.iter().find(|x| x.0 == Rules::Allowed) {
-        return *x;
+        return x.clone();
     }
     // "nessun filtro" solo se il quadro è completo: iptables letto, nft letto o assente, niente di ignoto
     let complete = read("iptables").is_some()
@@ -355,10 +387,15 @@ pub fn judge(out: &str, port: u16, udp: bool, probe: Option<Probe>) -> Verdict {
                 // le porte pubblicate dai container scavalcano la catena INPUT
                 let engine = s.get("engine").is_none_or(|x| !x.1.is_empty());
                 let container = matches!(process, "docker-proxy" | "conmon") || (process.is_empty() && engine);
-                if rules == Rules::Blocked && container {
+                if matches!(rules, Rules::Blocked | Rules::Restricted(_)) && container {
                     rules = Rules::Unknown;
                 }
                 let outcome = match rules {
+                    Rules::Restricted(from) => {
+                        check = "port-filtered";
+                        text += &format!("; filtrata dal firewall ({by}), ammessa solo da: {from}; la scansione, che guarda il bind, continuerà a segnalarla");
+                        VerifyOutcome::Resolved
+                    }
                     Rules::Blocked => {
                         check = "port-filtered";
                         text += &format!("; filtrata dal firewall ({by}): la scansione, che guarda il bind, continuerà a segnalarla");
@@ -366,6 +403,10 @@ pub fn judge(out: &str, port: u16, udp: bool, probe: Option<Probe>) -> Verdict {
                     }
                     Rules::Allowed => {
                         text += &format!("; ammessa dal firewall ({by})");
+                        VerifyOutcome::StillPresent
+                    }
+                    Rules::NoFilter if !by.is_empty() => {
+                        text += &format!("; filtrata solo su una famiglia di indirizzi, {by} non la filtra");
                         VerifyOutcome::StillPresent
                     }
                     Rules::NoFilter => {
@@ -379,7 +420,7 @@ pub fn judge(out: &str, port: u16, udp: bool, probe: Option<Probe>) -> Verdict {
                             Some(127) | None => "assente",
                             Some(_) => "non leggibile",
                         };
-                        let what: Vec<String> = ["ufw", "firewalld", "iptables", "nft"]
+                        let what: Vec<String> = ["ufw", "firewalld", "iptables", "ip6tables", "nft"]
                             .iter()
                             .map(|n| (n, state(s.get(n).map(|x| x.0))))
                             .filter(|x| x.1 != "assente")
