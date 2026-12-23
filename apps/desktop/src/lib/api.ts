@@ -129,6 +129,37 @@ export interface RegisterEvent {
   rules_version?: string;
   verification?: Verification | null;
 }
+/** Scheda per componente (`component_sheet`); schema in `docs/component-card.schema.json`. */
+export interface ComponentSheet {
+  lifecycle: "secpack" | "builtin";
+  date: string;
+  components: ComponentCard[];
+}
+export interface ComponentCard {
+  id: string;
+  name: string;
+  version: string;
+  package: { name: string; version: string } | null;
+  provenance: { kind: "distro" | "external" | "unknown"; evidence: string };
+  product: string;
+  branch: string | null;
+  support: {
+    basis: "distribution" | "upstream" | "none";
+    product: string;
+    cycle: string | null;
+    state: "supported" | "ending" | "eol" | "unknown";
+    until: string | null;
+    active_until: string | null;
+  };
+  latest_in_branch: string | null;
+  latest_branch: string | null;
+  cves:
+    | { state: "counted"; count: number; fixed: string | null; findings: string[] }
+    | { state: "not_covered"; reason: string }
+    | { state: "unavailable"; reason: string };
+  actions: { kind: string; text: string; target?: string }[];
+}
+
 export interface SecurityRegister {
   id: string;
   server_id: string;
@@ -393,6 +424,8 @@ export const api = {
   scanExport: (itemId: string, path: string) => invoke<void>("scan_export", { itemId, path }),
   aiMap: (itemId: string, includeHosts: boolean) => invoke<ServerScan>("ai_map", { itemId, includeHosts }),
   /** Sole regole locali: risponde subito, senza provider AI. */
+  /** Scheda per componente dell'ultima scansione, con il ciclo di vita del pacchetto dati se c'è. */
+  componentSheet: (itemId: string) => invoke<ComponentSheet>("component_sheet", { itemId, dir: secpackDir.get() }),
   securityScan: (itemId: string) => invoke<SecurityReport>("security_scan", { itemId, dir: secpackDir.get() }),
   /** Registro dei riscontri (stato e storia); `null` se il server non è mai stato analizzato. */
   securityRegister: (itemId: string) => invoke<SecurityRegister | null>("security_register", { itemId }),

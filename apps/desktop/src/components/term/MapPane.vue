@@ -6,11 +6,12 @@ import { Copy, Download, Loader2, Radar, ShieldAlert, Sparkles } from "lucide-vu
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import { confirmAiSend } from "@/lib/aiSend";
-import { api, type Alert, type SecurityReport, type ServerScan, type Severity } from "@/lib/api";
+import { api, type Alert, type ComponentSheet, type SecurityReport, type ServerScan, type Severity } from "@/lib/api";
 import { busyKind, runBatch, type JobKind } from "@/lib/jobs";
 import { KIND_INFO, type MapEdge, type MapNode, buildMap } from "@/lib/archmap";
 import { SEVERITIES, SEVERITY_INFO, alertCounts, securityStale } from "@/lib/servers";
 import { useApp } from "@/stores/app";
+import ComponentCardInfo from "./ComponentCardInfo.vue";
 import RegisterPanel from "./RegisterPanel.vue";
 import ServerNav from "./ServerNav.vue";
 
@@ -54,6 +55,27 @@ const rows = computed(() => {
     .filter((r) => !q || `${r.name} ${r.version} ${r.ports}`.toLowerCase().includes(q))
     .map((r) => ({ ...r, role: view.value === "ai" ? scan.value?.graph?.nodes.find((n) => n.id === r.id)?.role : undefined }));
 });
+
+// scheda per componente: si ricalcola a ogni scansione e a ogni analisi di sicurezza (CVE del registro)
+const sheet = ref<ComponentSheet | null>(null);
+const sheetErr = ref("");
+watch(
+  () => [props.tab.target, scan.value, item.value?.server?.security],
+  async () => {
+    sheetErr.value = "";
+    if (!scan.value) return (sheet.value = null);
+    try {
+      sheet.value = await api.componentSheet(props.tab.target);
+    } catch (e) {
+      sheet.value = null;
+      sheetErr.value = String(e);
+    }
+  },
+  { immediate: true },
+);
+const cardOf = (id: string) => sheet.value?.components.find((c) => c.id === id);
+// le schede senza riga nella mappa (kernel, OpenSSL di sistema)
+const extraCards = computed(() => (sheet.value?.components ?? []).filter((c) => !rows.value.some((r) => r.id === c.id)));
 
 // minimappa e sfondo scrivono il colore in attributi SVG, dove var() non vale: serve il valore
 const cssVar = (c: string) => c.replace(/var\((--[\w-]+)\)/, (_, v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim());
@@ -275,9 +297,22 @@ const sides = [["top", Position.Top], ["right", Position.Right], ["bottom", Posi
                 <span class="block truncate font-medium">{{ r.name }}</span>
                 <span class="selectable block truncate font-mono text-[11px] text-muted-foreground">{{ r.version || "versione n/d" }}<template v-if="r.ports"> · {{ r.ports }}</template></span>
                 <span v-if="r.role" class="block text-[11px] text-subtle-foreground">{{ r.role }}</span>
+                <ComponentCardInfo v-if="cardOf(r.id)" :card="cardOf(r.id)!" />
+              </span>
+            </li>
+            <li v-for="c in extraCards" :key="c.id" class="flex items-baseline gap-2 border-b border-border px-3 py-1.5">
+              <span class="w-9 shrink-0 text-[9px] font-bold tracking-wider text-muted-foreground">SIS</span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate font-medium">{{ c.name }}</span>
+                <span class="selectable block truncate font-mono text-[11px] text-muted-foreground">{{ c.version || "versione n/d" }}</span>
+                <ComponentCardInfo :card="c" />
               </span>
             </li>
             <li v-if="!rows.length" class="px-3 py-3 text-muted-foreground">Nessun componente.</li>
+            <li v-if="sheetErr" class="px-3 py-2 text-[11px] text-destructive">Scheda dei componenti non disponibile: {{ sheetErr }}</li>
+            <li v-else-if="sheet" class="px-3 py-2 text-[10px] text-subtle-foreground">
+              Ciclo di vita: {{ sheet.lifecycle === "secpack" ? "pacchetto dati (endoflife.date)" : "tabella inclusa (solo date di fine)" }} · al {{ sheet.date }}
+            </li>
           </ul>
         </template>
 
