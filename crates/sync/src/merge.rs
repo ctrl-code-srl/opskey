@@ -63,6 +63,9 @@ pub enum Kind {
     Node,
     Item,
     Settings,
+    /// Registro dei riscontri: per ora vince il più recente come un nodo; la fusione per
+    /// unione degli eventi è il passo S13 (`docs/SECURITY-ANALYSIS-DESIGN.md` 4.1).
+    Register,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +132,7 @@ pub fn plan(kind: Kind, slots: &BTreeMap<String, Slot>) -> Vec<Action> {
                 let collection = l.0.to_string();
                 notes.push(match kind {
                     Kind::Item => Action::ConflictCopy { collection },
-                    Kind::Node | Kind::Settings => Action::Overwritten { collection },
+                    Kind::Node | Kind::Settings | Kind::Register => Action::Overwritten { collection },
                 });
                 Some(r)
             }

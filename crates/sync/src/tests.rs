@@ -214,6 +214,35 @@ fn modifiche_concorrenti_lasciano_una_copia_in_conflitto() {
     assert_eq!(&a.vault.read_file(&copy).unwrap()[..], b"versione base");
 }
 
+/// Registro dei riscontri (vault v4): viaggia nel sync come le altre voci; due modifiche
+/// concorrenti per ora si risolvono con il più recente, senza copie in conflitto
+/// (l'unione degli eventi è il passo S13).
+#[test]
+fn registro_dei_riscontri_si_sincronizza_senza_copie_in_conflitto() {
+    let (mut a, mut server) = first();
+    let mut s: Item = serde_json::from_value(json!({ "id": "", "node_id": null, "kind": "server", "title": "srv", "server": { "host": "h" } })).unwrap();
+    s = a.vault.save_item(s).unwrap();
+    a.vault.set_server_scan(&s.id, opskey_vault::ServerInventory { hostname: "da A".into(), ..Default::default() }).unwrap();
+    a.ok(&mut server);
+    let mut b = join(&a, &mut server);
+    b.ok(&mut server);
+    assert_eq!(b.vault.register(&s.id).unwrap().scan.as_ref().unwrap().inventory.hostname, "da A");
+
+    a.vault.set_server_scan(&s.id, opskey_vault::ServerInventory { hostname: "A2".into(), ..Default::default() }).unwrap();
+    b.vault.set_server_scan(&s.id, opskey_vault::ServerInventory { hostname: "B2".into(), ..Default::default() }).unwrap();
+    a.ok(&mut server);
+    let r = b.ok(&mut server);
+    assert_eq!(r.conflict_copies, 0);
+    settle(&mut [&mut a, &mut b], &mut server);
+    assert_converged(&[&a, &b]);
+    assert_eq!(a.vault.data.registers, b.vault.data.registers);
+    assert_eq!(a.vault.data.items.len(), 1, "nessuna copia del server");
+
+    a.vault.delete_item(&s.id).unwrap();
+    settle(&mut [&mut a, &mut b], &mut server);
+    assert!(b.vault.register(&s.id).is_none());
+}
+
 #[test]
 fn una_modifica_vince_su_un_eliminazione() {
     let (mut a, mut server) = first();

@@ -1,12 +1,20 @@
-//! Migrazioni dai formati precedenti al v3.
+//! Migrazioni dai formati precedenti al v4.
 //!
-//! **v2 → v3** (`from_v2`): il v3 aggiunge solo `tombstones/`, che nasce con
-//! la prima lapide. Si riscrive l'header con `version: 3`; voci, collezioni e
-//! blob non si toccano. Ripetibile: un'interruzione lascia un v2 valido e allo
-//! sblocco successivo si rifà. In una cartella non scrivibile il v2 si apre
-//! senza migrarlo.
+//! **v2 → v3** (`from_v2_or_v3`): il v3 aggiunge solo `tombstones/`, che nasce
+//! con la prima lapide. Si riscrive l'header con la versione corrente; voci,
+//! collezioni e blob non si toccano. Ripetibile: un'interruzione lascia un v2
+//! valido e allo sblocco successivo si rifà. In una cartella non scrivibile il
+//! v2 si apre senza migrarlo.
 //!
-//! **v1 → v3** (`from_v1`): dal formato v1 (un solo `data.enc` cifrato con la
+//! **v3 → v4** (`lift_scans`, dopo l'header): scansione e report di sicurezza
+//! passano dalla voce `server` a una voce `security_register` nella stessa
+//! collezione; gli alert del report diventano la storia iniziale (eventi
+//! `legacy`, senza stato). Prima si scrive il registro, poi la voce del server
+//! senza scansione: un'interruzione lascia la scansione in almeno uno dei due,
+//! e lo sblocco successivo riprende. Vale per ogni versione di partenza: anche
+//! una voce v1 o v2 con la scansione dentro.
+//!
+//! **v1 → corrente** (`from_v1`): dal formato v1 (un solo `data.enc` cifrato con la
 //! DEK) si passa direttamente al formato corrente (nel testo sotto "v2" indica
 //! le parti per voce, comuni a v2 e v3). Il vault nuovo si costruisce in `v2-staging/`, si riapre e si confronta coi
 //! dati v1; solo dopo le sue parti si spostano accanto a quelle v1 (nomi
@@ -156,16 +164,16 @@ pub(crate) fn from_v1(dir: &Path, password: &str) -> Result<Vault> {
     Ok(v)
 }
 
-pub(crate) fn from_v2(dir: &Path, password: &str) -> Result<Vault> {
+pub(crate) fn from_v2_or_v3(dir: &Path, password: &str, from: u32) -> Result<Vault> {
     // password errata: si esce prima di toccare qualsiasi file
     open_keyring(dir, password)?;
-    match upgrade_v2_header(dir) {
+    match upgrade_header(dir, from) {
         Ok(()) => {}
-        // cartella non scrivibile (supporto in sola lettura): si apre il v2 com'è,
-        // il formato è lo stesso; la migrazione si rifà al prossimo sblocco
+        // cartella non scrivibile (supporto in sola lettura): si apre com'è, la
+        // struttura è la stessa; la migrazione si rifà al prossimo sblocco
         Err(Error::Io(_)) => {
             let mut v = Vault::open(dir, password)?;
-            v.warnings.push("Vault aperto senza aggiornarlo al formato v3: la cartella non è scrivibile. Si aggiornerà al prossimo sblocco.".into());
+            v.warnings.push(READ_ONLY.into());
             return Ok(v);
         }
         Err(e) => return Err(e),
@@ -176,13 +184,15 @@ pub(crate) fn from_v2(dir: &Path, password: &str) -> Result<Vault> {
     Ok(v)
 }
 
-/// Riscrive l'header v2 con `version: 3`. `tombstones/` non serve per aprire:
-/// nasce con la prima lapide.
-fn upgrade_v2_header(dir: &Path) -> Result<()> {
+const READ_ONLY: &str = "Vault aperto senza aggiornarlo al formato v4: la cartella non è scrivibile. Si aggiornerà al prossimo sblocco.";
+
+/// Riscrive l'header v2 o v3 con la versione corrente. `tombstones/` non serve
+/// per aprire: nasce con la prima lapide; i registri li crea `lift_scans`.
+fn upgrade_header(dir: &Path, from: u32) -> Result<()> {
     let _lock = MigrationLock::acquire(dir)?;
     // un'altra istanza può aver concluso la migrazione prima che avessimo il lock
     let mut header: Header = serde_json::from_slice(&fs::read(dir.join("vault.json"))?)?;
-    if header.version == 2 {
+    if header.version == from {
         failpoint(11)?;
         failpoint(13)?;
         // punto di non ritorno: stesso header, solo la versione cambia
@@ -191,6 +201,79 @@ fn upgrade_v2_header(dir: &Path) -> Result<()> {
         failpoint(12)?;
     }
     Ok(())
+}
+
+/// v3 → v4: sposta `scan` e `security` di ogni voce server nel suo registro e
+/// salva. Non fa nulla se nessuna voce ne ha. Se l'header non è (ancora) v4,
+/// perché la cartella non è scrivibile, la migrazione resta in memoria: le voci
+/// v4 non si scrivono sotto un header che un client v3 aprirebbe.
+pub(crate) fn lift_scans(v: &mut Vault) -> Result<()> {
+    let mut lifted = false;
+    for i in 0..v.data.items.len() {
+        let item = &mut v.data.items[i];
+        let Some(s) = item.server.as_mut().filter(|s| s.scan.is_some() || s.security.is_some()) else { continue };
+        let (scan, security, server_id, at) = (s.scan.take(), s.security.take(), item.id.clone(), item.updated_at);
+        let id = SecurityRegister::id_for(&server_id);
+        // registro illeggibile: la scansione resta sulla voce del server, niente si sovrascrive
+        if v.unreadable.contains(&id) {
+            let s = v.data.items[i].server.as_mut().ok_or(Error::Corrupt)?;
+            (s.scan, s.security) = (scan, security);
+            continue;
+        }
+        lifted = true;
+        let reg = match v.data.registers.iter_mut().find(|r| r.id == id) {
+            Some(r) => r,
+            None => {
+                v.data.registers.push(SecurityRegister { id: id.clone(), server_id: server_id.clone(), ..Default::default() });
+                v.data.registers.last_mut().ok_or(Error::Corrupt)?
+            }
+        };
+        // una migrazione interrotta può aver già scritto il registro: il contenuto della voce è lo stesso
+        if let Some(scan) = scan {
+            reg.scan = Some(scan);
+        }
+        if let Some(report) = security {
+            let at = if report.analyzed_at > 0 { report.analyzed_at } else { at };
+            for a in &report.alerts {
+                let ev = legacy_event(a, at);
+                if !reg.events.iter().any(|e| e.id == ev.id) {
+                    reg.events.push(ev);
+                }
+            }
+            reg.security = Some(report);
+        }
+    }
+    v.data.registers.sort_by(|a, b| a.id.cmp(&b.id));
+    let header: HeaderVersion = serde_json::from_slice(&fs::read(v.dir.join("vault.json"))?)?;
+    if !lifted || header.version != HEADER_VERSION {
+        return Ok(());
+    }
+    match v.save() {
+        // header già v4 ma scrittura impossibile: si riprende al prossimo sblocco
+        Err(Error::Io(_)) => {
+            v.warnings.push(READ_ONLY.into());
+            Ok(())
+        }
+        r => r,
+    }
+}
+
+/// Alert di un report v3 come evento `legacy`: storia, senza stato né dispositivo.
+fn legacy_event(a: &Alert, at: u64) -> RegisterEvent {
+    let mut note = a.title.clone();
+    if !a.cve.is_empty() {
+        note = format!("{note} ({})", a.cve.join(", "));
+    }
+    RegisterEvent {
+        id: RegisterEvent::make_id(&a.id, at, "", EventKind::Legacy),
+        finding: a.id.clone(),
+        at,
+        kind: EventKind::Legacy,
+        note,
+        evidence: a.detail.chars().take(2000).collect(),
+        rules_version: if a.source == "ai" { "ai".into() } else { String::new() },
+        ..Default::default()
+    }
 }
 
 /// Solo con header v1: toglie cartella di appoggio e parti v2 di un tentativo interrotto.

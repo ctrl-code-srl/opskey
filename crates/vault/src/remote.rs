@@ -40,6 +40,8 @@ pub enum RecordKind {
     Node,
     Item,
     Settings,
+    /// Registro dei riscontri di un server (`security_register`).
+    Register,
     /// Lapide.
     Deleted,
 }
@@ -121,6 +123,7 @@ pub(crate) fn verify_remote(collections: &HashMap<String, Collection>, personal:
         Body::Node(n) => n.id == env.id && env.id != SETTINGS_ID,
         Body::Item(i) => i.id == env.id && env.id != SETTINGS_ID,
         Body::Settings(_) => env.id == SETTINGS_ID && env.collection == personal,
+        Body::Register(r) => r.id == env.id && r.id == SecurityRegister::id_for(&r.server_id),
         Body::Deleted => env.id != SETTINGS_ID,
     };
     if !ok {
@@ -317,6 +320,7 @@ impl Vault {
             Body::Node(n) => (RecordKind::Node, false, n.parent_id.clone()),
             Body::Item(i) => (RecordKind::Item, i.file.is_some(), i.node_id.clone()),
             Body::Settings(_) => (RecordKind::Settings, false, None),
+            Body::Register(_) => (RecordKind::Register, false, None),
             Body::Deleted => (RecordKind::Deleted, false, None),
         };
         let record = SyncRecord { id: v.env.id, rev: v.env.rev, h: v.h, deleted: kind == RecordKind::Deleted };
@@ -340,12 +344,14 @@ impl Vault {
             Body::Node(_) => self.data.nodes.iter().find(|n| &n.id == id).map(|n| ser(&BodyRef::Node(n))),
             Body::Item(_) => self.data.items.iter().find(|i| &i.id == id).map(|i| ser(&BodyRef::Item(i))),
             Body::Settings(_) => Some(ser(&BodyRef::Settings { settings: &self.data.settings, ai_keys: &self.data.ai_keys })),
+            Body::Register(_) => self.data.registers.iter().find(|r| &r.id == id).map(|r| ser(&BodyRef::Register(r))),
             Body::Deleted => None,
         };
         let remote = match &v.body {
             Body::Node(n) => ser(&BodyRef::Node(n)),
             Body::Item(i) => ser(&BodyRef::Item(i)),
             Body::Settings(s) => ser(&BodyRef::Settings { settings: &s.settings, ai_keys: &s.ai_keys }),
+            Body::Register(r) => ser(&BodyRef::Register(r)),
             Body::Deleted => return Ok(false),
         };
         Ok(match local {
@@ -466,6 +472,7 @@ impl Vault {
                 self.written.remove(&id);
                 self.data.nodes.retain(|n| n.id != id);
                 self.data.items.retain(|i| i.id != id);
+                self.data.registers.retain(|r| r.id != id);
             }
             fs::create_dir_all(tomb.parent().ok_or(Error::Corrupt)?)?;
             write_atomic(&tomb, &bytes)?;
@@ -494,6 +501,11 @@ impl Vault {
                 self.data.items.sort_by(|a, b| a.id.cmp(&b.id));
             }
             Body::Settings(s) => (self.data.settings, self.data.ai_keys) = (s.settings, s.ai_keys),
+            Body::Register(r) => {
+                self.data.registers.retain(|x| x.id != id);
+                self.data.registers.push(*r);
+                self.data.registers.sort_by(|a, b| a.id.cmp(&b.id));
+            }
             Body::Deleted => unreachable!("gestita sopra"),
         }
         self.written.insert(id, Written { collection: collection.to_string(), rev, plain: v.plain, file: file_hash(&bytes) });
@@ -571,6 +583,8 @@ impl Vault {
             Some(ser(&BodyRef::Node(n))?)
         } else if let Some(i) = self.data.items.iter().find(|i| i.id == id) {
             Some(ser(&BodyRef::Item(i))?)
+        } else if let Some(r) = self.data.registers.iter().find(|r| r.id == id) {
+            Some(ser(&BodyRef::Register(r))?)
         } else {
             None
         };

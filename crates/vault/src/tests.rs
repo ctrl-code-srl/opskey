@@ -372,13 +372,15 @@ fn server_scan_is_set_by_vault_and_kept_by_save_item() {
     v.set_server_scan_graph(&s.id, serde_json::json!({"nodes": []}), "nota".into()).unwrap();
     let mut stale = s.clone(); // form aperto prima della scansione
     stale.title = "srv1".into();
-    let scan = v.save_item(stale).unwrap().server.unwrap().scan.unwrap();
+    stale.server.as_mut().unwrap().scan = Some(ServerScan::default());
+    assert_eq!(v.save_item(stale).unwrap().server.unwrap().scan, None, "la scansione sta nel registro, non nella voce");
+    let scan = v.register(&s.id).unwrap().scan.clone().unwrap();
     assert_eq!(scan.inventory, inv);
     assert_eq!(scan.notes, "nota");
     assert!(scan.scanned_at > 0 && scan.graph.is_some());
 
     v.set_server_scan(&s.id, inv).unwrap();
-    assert_eq!(v.item(&s.id).unwrap().server.as_ref().unwrap().scan.as_ref().unwrap().graph, None, "nuova scansione: la mappa AI vecchia decade");
+    assert_eq!(v.register(&s.id).unwrap().scan.as_ref().unwrap().graph, None, "nuova scansione: la mappa AI vecchia decade");
 
     let old: Server = serde_json::from_str(r#"{"host":"h","os":null}"#).unwrap();
     assert_eq!(old.scan, None);
@@ -399,12 +401,13 @@ fn server_security_is_backend_owned_and_survives_rescan() {
     v.set_server_security(&s.id, SecurityReport { analyzed_at: 1, provider_model: String::new(), alerts: vec![alert.clone()] }).unwrap();
     let mut stale = s.clone();
     stale.title = "srv1".into();
-    let rep = v.save_item(stale).unwrap().server.unwrap().security.unwrap();
+    assert_eq!(v.save_item(stale).unwrap().server.unwrap().security, None);
+    let rep = v.register(&s.id).unwrap().security.clone().unwrap();
     assert_eq!(rep.alerts, vec![alert]);
     assert!(rep.analyzed_at > 1, "la data la mette il vault");
 
     v.set_server_scan(&s.id, ServerInventory::default()).unwrap();
-    assert!(v.item(&s.id).unwrap().server.as_ref().unwrap().security.is_some(), "una nuova scansione non cancella l'analisi");
+    assert!(v.register(&s.id).unwrap().security.is_some(), "una nuova scansione non cancella l'analisi");
 
     let old: Server = serde_json::from_str(r#"{"host":"h","scan":null}"#).unwrap();
     assert_eq!(old.security, None);
@@ -504,7 +507,7 @@ fn v2_roundtrip_one_file_per_entry() {
     drop(v);
 
     let header: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
-    assert_eq!(header["version"], 3);
+    assert_eq!(header["version"], HEADER_VERSION);
     // una voce per file: due voci, un nodo, le impostazioni
     assert_eq!(fs::read_dir(dir.path().join("entries")).unwrap().count(), 4);
     for needle in [&b"gruppo-segreto"[..], b"pw-del-db", b"nota.txt", b"contenuto riservato", b"SEGRETA"] {
@@ -723,7 +726,7 @@ fn v1_vault_is_migrated_on_unlock() {
     drop(v);
 
     let header: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
-    assert_eq!(header["version"], 3);
+    assert_eq!(header["version"], HEADER_VERSION);
     // v1 archiviato, non più in uso; niente cartella di appoggio
     assert!(!dir.path().join("data.enc").exists());
     assert!(!dir.path().join("blobs").join("i-file.enc").exists());
@@ -748,7 +751,7 @@ fn interrupted_migration_loses_nothing() {
         assert!(Vault::unlock(dir.path(), PW).is_err(), "passo {step}");
         migrate::FAIL_AT.with(|f| f.set(0));
         let header: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
-        assert_eq!(header["version"], if step < 6 { 1 } else { 3 }, "passo {step}");
+        assert_eq!(header["version"], if step < 6 { 1 } else { HEADER_VERSION }, "passo {step}");
 
         let v = Vault::unlock(dir.path(), PW).unwrap();
         same_data(&v.data, &data);
@@ -1139,7 +1142,7 @@ fn v2_vault_becomes_v3_without_touching_entries() {
     let f = data.items.iter().find(|i| i.file.is_some()).unwrap();
     assert_eq!(v.read_file(&f.id).unwrap().as_slice(), b"allegato");
     drop(v);
-    assert_eq!(header_version(dir.path()), 3);
+    assert_eq!(header_version(dir.path()), HEADER_VERSION);
     // tombstones/ nasce con la prima lapide
     // cambia solo la versione nell'header: voci, collezioni e blob identici
     let after = snapshot(dir.path());
@@ -1150,8 +1153,8 @@ fn v2_vault_becomes_v3_without_touching_entries() {
     }
     let (mut hb, mut ha): (serde_json::Value, serde_json::Value) =
         (serde_json::from_slice(&before[Path::new("vault.json")]).unwrap(), serde_json::from_slice(&after[Path::new("vault.json")]).unwrap());
-    hb["version"] = 3.into();
-    ha["version"] = 3.into();
+    hb["version"] = HEADER_VERSION.into();
+    ha["version"] = HEADER_VERSION.into();
     assert_eq!(ha, hb);
     // idempotente: il secondo sblocco non cambia nulla
     let again = snapshot(dir.path());
@@ -1167,11 +1170,11 @@ fn interrupted_v2_migration_loses_nothing() {
         migrate::FAIL_AT.with(|f| f.set(step));
         assert!(Vault::unlock(dir.path(), PW).is_err(), "passo {step}");
         migrate::FAIL_AT.with(|f| f.set(0));
-        assert_eq!(header_version(dir.path()), if step == 11 { 2 } else { 3 }, "passo {step}");
+        assert_eq!(header_version(dir.path()), if step == 11 { 2 } else { HEADER_VERSION }, "passo {step}");
         let v = Vault::unlock(dir.path(), PW).unwrap();
         same_data(&v.data, &data);
         assert!(v.open_warnings().is_empty(), "passo {step}");
-        assert_eq!(header_version(dir.path()), 3, "passo {step}");
+        assert_eq!(header_version(dir.path()), HEADER_VERSION, "passo {step}");
         assert!(!dir.path().join("migrate.lock").exists(), "passo {step}");
     }
 }
@@ -1182,10 +1185,11 @@ fn unknown_newer_version_is_refused_clearly() {
     drop(Vault::create(dir.path(), PW).unwrap());
     let before = snapshot(dir.path());
     let mut h: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
-    h["version"] = 4.into();
+    // è anche ciò che fa un client v3 davanti a un vault v4: stesso ramo, versione diversa
+    h["version"] = (HEADER_VERSION + 1).into();
     fs::write(dir.path().join("vault.json"), serde_json::to_vec_pretty(&h).unwrap()).unwrap();
     match Vault::unlock(dir.path(), PW) {
-        Err(Error::Invalid(m)) => assert!(m.contains("non supportata: 4") && m.contains("aggiorna"), "{m}"),
+        Err(Error::Invalid(m)) => assert!(m.contains(&format!("non supportata: {}", HEADER_VERSION + 1)) && m.contains("aggiorna"), "{m}"),
         other => panic!("{:?}", other.err()),
     }
     // nessun file toccato oltre all'header alterato dal test
@@ -1497,7 +1501,7 @@ fn read_only_v2_opens_without_migrating() {
     assert_eq!(header_version(dir.path()), 2);
     assert!(!dir.path().join("migrate.lock").exists());
     Vault::unlock(dir.path(), PW).unwrap();
-    assert_eq!(header_version(dir.path()), 3);
+    assert_eq!(header_version(dir.path()), HEADER_VERSION);
 }
 
 /// Vault v2 scritto dal codice di `master` prima del v3 (dati finti, password
@@ -1512,7 +1516,7 @@ fn real_v2_fixture_migrates_to_v3() {
 
     let mut v = Vault::unlock(dir.path(), "fixture-v2-password").unwrap();
     assert!(v.open_warnings().is_empty(), "{:?}", v.open_warnings());
-    assert_eq!(header_version(dir.path()), 3);
+    assert_eq!(header_version(dir.path()), HEADER_VERSION);
     let after = snapshot(dir.path());
     for (p, bytes) in &before {
         if p != Path::new("vault.json") {
@@ -2137,4 +2141,194 @@ fn adopt_at_max_rev_is_refused_explicitly() {
     let err = b.adopt_remote(&p, &raw, Some(&local.h), None).unwrap_err();
     assert!(err.to_string().contains("revisione massima"), "{err}");
     assert_eq!(record(&b, &p, &it.id), local);
+}
+
+const V3_PW: &str = "fixture-v3-password";
+
+/// Copia in una cartella temporanea del vault v3 scritto dal codice prima del v4 (dati
+/// finti, password nota): un server con scansione, mappa e report, uno senza.
+fn real_v3(dir: &Path) {
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/v3"), dir);
+    assert_eq!(header_version(dir), 3);
+}
+
+fn web_server(v: &Vault) -> Item {
+    v.data.items.iter().find(|i| i.title == "Web finto").unwrap().clone()
+}
+
+/// Ciò che il v3 aveva nella voce del server ora sta nel registro, identico.
+fn assert_lifted(v: &Vault) {
+    let s = web_server(v);
+    let srv = s.server.as_ref().unwrap();
+    assert_eq!((&srv.scan, &srv.security), (&None, &None));
+    assert_eq!(srv.password.as_str(), "password-server-finta");
+    let r = v.register(&s.id).unwrap();
+    assert_eq!((r.id.as_str(), r.server_id.as_str()), (SecurityRegister::id_for(&s.id).as_str(), s.id.as_str()));
+    let scan = r.scan.as_ref().unwrap();
+    assert_eq!(scan.inventory.hostname, "web-finto");
+    assert_eq!(scan.inventory.ports[0].port, 3306);
+    assert_eq!(scan.inventory.fact("sshd.permitrootlogin"), Fact::Value("yes".into()));
+    assert_eq!(scan.graph, Some(serde_json::json!({"nodes": [{"id": "mariadb"}], "edges": []})));
+    assert_eq!(scan.notes, "nota della mappa");
+    let rep = r.security.as_ref().unwrap();
+    assert_eq!(rep.provider_model, "anthropic claude-finto");
+    assert_eq!(rep.alerts.len(), 2);
+    // gli alert diventano la storia iniziale, senza stato
+    assert!(r.findings.is_empty());
+    let ev: Vec<(&str, EventKind)> = r.events.iter().map(|e| (e.finding.as_str(), e.kind)).collect();
+    assert_eq!(ev, vec![("net.db-exposed:3306", EventKind::Legacy), ("ai-1", EventKind::Legacy)]);
+    assert!(r.events[1].note.contains("CVE-2023-0001"));
+    assert!(r.events.iter().all(|e| e.at == rep.analyzed_at && e.before.is_none() && e.after.is_none()));
+    // il server senza scansione non ha registro
+    let other = v.data.items.iter().find(|i| i.title == "Server senza scansione").unwrap();
+    assert!(v.register(&other.id).is_none());
+}
+
+#[test]
+fn real_v3_fixture_migrates_to_v4_without_losses() {
+    let dir = tempfile::tempdir().unwrap();
+    real_v3(dir.path());
+    let before = snapshot(dir.path());
+    assert!(matches!(Vault::unlock(dir.path(), "wrong password!"), Err(Error::WrongPassword)));
+    assert_eq!(snapshot(dir.path()), before, "password errata: nessun file toccato");
+
+    let v = Vault::unlock(dir.path(), V3_PW).unwrap();
+    assert!(v.open_warnings().is_empty(), "{:?}", v.open_warnings());
+    assert_eq!(header_version(dir.path()), HEADER_VERSION);
+    assert_lifted(&v);
+    // il resto del vault è com'era
+    let cred = v.data.items.iter().find(|i| i.title == "Database finto").unwrap();
+    assert_eq!(cred.fields[0].value.as_str(), "segreto-finto-123");
+    let f = v.data.items.iter().find(|i| i.file.is_some()).unwrap();
+    assert_eq!(v.read_file(&f.id).unwrap().as_slice(), b"contenuto del file finto");
+    assert!(!v.data.items.iter().any(|i| i.title == "Da eliminare"));
+    assert_eq!(v.data.ai_keys.anthropic.as_str(), "chiave-api-finta");
+    // il registro sta nella collezione del server (condivisa col cliente), non nella personale
+    let s = web_server(&v);
+    let rid = SecurityRegister::id_for(&s.id);
+    assert_eq!(v.written[&rid].collection, v.written[&s.id].collection);
+    assert_ne!(v.written[&rid].collection, v.personal());
+    // solo la voce del server e il registro nuovo cambiano
+    let after = snapshot(dir.path());
+    for (p, bytes) in &before {
+        if p != Path::new("vault.json") && *p != Path::new("entries").join(format!("{}.json", s.id)) {
+            assert_eq!(after.get(p), Some(bytes), "{p:?}");
+        }
+    }
+    assert_eq!(after.len(), before.len() + 1);
+    drop(v);
+
+    // riaperto: stesso contenuto, nessuna riscrittura
+    let again = snapshot(dir.path());
+    let v = Vault::unlock(dir.path(), V3_PW).unwrap();
+    assert!(v.open_warnings().is_empty(), "{:?}", v.open_warnings());
+    assert_lifted(&v);
+    assert_eq!(snapshot(dir.path()), again);
+}
+
+/// Interruzione fra la scrittura del registro e quella della voce del server: allo
+/// sblocco dopo la scansione è in entrambi, e la migrazione riprende senza duplicare.
+#[test]
+fn interrupted_v3_lift_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    real_v3(dir.path());
+    let v = Vault::unlock(dir.path(), V3_PW).unwrap();
+    let server_entry = Path::new("entries").join(format!("{}.json", web_server(&v).id));
+    drop(v);
+    fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/v3").join(&server_entry), dir.path().join(&server_entry)).unwrap();
+    let v = Vault::unlock(dir.path(), V3_PW).unwrap();
+    assert_lifted(&v);
+    drop(v);
+    let v = Vault::unlock(dir.path(), V3_PW).unwrap();
+    assert!(v.open_warnings().is_empty(), "{:?}", v.open_warnings());
+    assert_lifted(&v);
+}
+
+/// Header non aggiornabile: le voci restano v3 sul disco (un client v3 le apre ancora),
+/// l'app vede comunque il registro in memoria.
+#[test]
+fn read_only_v3_lifts_only_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    real_v3(dir.path());
+    let before = snapshot(dir.path());
+    migrate::FAIL_AT.with(|f| f.set(13));
+    let v = Vault::unlock(dir.path(), V3_PW);
+    migrate::FAIL_AT.with(|f| f.set(0));
+    let v = v.unwrap();
+    assert!(v.open_warnings().iter().any(|w| w.contains("non è scrivibile")));
+    assert_lifted(&v);
+    drop(v);
+    assert_eq!(snapshot(dir.path()), before);
+    assert_lifted(&Vault::unlock(dir.path(), V3_PW).unwrap());
+}
+
+#[test]
+fn register_is_backend_owned_follows_server_and_skips_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let mut s = item(ItemKind::Server, "srv");
+    s.server = Some(Server { host: "h".into(), ..Default::default() });
+    let s = v.save_item(s).unwrap();
+    let doc = v.save_item(item(ItemKind::Document, "d")).unwrap();
+    assert!(v.set_server_scan(&doc.id, ServerInventory::default()).is_err(), "solo per i server");
+    assert!(v.update_register(&doc.id, |_| Ok(())).is_err());
+    v.set_server_scan(&s.id, ServerInventory { hostname: "h1".into(), ..Default::default() }).unwrap();
+    // id e server non li cambia chi aggiorna
+    v.update_register(&s.id, |r| {
+        r.id = "altro".into();
+        r.server_id = "altro".into();
+        r.events.push(RegisterEvent { id: "e1".into(), finding: "f".into(), kind: EventKind::Verified, ..Default::default() });
+        Ok(())
+    })
+    .unwrap();
+    let rid = SecurityRegister::id_for(&s.id);
+    assert_eq!(v.register(&s.id).unwrap().id, rid);
+    // l'interfaccia vede scansione e report nella voce, come nel v3
+    assert_eq!(v.with_register(v.item(&s.id).unwrap().clone()).server.unwrap().scan.unwrap().inventory.hostname, "h1");
+    drop(v);
+
+    // registro illeggibile: si salta, si segnala e non si sovrascrive
+    let path = dir.path().join("entries").join(format!("{rid}.json"));
+    let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    raw["rev"] = 999.into();
+    fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    let damaged = fs::read(&path).unwrap();
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.open_warnings().iter().any(|w| w.contains(&rid)), "{:?}", v.open_warnings());
+    assert!(v.register(&s.id).is_none());
+    assert!(v.set_server_scan(&s.id, ServerInventory::default()).is_err());
+    v.save().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), damaged);
+    drop(v);
+
+    // eliminare il server elimina il registro (con la sua lapide)
+    fs::remove_file(&path).unwrap();
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    v.set_server_scan(&s.id, ServerInventory::default()).unwrap();
+    assert!(path.exists());
+    v.delete_item(&s.id).unwrap();
+    assert!(!path.exists() && v.register(&s.id).is_none());
+}
+
+/// Il registro segue il server quando questo cambia collezione.
+#[test]
+fn register_moves_with_its_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let cli = v.save_node(node(None, NodeKind::Client, "c")).unwrap();
+    let shared = v.create_collection(&cli.id).unwrap();
+    let mut s = item(ItemKind::Server, "srv");
+    s.server = Some(Server { host: "h".into(), ..Default::default() });
+    let s = v.save_item(s).unwrap();
+    v.set_server_scan(&s.id, ServerInventory::default()).unwrap();
+    let rid = SecurityRegister::id_for(&s.id);
+    assert_eq!(v.written[&rid].collection, v.personal());
+    let mut moved = v.item(&s.id).unwrap().clone();
+    moved.node_id = Some(cli.id.clone());
+    v.save_item(moved).unwrap();
+    assert_eq!(v.written[&rid].collection, shared);
+    drop(v);
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.open_warnings().is_empty(), "{:?}", v.open_warnings());
+    assert!(v.register(&s.id).unwrap().scan.is_some());
 }

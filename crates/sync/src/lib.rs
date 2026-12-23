@@ -378,10 +378,14 @@ fn kind_of(vault: &Vault, views: &BTreeMap<String, View>, id: &str) -> Kind {
     if vault.data.items.iter().any(|i| i.id == id) {
         return Kind::Item;
     }
+    if vault.data.registers.iter().any(|r| r.id == id) {
+        return Kind::Register;
+    }
     let remote = views.values().filter_map(|v| v.raws.get(id)).map(|(r, _)| r.kind).find(|k| *k != RecordKind::Deleted);
     match remote {
         Some(RecordKind::Node) => Kind::Node,
         Some(RecordKind::Settings) => Kind::Settings,
+        Some(RecordKind::Register) => Kind::Register,
         _ => Kind::Item,
     }
 }

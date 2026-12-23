@@ -322,11 +322,12 @@ pub struct Server {
     /// Sistema operativo rilevato all'ultimo collegamento SSH; lo scrive solo
     /// [`crate::Vault::set_server_os`], `save_item` conserva quello salvato.
     pub os: Option<ServerOs>,
-    /// Ultima scansione dell'architettura; la scrive solo
-    /// [`crate::Vault::set_server_scan`], `save_item` conserva quella salvata.
+    /// Dal v4 la scansione sta nel registro ([`SecurityRegister::scan`]): qui si
+    /// legge solo da una voce v3 da migrare, e la riempie l'app nella copia per
+    /// l'interfaccia. Nel vault resta `null` (si scrive com'era: le voci senza
+    /// scansione non cambiano con la migrazione).
     pub scan: Option<ServerScan>,
-    /// Ultima analisi di sicurezza; la scrive solo [`crate::Vault::set_server_security`].
-    /// Una nuova scansione non la cancella: è "vecchia" se `analyzed_at < scan.scanned_at`.
+    /// Come `scan`: dal v4 sta in [`SecurityRegister::security`].
     pub security: Option<SecurityReport>,
     /// Voce `server` attraverso cui collegarsi (jump host); può a sua volta averne uno.
     pub jump_host_id: Option<String>,
@@ -422,6 +423,183 @@ pub struct Alert {
     pub remediation: String,
     /// `rule` o `ai`.
     pub source: String,
+}
+
+/// Voce `security_register` (vault v4, `docs/SECURITY-ANALYSIS-DESIGN.md` 4): una per
+/// server, nella stessa collezione, nascosta dagli elenchi. Tiene ultima scansione, ultimo
+/// risultato, stato dei riscontri e la loro storia. Nessun segreto: solo dati già ripuliti
+/// dalla raccolta e testo scritto dall'utente.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SecurityRegister {
+    /// `sr-<id del server>` ([`SecurityRegister::id_for`]): due dispositivi che creano il
+    /// registro dello stesso server scrivono la stessa voce, e il sync la fonde.
+    pub id: String,
+    pub server_id: String,
+    pub scan: Option<ServerScan>,
+    /// Ultimo risultato (regole e AI). È "vecchio" se `analyzed_at < scan.scanned_at`.
+    pub security: Option<SecurityReport>,
+    /// Stato corrente per id di riscontro. Ricalcolabile dagli eventi: è lo stato `after`
+    /// dell'ultimo evento che lo cambia, in ordine `(at, id)`.
+    pub findings: BTreeMap<String, FindingState>,
+    /// Storia: solo aggiunte, mai accorciata.
+    pub events: Vec<RegisterEvent>,
+}
+
+impl SecurityRegister {
+    pub fn id_for(server_id: &str) -> String {
+        format!("sr-{server_id}")
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingStatus {
+    #[default]
+    Open,
+    /// Lo imposta solo la riconciliazione, quando il riscontro non è più rilevato.
+    Fixed,
+    /// Rischio accettato: motivazione e scadenza.
+    Accepted,
+    FalsePositive,
+}
+
+/// Stato corrente di un riscontro nel registro.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FindingState {
+    pub status: FindingStatus,
+    pub severity: Severity,
+    pub title: String,
+    /// Impronta ed evidenza sintetica dell'ultima rilevazione.
+    pub fingerprint: String,
+    pub evidence: String,
+    /// CVE nel catalogo KEV (sfruttata attivamente) all'ultima rilevazione.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kev: bool,
+    pub first_seen: u64,
+    pub last_seen: u64,
+    /// L'utente ha dichiarato la correzione: la prossima scansione la conferma o la smentisce.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fix_declared: bool,
+    /// Correzione dichiarata ma ancora rilevata: va messo in evidenza.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fix_not_confirmed: bool,
+    /// Ultima scansione senza dati per valutarlo (sezione mancante, permesso negato).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub not_verifiable: bool,
+    /// Ambito di `accepted` / `false_positive`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiver: Option<Waiver>,
+}
+
+/// Ambito in cui vale una decisione dell'utente: se l'evidenza cambia, decade.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Waiver {
+    pub fingerprint: String,
+    pub evidence: String,
+    pub severity: Severity,
+    pub kev: bool,
+    /// Scadenza (secondi Unix); 0 = nessuna (falso positivo).
+    pub expires: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    // della riconciliazione
+    Detected,
+    FixNotConfirmed,
+    FixVerified,
+    NotVerifiable,
+    Regressed,
+    WaiverVoid,
+    WaiverExpired,
+    // dell'utente
+    FixDeclared,
+    Accepted,
+    FalsePositive,
+    Reopened,
+    /// Verifica puntuale (es. via SSH): non cambia lo stato, resta nella storia.
+    Verified,
+    /// Alert di un report v3 migrato: storia iniziale, senza stato.
+    #[default]
+    Legacy,
+}
+
+/// Come è stata fatta una verifica.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum VerifyMethod {
+    /// Controllo deterministico, identificato dal suo id (es. `port-filtered:3306`).
+    Check { check: String },
+    /// Verifica fatta a mano dall'utente, con la sua motivazione.
+    Manual { reason: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyOutcome {
+    /// Confermato risolto.
+    Resolved,
+    StillPresent,
+    Undetermined,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verification {
+    pub method: VerifyMethod,
+    pub outcome: VerifyOutcome,
+}
+
+/// Evento della storia di un riscontro. Solo aggiunto, mai modificato.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RegisterEvent {
+    /// Stabile, da `(riscontro, istante, dispositivo, tipo)` ([`RegisterEvent::make_id`]):
+    /// due repliche che uniscono gli stessi eventi non li duplicano.
+    pub id: String,
+    pub finding: String,
+    pub at: u64,
+    /// Dispositivo che l'ha registrato.
+    pub device: String,
+    /// Autore (nel team); vuoto per l'utente locale.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    pub kind: EventKind,
+    pub before: Option<FindingStatus>,
+    pub after: Option<FindingStatus>,
+    /// Motivazione o nota dell'utente, o spiegazione della riconciliazione.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// Evidenza sintetica, testuale e accorciata, mai segreti.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub evidence: String,
+    /// Scadenza di un `accepted`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub expires: u64,
+    /// `seq` del pacchetto dati e versione delle regole usati dalla scansione.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pack_seq: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rules_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Verification>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl RegisterEvent {
+    /// I primi 16 byte di SHA-256, in esadecimale, su `riscontro \0 istante \0 dispositivo \0 tipo`.
+    pub fn make_id(finding: &str, at: u64, device: &str, kind: EventKind) -> String {
+        use sha2::{Digest, Sha256};
+        let kind = serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+        let h = Sha256::digest(format!("{finding}\0{at}\0{device}\0{kind}").as_bytes());
+        h.iter().take(16).map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 /// Dati letti dal server (non fidati: già ripuliti e accorciati da chi li produce).
@@ -564,4 +742,6 @@ pub struct VaultData {
     pub items: Vec<Item>,
     pub settings: Settings,
     pub ai_keys: AiKeys,
+    /// Registri dei riscontri, uno per server (voci `security_register`).
+    pub registers: Vec<SecurityRegister>,
 }

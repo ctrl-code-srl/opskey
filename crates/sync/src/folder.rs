@@ -96,6 +96,7 @@ fn merge(vault: &mut Vault, c: &FolderConflict) -> Result<Option<String>, SyncEr
     let kind = match (&theirs, c.id.as_str()) {
         (Some(_), _) => Kind::Item,
         (None, SETTINGS_ID) => Kind::Settings,
+        (None, id) if vault.data.registers.iter().any(|r| r.id == id) => Kind::Register,
         (None, _) => Kind::Node,
     };
     // vince la `rev` maggiore (a parità `h`), uguale su ogni dispositivo; fra
@@ -127,6 +128,7 @@ fn merge(vault: &mut Vault, c: &FolderConflict) -> Result<Option<String>, SyncEr
     Ok(Some(match kind {
         Kind::Item => "Due versioni della stessa voce: la seconda è salvata come \"copia in conflitto\"".to_string(),
         Kind::Node => "Un nodo è stato modificato in due posti: è rimasta la versione più recente, l'altra è in conflicts-resolved".to_string(),
+        Kind::Register => "Registro dei riscontri modificato in due posti: è rimasta la versione più recente, l'altra è in conflicts-resolved".to_string(),
         Kind::Settings => "Impostazioni modificate in due posti: è rimasta la versione più recente, l'altra è in conflicts-resolved".to_string(),
     }))
 }

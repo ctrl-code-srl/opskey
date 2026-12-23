@@ -1,4 +1,4 @@
-//! Vault locale cifrato, formato v3 (descritto in `FORMAT.md`).
+//! Vault locale cifrato, formato v4 (descritto in `FORMAT.md`).
 //!
 //! Su disco (cartella del vault):
 //! - `vault.json`: header in chiaro: versione, parametri Argon2id, chiavi pubbliche
@@ -6,14 +6,14 @@
 //!   password. Cambiare password riscrive solo questo file.
 //! - `collections/<id>.json`: chiave di ogni collezione (unità di condivisione)
 //!   avvolta per l'utente con HPKE e firmata.
-//! - `entries/<id>.json`: ogni nodo, voce e le impostazioni, cifrati uno per uno
-//!   con la chiave della loro collezione.
+//! - `entries/<id>.json`: ogni nodo, voce, registro dei riscontri e le
+//!   impostazioni, cifrati uno per uno con la chiave della loro collezione.
 //! - `blobs/<collezione>/<id>.enc`: contenuto dei file.
 //! - `tombstones/<collezione>/<id>.json`: lapidi di voci eliminate o spostate
 //!   in un'altra collezione (servono al sync).
 //!
-//! Un vault v1 (un solo `data.enc`) o v2 (senza lapidi) si migra al primo
-//! sblocco: vedi `migrate.rs`.
+//! Un vault v1 (un solo `data.enc`), v2 (senza lapidi) o v3 (scansioni dentro
+//! la voce del server) si migra al primo sblocco: vedi `migrate.rs`.
 //! Ogni scrittura passa da un file temporaneo e un rename: un crash non lascia
 //! un file a metà.
 
@@ -46,7 +46,7 @@ pub use model::*;
 
 // prefisso storico `termadv/` (nome precedente del prodotto): cambiarlo renderebbe illeggibili i vault esistenti (vale anche per entry/collection/blob)
 const AAD_KEYRING: &[u8] = b"termadv/keyring/v2";
-const HEADER_VERSION: u32 = 3;
+const HEADER_VERSION: u32 = 4;
 const MIN_PASSWORD_LEN: usize = 10;
 /// Id (e nome del file) delle impostazioni.
 pub const SETTINGS_ID: &str = "settings";
@@ -119,7 +119,7 @@ pub fn exists(dir: &Path) -> bool {
     dir.join("vault.json").is_file()
 }
 
-/// Header v2 e v3 (`vault.json`): cambia solo `version`.
+/// Header v2, v3 e v4 (`vault.json`): cambia solo `version`.
 #[derive(Serialize, Deserialize)]
 struct Header {
     version: u32,
@@ -185,6 +185,8 @@ enum Body {
     Node(Node),
     Item(Box<Item>),
     Settings(SettingsBody),
+    #[serde(rename = "security_register")]
+    Register(Box<SecurityRegister>),
     /// Lapide: solo in `tombstones/`.
     Deleted,
 }
@@ -203,6 +205,8 @@ enum BodyRef<'a> {
     Node(&'a Node),
     Item(&'a Item),
     Settings { settings: &'a Settings, ai_keys: &'a AiKeys },
+    #[serde(rename = "security_register")]
+    Register(&'a SecurityRegister),
     Deleted,
 }
 
@@ -475,7 +479,7 @@ impl Vault {
         let header: HeaderVersion = serde_json::from_slice(&fs::read(dir.join("vault.json"))?)?;
         let mut v = match header.version {
             1 => migrate::from_v1(dir, password)?,
-            2 => migrate::from_v2(dir, password)?,
+            2 | 3 => migrate::from_v2_or_v3(dir, password, header.version)?,
             HEADER_VERSION => {
                 let v = Vault::open(dir, password)?;
                 // riordino: se fallisce il vault v2 è comunque integro, si riprova al prossimo sblocco
@@ -484,6 +488,9 @@ impl Vault {
             }
             n => return Err(unsupported(n)),
         };
+        // v3 → v4: scansioni e report dalla voce server al registro. Dopo l'header, così
+        // un client v3 non apre un vault a metà; un'interruzione si riprende da qui.
+        migrate::lift_scans(&mut v)?;
         // voci precedenti a `secret_changed_at`: la data migliore che si ha è l'ultima modifica
         // (sottostima l'età); resta in memoria e si scrive al primo salvataggio
         for it in v.data.items.iter_mut().filter(|i| i.secret_changed_at == 0 && !i.secret_material().is_empty()) {
@@ -518,6 +525,7 @@ impl Vault {
                     Body::Node(n) if n.id == id => data.nodes.push(n),
                     Body::Item(i) if i.id == id => data.items.push(*i),
                     Body::Settings(s) if id == SETTINGS_ID => (data.settings, data.ai_keys) = (s.settings, s.ai_keys),
+                    Body::Register(r) if r.id == id => data.registers.push(*r),
                     _ => return Err(Unreadable::Format),
                 }
                 written.insert(id.clone(), Written { collection: env.collection, rev: env.rev, plain, file: file_hash(&raw) });
@@ -564,6 +572,7 @@ impl Vault {
         // l'ordine di read_dir dipende dal filesystem: si fissa per id
         data.nodes.sort_by(|a, b| a.id.cmp(&b.id));
         data.items.sort_by(|a, b| a.id.cmp(&b.id));
+        data.registers.sort_by(|a, b| a.id.cmp(&b.id));
         warnings.sort();
         Ok(Vault { dir: dir.to_path_buf(), keyring, collections, written, skipped_files: vec![], tombs, unreadable, rev_floor, warnings, hold_moves: false, data })
     }
@@ -595,9 +604,19 @@ impl Vault {
         let of_node = self.node_collections();
         let cid = |n: Option<&String>| n.and_then(|n| of_node.get(n)).cloned().unwrap_or_else(|| personal.clone());
         let ser = |b: &BodyRef| -> Result<Zeroizing<Vec<u8>>> { Ok(Zeroizing::new(serde_json::to_vec(b)?)) };
-        let mut want = Vec::with_capacity(self.data.nodes.len() + self.data.items.len() + 1);
+        let mut want = Vec::with_capacity(self.data.nodes.len() + self.data.registers.len() + self.data.items.len() + 1);
         for n in &self.data.nodes {
             want.push((n.id.clone(), cid(Some(&n.id)), ser(&BodyRef::Node(n))?, false));
+        }
+        // registri prima delle voci: la migrazione v3 → v4 scrive il registro prima di
+        // togliere la scansione dalla voce del server
+        for r in &self.data.registers {
+            let collection = match self.data.items.iter().find(|i| i.id == r.server_id) {
+                Some(s) => cid(s.node_id.as_ref()),
+                // server non (ancora) letto: il registro resta dov'è
+                None => self.written.get(&r.id).map(|w| w.collection.clone()).unwrap_or_else(|| personal.clone()),
+            };
+            want.push((r.id.clone(), collection, ser(&BodyRef::Register(r))?, false));
         }
         for i in &self.data.items {
             want.push((i.id.clone(), cid(i.node_id.as_ref()), ser(&BodyRef::Item(i))?, i.file.is_some()));
@@ -984,8 +1003,9 @@ impl Vault {
                 // un modulo aperto prima del primo collegamento non deve azzerare l'impronta TOFU
                 s.host_key = slot.server.as_ref().map(|s| s.host_key.clone()).unwrap_or_default();
                 s.os = slot.server.as_ref().and_then(|s| s.os.clone());
-                s.scan = slot.server.as_ref().and_then(|s| s.scan.clone());
-                s.security = slot.server.as_ref().and_then(|s| s.security.clone());
+                // scansione e report stanno nel registro: la copia arrivata dall'interfaccia non conta
+                s.scan = None;
+                s.security = None;
             }
             // shortcut: un testo vuoto non sovrascrive mai quello salvato (lo snapshot non lo porta),
             // quindi un documento non si svuota del tutto dal form; da rivedere con un flag esplicito.
@@ -1013,16 +1033,15 @@ impl Vault {
         self.data.items.iter().filter(hit).map(|i| i.id.clone()).collect()
     }
 
-    /// Registra una nuova scansione (sostituisce la precedente e la sua mappa AI).
+    /// Registra una nuova scansione nel registro del server (sostituisce la precedente e la sua mappa AI).
     pub fn set_server_scan(&mut self, item_id: &str, inventory: ServerInventory) -> Result<()> {
-        let server = self.server_mut(item_id)?;
-        server.scan = Some(ServerScan { scanned_at: now(), inventory, graph: None, notes: String::new() });
+        self.register_mut(item_id)?.scan = Some(ServerScan { scanned_at: now(), inventory, graph: None, notes: String::new() });
         self.save()
     }
 
     /// Salva la mappa AI sulla scansione esistente.
     pub fn set_server_scan_graph(&mut self, item_id: &str, graph: serde_json::Value, notes: String) -> Result<()> {
-        let scan = self.server_mut(item_id)?.scan.as_mut().ok_or(Error::NotFound)?;
+        let scan = self.register_mut(item_id)?.scan.as_mut().ok_or(Error::NotFound)?;
         scan.graph = Some(graph);
         scan.notes = notes;
         self.save()
@@ -1030,10 +1049,58 @@ impl Vault {
 
     /// Salva l'analisi di sicurezza (sostituisce la precedente); `analyzed_at` lo decide il vault.
     pub fn set_server_security(&mut self, item_id: &str, mut report: SecurityReport) -> Result<()> {
-        let server = self.server_mut(item_id)?;
         report.analyzed_at = now();
-        server.security = Some(report);
+        self.register_mut(item_id)?.security = Some(report);
         self.save()
+    }
+
+    /// Copia di `item` con scansione e report del suo registro dentro la voce server: la
+    /// forma che l'interfaccia legge (come nel v3). Solo per l'interfaccia, mai da salvare.
+    pub fn with_register(&self, mut item: Item) -> Item {
+        let reg = self.register(&item.id);
+        if let Some(s) = item.server.as_mut() {
+            s.scan = reg.and_then(|r| r.scan.clone());
+            s.security = reg.and_then(|r| r.security.clone());
+        }
+        item
+    }
+
+    /// Registro dei riscontri del server `server_id`, se esiste.
+    pub fn register(&self, server_id: &str) -> Option<&SecurityRegister> {
+        let id = SecurityRegister::id_for(server_id);
+        self.data.registers.iter().find(|r| r.id == id)
+    }
+
+    /// Registro del server, creato vuoto se manca. Errore se `server_id` non è un server
+    /// o se il file del registro c'è ma non si è letto (non si sovrascrive).
+    fn register_mut(&mut self, server_id: &str) -> Result<&mut SecurityRegister> {
+        self.server_mut(server_id)?;
+        let id = SecurityRegister::id_for(server_id);
+        if self.unreadable.contains(&id) {
+            return Err(Error::Invalid("il registro dei riscontri di questo server è illeggibile: non viene sovrascritto".into()));
+        }
+        let pos = match self.data.registers.iter().position(|r| r.id == id) {
+            Some(p) => p,
+            None => {
+                self.data.registers.push(SecurityRegister { id: id.clone(), server_id: server_id.to_string(), ..Default::default() });
+                self.data.registers.sort_by(|a, b| a.id.cmp(&b.id));
+                self.data.registers.iter().position(|r| r.id == id).ok_or(Error::NotFound)?
+            }
+        };
+        Ok(&mut self.data.registers[pos])
+    }
+
+    /// Sostituisce il registro del server con `f(registro)` e salva: è così che la
+    /// riconciliazione e gli eventi dell'utente lo aggiornano.
+    pub fn update_register<T>(&mut self, server_id: &str, f: impl FnOnce(&mut SecurityRegister) -> Result<T>) -> Result<T> {
+        let reg = self.register_mut(server_id)?;
+        let mut copy = reg.clone();
+        let out = f(&mut copy)?;
+        // id e server non li decide il chiamante
+        (copy.id, copy.server_id) = (reg.id.clone(), reg.server_id.clone());
+        *reg = copy;
+        self.save()?;
+        Ok(out)
     }
 
     fn server_mut(&mut self, item_id: &str) -> Result<&mut Server> {
@@ -1102,6 +1169,9 @@ impl Vault {
         if before == self.data.items.len() {
             return Err(Error::NotFound);
         }
+        // il registro segue il server (un registro illeggibile resta: `save` non lo tocca)
+        let reg = SecurityRegister::id_for(id);
+        self.data.registers.retain(|r| r.id != reg);
         for s in self.data.items.iter_mut().filter_map(|i| i.server.as_mut()) {
             if s.key_item_id.as_deref() == Some(id) {
                 s.key_item_id = None;
@@ -1196,8 +1266,8 @@ fn write_header(dir: &Path, password: &str, keyring: &Keyring) -> Result<()> {
 /// Deriva la chiave dalla password e apre il portachiavi dell'header v2.
 fn open_keyring(dir: &Path, password: &str) -> Result<Keyring> {
     let h: Header = serde_json::from_slice(&fs::read(dir.join("vault.json"))?)?;
-    // il v2 ha lo stesso header: lo si apre per migrarlo (vedi `migrate::from_v2`)
-    if h.version != HEADER_VERSION && h.version != 2 {
+    // v2 e v3 hanno lo stesso header: li si apre per migrarli (vedi `migrate::from_v2_or_v3`)
+    if !(2..=HEADER_VERSION).contains(&h.version) {
         return Err(unsupported(h.version));
     }
     let kek = crypto::derive_key(password, &h.kdf)?;

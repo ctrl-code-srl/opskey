@@ -1,7 +1,7 @@
-# Formato del vault (v3)
+# Formato del vault (v4)
 
 Questo documento descrive come OpsKey salva il vault su disco: file, chiavi,
-cosa resta in chiaro e come si passa dai formati v1 e v2. Il codice di riferimento è
+cosa resta in chiaro e come si passa dai formati v1, v2 e v3. Il codice di riferimento è
 in `src/lib.rs`, `src/crypto.rs` e `src/migrate.rs`.
 
 ## Obiettivi
@@ -68,7 +68,7 @@ non dipendono dalla password e quindi non vanno ridistribuite agli altri membri.
 <cartella del vault>/
   vault.json                    header
   collections/<id>.json         una per collezione
-  entries/<id>.json             uno per nodo, voce, e "settings"
+  entries/<id>.json             uno per nodo, voce, registro dei riscontri (dal v4) e "settings"
   blobs/<collezione>/<id>.enc   contenuto dei file allegati
   tombstones/<collezione>/<id>.json  lapidi di voci eliminate o spostate (dal v3)
   conflicts-resolved/           copie in conflitto già fuse (vedi "Cartella sincronizzata")
@@ -87,7 +87,7 @@ non è mai arrivato su disco) e la creazione successiva li cancella.
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "kdf": { "salt": "<b64>", "m_kib": 65536, "t": 3, "p": 1 },
   "keyring": {
     "x25519": "<b64, chiave pubblica>",
@@ -141,8 +141,9 @@ deboli imposti da chi riscrive il file.
 { "id": "<uuid | settings>", "collection": "<uuid>", "rev": 3, "modified": 1765000000, "ct": "<b64>" }
 ```
 
-Il testo cifrato è JSON `{"t": "node" | "item" | "settings", "v": ...}` con il
-nodo, la voce o impostazioni e chiavi API dell'assistente. All'apertura l'id
+Il testo cifrato è JSON `{"t": "node" | "item" | "settings" | "security_register", "v": ...}`
+con il nodo, la voce, impostazioni e chiavi API dell'assistente o il registro
+dei riscontri di un server (vedi sotto). All'apertura l'id
 dentro al contenuto deve coincidere con quello della busta e col nome del file.
 
 Ogni salvataggio riscrive solo le voci cambiate. La nuova `rev` è
@@ -155,6 +156,53 @@ autenticata nota per quell'id (voce o lapide leggibile), così un valore
 inventato non esaurisce lo spazio delle revisioni. Una `rev` oltre 2^53 non si
 accetta dal sync e `save` rifiuta di scriverla: resta un numero esatto anche in
 JavaScript.
+
+### Registro dei riscontri (dal v4)
+
+Una busta `security_register` per server, id `sr-<id del server>`, nella
+collezione del server (lo segue se il server cambia collezione, sparisce con
+lui). Non compare negli elenchi; l'app la legge con `security_register`.
+Contiene (`SecurityRegister` in `src/model.rs`):
+
+```json
+{
+  "id": "sr-<uuid>", "server_id": "<uuid>",
+  "scan": { "scanned_at": 0, "inventory": {}, "graph": null, "notes": "" },
+  "security": { "analyzed_at": 0, "provider_model": "", "alerts": [] },
+  "findings": { "<id riscontro>": { "status": "open | fixed | accepted | false_positive", "severity": "high",
+                 "title": "", "fingerprint": "", "evidence": "", "first_seen": 0, "last_seen": 0,
+                 "waiver": { "fingerprint": "", "evidence": "", "severity": "high", "kev": false, "expires": 0 } } },
+  "events": [ { "id": "<32 hex>", "finding": "", "at": 0, "device": "", "kind": "detected",
+                "before": "open", "after": "fixed", "note": "", "evidence": "",
+                "verification": { "method": { "type": "check", "check": "port-filtered:3306" }, "outcome": "resolved" } } ]
+}
+```
+
+- `scan` e `security` sono l'ultima scansione e l'ultimo report, prima nella
+  voce `server` (che nel v4 li ha sempre `null`). Stanno fuori perché pesano e
+  cambiano a ogni scansione: la voce con le credenziali non si riscrive né si
+  risincronizza ogni volta, e due dispositivi che scansionano non creano una
+  copia in conflitto delle credenziali.
+- `events` è la storia: solo aggiunte, mai accorciata. `kind` è uno di
+  `detected`, `fix_not_confirmed`, `fix_verified`, `not_verifiable`,
+  `regressed`, `waiver_void`, `waiver_expired` (dalla riconciliazione a ogni
+  scansione, `crates/secscan/src/register.rs`), `fix_declared`, `accepted`,
+  `false_positive`, `reopened`, `verified` (dall'utente) e `legacy` (alert dei
+  report v3 migrati, senza stato). `verified` registra una verifica puntuale
+  (metodo `check` con l'id del controllo, o `manual` con la motivazione; esito
+  `resolved`, `still_present` o `undetermined`) senza cambiare lo stato.
+- L'id di un evento è SHA-256 di `riscontro \0 istante \0 dispositivo \0 tipo`,
+  troncato a 16 byte: stabile, così due repliche che uniscono gli stessi eventi
+  non li duplicano (fusione per unione, `docs/SECURITY-ANALYSIS-DESIGN.md` 4.1).
+  Il dispositivo è un id casuale per installazione, fuori dal vault.
+- `findings` è lo stato corrente, ricalcolabile dagli eventi.
+- Nessun segreto: solo dati già ripuliti dalla raccolta e testo scritto
+  dall'utente; note ed evidenze si accorciano a 2000 caratteri.
+
+Finché il sync non fonde gli eventi (passo S13), due versioni concorrenti di un
+registro si risolvono come un nodo: vince la più recente, senza copia in
+conflitto (la perdente, nella sincronizzazione a cartella, resta in
+`conflicts-resolved/`).
 
 ### `tombstones/<collezione>/<id>.json` (dal v3)
 
@@ -457,12 +505,35 @@ ricifra il sottoalbero. Per un file l'ordine è: blob nella nuova collezione,
 voce, eliminazione del blob vecchio; un'interruzione lascia al più un blob
 orfano, mai una voce senza il suo.
 
+## Migrazione dal v3
+
+Header, collezioni, lapidi e blob del v3 non cambiano: il v4 aggiunge le buste
+`security_register`. Al primo sblocco di un v3, con la password giusta, si
+riscrive l'header con `version: 4` come nella migrazione dal v2 (stesso lock,
+stessa verifica della password, stessa scrittura atomica). Poi, per ogni voce
+`server` con `scan` o `security`: si crea il registro con quella scansione e
+quel report, gli alert del report diventano eventi `legacy` (storia iniziale,
+nessuno stato), e si salva. Il registro si scrive prima della voce del server
+senza scansione: un'interruzione lascia la scansione in almeno uno dei due e lo
+sblocco successivo riprende (gli eventi hanno id stabili e non si duplicano).
+Le altre voci non si riscrivono.
+
+Il passo dei registri si scrive solo con l'header già v4: se la cartella non è
+scrivibile il vault si apre con un avviso, la migrazione resta in memoria e le
+voci su disco restano v3. Un registro illeggibile si salta e si segnala come
+ogni voce; la scansione resta allora sulla voce del server e il registro non si
+sovrascrive.
+
+Un'app v3 rifiuta un v4 con `versione del vault non supportata: 4`, con
+l'invito ad aggiornare l'app, senza toccare file. Questa versione rifiuta allo
+stesso modo le versioni successive alla 4.
+
 ## Migrazione dal v2
 
 Il v3 ha lo stesso header e le stesse buste del v2, più `tombstones/`. Al primo
 sblocco di un v2, con la password giusta: si prende `migrate.lock` (come sotto),
 si rilegge la versione, si verifica la password sul portachiavi (sbagliata: si
-esce senza toccare file) e si riscrive l'header con `version: 3` in modo
+esce senza toccare file) e si riscrive l'header con la versione corrente in modo
 atomico. Voci, collezioni e blob non si toccano; `tombstones/` nasce con la
 prima lapide. Prima della riscrittura il vault è un v2 valido e il prossimo
 sblocco rifà il passo; dopo è un v3. Se la cartella non è scrivibile (supporto
@@ -475,8 +546,8 @@ lentissimo) potrebbe in teoria correre con una seconda istanza. La v2→v3 è un
 sola scrittura atomica e non ne risente.
 
 Un'app che conosce solo il v2 rifiuta un v3 con `versione del vault non
-supportata: 3`, senza toccare file. Questa versione rifiuta allo stesso modo
-le versioni successive alla 3, con l'invito ad aggiornare l'app.
+supportata: 3`, senza toccare file. Dopo l'header si applica anche il passo
+v3 → v4 qui sopra.
 
 ## Migrazione dal v1
 
