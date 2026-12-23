@@ -648,8 +648,17 @@ La regola che conta di più: **un riscontro non si chiude mai per mancanza di
 dati**. Se la sezione `sshd` non è arrivata, i riscontri SSH restano aperti.
 
 Ogni evento porta: istante, dispositivo e (nel team) autore, tipo, stato prima
-e dopo, nota, evidenza, `seq` del pacchetto dati, versione delle regole. La
-storia non si accorcia: sono poche centinaia di byte per evento.
+e dopo, nota, evidenza, `seq` del pacchetto dati, versione delle regole. Sono
+poche centinaia di byte per evento, ma un riscontro che oscilla a ogni
+scansione crescerebbe senza fine: per ogni riscontro restano il primo evento e
+gli ultimi 50 (`register::compact`, funzione dell'insieme degli eventi, quindi
+compatibile con l'unione per id). Oltre i 3/4 del limite di una busta del sync
+l'app avvisa l'utente.
+
+"Non valutabile" vale per soggetto: il motore riporta `<regola>:<soggetto>` per
+i soggetti senza dati (container non ispezionato, disco con uso illeggibile,
+versione non riconosciuta) anche quando la stessa regola ha riscontri su altri
+soggetti. Se la regola intera non è valutabile, l'ambito è la regola.
 
 Rinomina di una regola: `rules/RENAMED.json` (vecchio id → nuovo) viene
 applicato al registro prima della riconciliazione, così lo stato segue.

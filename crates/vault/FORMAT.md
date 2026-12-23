@@ -162,6 +162,19 @@ JavaScript.
 Una busta `security_register` per server, id `sr-<id del server>`, nella
 collezione del server (lo segue se il server cambia collezione, sparisce con
 lui). Non compare negli elenchi; l'app la legge con `security_register`.
+Il legame si controlla a ogni lettura:
+
+- `id` deve essere `sr-` + `server_id`, e gli id `sr-…` sono riservati: un
+  nodo o una voce con quel prefisso è illeggibile (si salta e si segnala) e il
+  sync lo rifiuta;
+- il registro deve stare nella collezione del suo server (o in quella dove il
+  server ha la lapide, per uno spostamento a metà). Altrimenti all'apertura si
+  ignora con un avviso, senza toccare il file, e il sync lo rifiuta: lo
+  avrebbe scritto chi ha la chiave di un'altra collezione ma non quella del
+  server;
+- un registro il cui server ha la lapide (eliminato, anche su un altro
+  dispositivo mentre qui si modificava il registro) si elimina al salvataggio.
+
 Contiene (`SecurityRegister` in `src/model.rs`):
 
 ```json
@@ -196,6 +209,14 @@ Contiene (`SecurityRegister` in `src/model.rs`):
   non li duplicano (fusione per unione, `docs/SECURITY-ANALYSIS-DESIGN.md` 4.1).
   Il dispositivo è un id casuale per installazione, fuori dal vault.
 - `findings` è lo stato corrente, ricalcolabile dagli eventi.
+- **Limite della storia**: per ogni riscontro restano il primo evento e gli
+  ultimi 50, in ordine `(at, id)`; gli altri si tolgono a ogni riconciliazione
+  o azione dell'utente (`register::compact`). La scelta dipende solo
+  dall'insieme degli eventi, quindi è compatibile con l'unione per id: unire
+  due storie compattate e ricompattare dà la compattazione dell'unione.
+  L'inventario resta il grosso della voce: se il registro supera i 3/4 di
+  `MAX_REMOTE_CT` l'app avvisa l'utente, perché oltre quel limite la busta non
+  si sincronizza più (il sync la segnala in `too_large`).
 - Nessun segreto: solo dati già ripuliti dalla raccolta e testo scritto
   dall'utente; note ed evidenze si accorciano a 2000 caratteri.
 
@@ -523,6 +544,21 @@ scrivibile il vault si apre con un avviso, la migrazione resta in memoria e le
 voci su disco restano v3. Un registro illeggibile si salta e si segnala come
 ogni voce; la scansione resta allora sulla voce del server e il registro non si
 sovrascrive.
+
+Se il registro ha già una scansione o un report, vince il più recente
+(`scanned_at`, `analyzed_at`): un'app v3 che riscrive la voce del server con
+una scansione vecchia non fa arretrare il registro. Lo stesso passo si rifà
+dopo `reload` (sync a cartella). Una voce server con scansione che arriva dal
+sync cloud resta com'è fino allo sblocco successivo; nel frattempo l'app mostra
+la più recente fra quella e il registro, e `save_item` non la cancella: la
+scansione nella voce del server può essere l'unica copia.
+
+**Un'app v3 davanti a un registro.** Un client v3 non apre un vault v4 (header),
+ma nel sync cloud può ricevere da un dispositivo v4 una busta
+`security_register`: per lui è un contenuto sconosciuto, la segnala come voce
+illeggibile e non la tocca. Non si può cambiare un client già rilasciato; lato
+v4 non serve nessuna azione: le buste restano valide e il v3 non le
+sovrascrive. Il caso si chiude aggiornando l'app su tutti i dispositivi.
 
 Un'app v3 rifiuta un v4 con `versione del vault non supportata: 4`, con
 l'invito ad aggiornare l'app, senza toccare file. Questa versione rifiuta allo
