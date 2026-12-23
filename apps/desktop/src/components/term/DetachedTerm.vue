@@ -31,7 +31,8 @@ function activity() {
 }
 
 onMounted(async () => {
-  void listen<boolean>("vault-state", (e) => setUnlocked(e.payload));
+  // prima l'ascolto, poi lo stato: un blocco fra le due chiamate non va perso
+  await listen<boolean>("vault-state", (e) => setUnlocked(e.payload));
   for (const e of ["keydown", "pointerdown", "wheel"]) window.addEventListener(e, activity, { passive: true });
   await setUnlocked((await api.status()).unlocked);
 });

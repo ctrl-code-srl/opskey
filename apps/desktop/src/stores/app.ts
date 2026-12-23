@@ -27,6 +27,12 @@ export const useApp = defineStore("app", () => {
   const sessions = ref<Record<string, string>>({});
   // schede mostrate in una finestra propria: il pannello qui è smontato ma la sessione resta
   const detached = ref<Record<string, true>>({});
+  // schede la cui sessione è finita (shell uscita, connessione chiusa): non si staccano né si riaprono da sole
+  const ended = ref<Record<string, true>>({});
+  void listen<string>("term-ended", (e) => {
+    const tab = Object.keys(sessions.value).find((t) => sessions.value[t] === e.payload);
+    if (tab) ended.value[tab] = true;
+  });
   const assistantOpen = ref(false);
   // barra dell'assistente rapido sotto i terminali, ricordata tra un avvio e l'altro
   const assistBar = ref(localStorage.getItem("assistBar") !== "0");
@@ -172,9 +178,9 @@ export const useApp = defineStore("app", () => {
     if ((await run(api.settingsSave(s))) !== undefined) await refresh();
   }
 
-  let seq = 0;
   function openTab(kind: Tab["kind"], target: string, title: string, kube?: KubeTarget) {
-    const tab: Tab = { id: `t${++seq}`, kind, target, title, kube };
+    // id unico anche fra ricaricamenti: dà il nome alla finestra staccata (`term-<id>`)
+    const tab: Tab = { id: crypto.randomUUID(), kind, target, title, kube };
     tabs.value.push(tab);
     layout.value = L.addTab(layout.value, tab.id, focusedGroup.value ?? undefined);
     focusedGroup.value = L.groupOf(layout.value, tab.id)!.id;
@@ -213,7 +219,7 @@ export const useApp = defineStore("app", () => {
   async function detachTab(id: string) {
     const t = tabs.value.find((x) => x.id === id);
     const sid = sessions.value[id];
-    if (!t || !sid || (t.kind !== "local" && t.kind !== "ssh")) return;
+    if (!t || !sid || ended.value[id] || (t.kind !== "local" && t.kind !== "ssh")) return;
     detached.value[id] = true; // prima di smontare il pannello, che altrimenti chiuderebbe la sessione
     const query = new URLSearchParams({ term: id, sid, kind: t.kind, target: t.target, title: t.title }).toString();
     if ((await run(api.termDetach(id, t.title, query))) === undefined) delete detached.value[id];
@@ -229,6 +235,7 @@ export const useApp = defineStore("app", () => {
   function closeTab(id: string) {
     const i = tabs.value.findIndex((t) => t.id === id);
     if (i < 0) return;
+    delete ended.value[id];
     if (detached.value[id]) {
       // nessun pannello montato che la chiuda: sessione e finestra si chiudono da qui
       delete detached.value[id];
@@ -259,7 +266,7 @@ export const useApp = defineStore("app", () => {
   }
 
   return {
-    sessions, detached, detachTab, reattachTab, assistantOpen, assistBar, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, sftpWidth, duplicateTab,
+    sessions, detached, ended, detachTab, reattachTab, assistantOpen, assistBar, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, sftpWidth, duplicateTab,
     unlocked, notice, snap, scope, query, selected, section, tabs, layout, focusedGroup, activeTab, error,
     nodes, items, settings, results, securityFocus, tunnels, refreshTunnels, startTunnel, stopTunnel,
     refresh, run, afterUnlock, lock, unsaved, reloadVault, saveItem, duplicateItem, deleteItem, saveNode, deleteNode, saveSettings, openTab, openMap, editItem, closeTab, selectTab, moveTab,

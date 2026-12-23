@@ -151,7 +151,7 @@ const activeMeta = computed(() => app.tabs.find((t) => t.id === app.activeTab));
             <ContextMenuItem :class="itemCls" @select="app.duplicateTab(t.id)">
               <Copy class="size-4 text-muted-foreground" /> Duplica <span class="ml-auto pl-4 font-mono text-[11px] text-muted-foreground">Ctrl+Shift+D</span>
             </ContextMenuItem>
-            <ContextMenuItem v-if="app.sessions[t.id] && !app.detached[t.id]" :class="itemCls" @select="app.detachTab(t.id)">
+            <ContextMenuItem v-if="app.sessions[t.id] && !app.detached[t.id] && !app.ended[t.id]" :class="itemCls" @select="app.detachTab(t.id)">
               <PanelTopOpen class="size-4 text-muted-foreground" /> Stacca in una finestra
             </ContextMenuItem>
             <ContextMenuItem v-if="app.detached[t.id]" :class="itemCls" @select="app.reattachTab(t.id)">

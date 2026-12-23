@@ -176,9 +176,23 @@ onMounted(async () => {
     return true;
   });
 
-  const onData = new Channel<ArrayBuffer>();
-  onData.onmessage = (buf) => term?.write(new Uint8Array(buf));
   const existing = app.sessions[props.tab.id];
+  // la coda rimandata all'attach contiene anche domande al terminale (ESC[6n, ESC[c, OSC 11;?): le risposte
+  // di xterm non devono arrivare alla shell. Il primo messaggio dopo l'attach è sempre la coda, anche vuota.
+  let replaying = !!existing;
+  const onData = new Channel<ArrayBuffer>();
+  onData.onmessage = (buf) => {
+    if (!replaying) return void term?.write(new Uint8Array(buf));
+    term?.write(new Uint8Array(buf), () => (replaying = false));
+  };
+  if (app.ended[props.tab.id]) return void term.write("\r\n\x1b[2m[processo terminato]\x1b[0m\r\n");
+  // riaggancio a vault bloccato (finestra staccata chiusa): il backend rifiuta l'attach, si aspetta lo sblocco
+  if (existing && !app.unlocked) {
+    await new Promise<void>((done) => {
+      const stop = watch(() => app.unlocked, (v) => v && (stop(), done()));
+    });
+    if (gone) return;
+  }
   try {
     if (existing) {
       // il primo messaggio è l'uscita recente della sessione: ridisegna lo schermo
@@ -197,15 +211,17 @@ onMounted(async () => {
   app.sessions[props.tab.id] = sid;
   // i fit fatti mentre la sessione si apriva (font caricato, scheda mostrata) non sono arrivati alla shell:
   // senza questo la shell resta alla dimensione iniziale e il testo si sovrappone finché non si ridimensiona
-  if (props.visible) fit?.fit();
-  api.termResize(sid, term.cols, term.rows).catch(() => {});
+  if (props.visible) {
+    fit?.fit();
+    api.termResize(sid, term.cols, term.rows).catch(() => {}); // da nascosto sarebbe 80x24, non la misura vera
+  }
   app.termSnapshot[props.tab.id] = () => {
     const b = term!.buffer.active; // testo già reso: niente sequenze ANSI
     const lines: string[] = [];
     for (let i = Math.max(0, b.length - SNAPSHOT_LINES); i < b.length; i++) lines.push(b.getLine(i)?.translateToString(true) ?? "");
     return lines.join("\n");
   };
-  term.onData((d) => sid && api.termWrite(sid, d).catch(() => {}));
+  term.onData((d) => sid && !replaying && api.termWrite(sid, d).catch(() => {}));
   term.onResize(({ cols, rows }) => sid && api.termResize(sid, cols, rows).catch(() => {}));
   ro = new ResizeObserver(() => props.visible && fit?.fit());
   ro.observe(el.value!);
@@ -285,7 +301,7 @@ onBeforeUnmount(() => {
       </Button>
       <Button v-if="detached" size="icon-sm" variant="ghost" title="Riaggancia alla finestra principale" aria-label="Riaggancia alla finestra principale" @click="emit('reattach')"><PanelTopClose /></Button>
       <Button
-        v-else-if="app.sessions[tab.id]"
+        v-else-if="app.sessions[tab.id] && !app.ended[tab.id]"
         size="icon-sm"
         variant="ghost"
         title="Stacca in una finestra"

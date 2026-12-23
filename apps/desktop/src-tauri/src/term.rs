@@ -1,7 +1,6 @@
 //! Sessioni di terminale: shell locali (PowerShell, cmd, Git Bash, WSL...) via PTY
 //! e shell remote via SSH. L'output va al frontend su un `Channel` come byte grezzi.
 
-use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -10,6 +9,7 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::mpsc::UnboundedSender;
+use zeroize::{Zeroize, Zeroizing};
 
 pub enum Session {
     /// `_kube`: file per `KUBECONFIG`, cancellato quando la sessione viene rilasciata.
@@ -25,26 +25,35 @@ const TAIL_MAX: usize = 256 * 1024;
 
 /// Coda delle ultime uscite di una sessione. Contiene quello che il terminale ha già mostrato
 /// (come lo scrollback di xterm nella webview), mai input digitato che la shell non ha ripetuto.
+/// Può contenere segreti stampati a schermo: è azzerata quando la sessione finisce (drop di
+/// `Zeroizing`) e i byte tagliati via si azzerano subito. Non si svuota al blocco del vault:
+/// le sessioni restano vive apposta e il riaggancio dopo lo sblocco perderebbe lo schermo.
 #[derive(Default)]
 pub struct Tail {
-    buf: VecDeque<u8>,
+    buf: Zeroizing<Vec<u8>>,
     cut: bool,
 }
 
 impl Tail {
     pub fn push(&mut self, bytes: &[u8]) {
-        self.buf.extend(bytes);
+        // shortcut: una riallocazione di `extend` lascia la copia vecchia nella memoria liberata; se serve, capacità fissa
+        self.buf.extend_from_slice(bytes);
         if self.buf.len() > TAIL_MAX {
-            self.buf.drain(..self.buf.len() - TAIL_MAX);
+            let cut = self.buf.len() - TAIL_MAX;
+            self.buf.copy_within(cut.., 0);
+            self.buf[TAIL_MAX..].zeroize();
+            self.buf.truncate(TAIL_MAX);
             self.cut = true;
         }
     }
 
     /// Da rimandare a un terminale nuovo. Se l'inizio è stato tagliato riparte dalla prima riga
     /// intera, per non cominciare a metà di una sequenza di escape o di un carattere UTF-8.
+    // shortcut: le modalità impostate nella parte tagliata (schermo alternativo, colori, scroll region)
+    // non si ripristinano; se diventa un problema, serializzare lo stato di xterm invece dei byte
     pub fn replay(&self) -> Vec<u8> {
         let skip = if self.cut { self.buf.iter().position(|&b| b == b'\n').map_or(self.buf.len(), |i| i + 1) } else { 0 };
-        self.buf.iter().skip(skip).copied().collect()
+        self.buf[skip..].to_vec()
     }
 }
 

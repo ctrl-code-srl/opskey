@@ -398,6 +398,14 @@ fn shell_profiles() -> Vec<term::Profile> {
 
 fn remove_term(app: &AppHandle, id: &str) {
     app.state::<AppState>().terms.lock().unwrap().remove(id);
+    // la principale toglie "Stacca" e, al riaggancio, mostra la sessione come terminata
+    let _ = app.emit_to("main", "term-ended", id);
+}
+
+/// I comandi che danno accesso a una sessione aperta seguono il blocco del vault deciso qui,
+/// non quello mostrato dalla webview.
+fn require_unlocked(state: &AppState) -> Res<()> {
+    state.vault.lock().unwrap().as_ref().map(|_| ()).ok_or_else(|| "vault bloccato".into())
 }
 
 #[tauri::command]
@@ -620,6 +628,7 @@ async fn detect_os(app: AppHandle, item_id: String, mut ch: russh::Channel<russh
 
 #[tauri::command]
 fn term_write(state: State<AppState>, id: String, data: String) -> Res<()> {
+    require_unlocked(&state)?;
     state.terms.lock().unwrap().get_mut(&id).ok_or("sessione chiusa")?.write(data.as_bytes())
 }
 
@@ -641,6 +650,7 @@ fn term_close(state: State<AppState>, id: String) {
 /// la shell resta la stessa, il primo messaggio su `on_data` è la coda dell'uscita recente.
 #[tauri::command]
 fn term_attach(state: State<AppState>, id: String, on_data: Channel<InvokeResponseBody>) -> Res<()> {
+    require_unlocked(&state)?;
     let out = state.terms.lock().unwrap().get(&id).ok_or("sessione chiusa")?.out().clone();
     out.lock().unwrap().attach(on_data);
     Ok(())
@@ -648,7 +658,7 @@ fn term_attach(state: State<AppState>, id: String, on_data: Channel<InvokeRespon
 
 /// Etichetta della finestra di una scheda staccata; la capability `term` vale per `term-*`.
 fn term_window(tab: &str) -> Res<String> {
-    if tab.is_empty() || !tab.chars().all(|c| c.is_ascii_alphanumeric()) {
+    if tab.is_empty() || !tab.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err("scheda non valida".into());
     }
     Ok(format!("term-{tab}"))
@@ -661,6 +671,7 @@ fn term_window(tab: &str) -> Res<String> {
 async fn term_detach(app: AppHandle, tab: String, title: String, query: String) -> Res<()> {
     let label = term_window(&tab)?;
     if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.unminimize();
         return w.set_focus().map_err(err);
     }
     let url = tauri::WebviewUrl::App(format!("index.html?{query}").into());
@@ -836,6 +847,22 @@ pub fn run() {
                 eprintln!("pulizia dei kubeconfig temporanei non riuscita: {e}");
             }
             Ok(())
+        })
+        .on_page_load(|w, p| {
+            if w.label() != "main" || p.event() != tauri::webview::PageLoadEvent::Started {
+                return;
+            }
+            // principale (ri)caricata: le sue schede sono perse, quindi sessioni e finestre staccate
+            // rimaste non hanno più chi le chiuda. SFTP e tunnel non sono legati alle schede e restano.
+            let app = w.app_handle();
+            for (_, s) in app.state::<AppState>().terms.lock().unwrap().drain() {
+                s.close();
+            }
+            for (label, win) in app.webview_windows() {
+                if label.starts_with("term-") {
+                    let _ = win.destroy();
+                }
+            }
         })
         .on_window_event(|w, ev| {
             if !matches!(ev, WindowEvent::Destroyed) {

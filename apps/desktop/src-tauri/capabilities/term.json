@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "term",
-  "description": "Finestre dei terminali staccati (term-*): eventi per lo stato del vault, appunti in lettura per incollare, dialoghi per le conferme dell'assistente e per caricare/scaricare dalla colonna SFTP. Niente controllo delle finestre: chiusura e riaggancio passano dal backend.",
+  "description": "Finestre dei terminali staccati (term-*). I comandi dell'app non sono filtrati dalle capability: queste finestre hanno la stessa fiducia della principale e il blocco del vault è applicato dal backend. Qui solo i permessi dei plugin che usano: eventi (stato del vault), appunti in lettura per incollare, dialoghi per le conferme dell'assistente e per la colonna SFTP. Niente controllo delle finestre: chiusura e riaggancio passano dal backend.",
   "windows": ["term-*"],
   "permissions": [
     "core:event:default",
