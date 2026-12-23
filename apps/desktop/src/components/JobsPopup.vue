@@ -10,7 +10,7 @@ const outcome = (b: Batch) => `${b.stop && b.done < b.total ? "interrotta" : "te
 <template>
   <!-- sempre montato: la regione live deve esistere prima che cambi il contenuto -->
   <div role="status" aria-live="polite" class="flex flex-col gap-2">
-    <div v-for="b in jobs.batches" :key="b.id" class="w-80 rounded-xl border border-border bg-surface-2 px-4 py-3 text-[12px] shadow-xl">
+    <div v-for="b in jobs.batches" :key="b.id" class="pointer-events-auto w-80 rounded-xl border border-border bg-surface-2 px-4 py-3 text-[12px] shadow-xl">
       <div class="flex items-center gap-2">
         <Loader2 v-if="!b.finished" class="size-4 shrink-0 animate-spin" />
         <CircleAlert v-else-if="b.errors.length" class="size-4 shrink-0 text-danger" />
