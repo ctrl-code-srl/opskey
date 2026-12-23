@@ -78,6 +78,7 @@ pub struct Evaluation {
     pub not_evaluable: Vec<String>,
     /// Soggetti senza dati di regole che hanno altri riscontri (`<regola>:<soggetto>`, o
     /// `<regola>` per il soggetto vuoto, cioè l'OS): né rilevati né superati.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown_subjects: Vec<String>,
 }
 
