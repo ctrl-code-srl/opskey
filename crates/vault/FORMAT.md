@@ -169,11 +169,13 @@ Il legame si controlla a ogni lettura:
   sync lo rifiuta;
 - il registro deve stare nella collezione del suo server (o in quella dove il
   server ha la lapide, per uno spostamento a metà). Altrimenti all'apertura si
-  ignora con un avviso, senza toccare il file, e il sync lo rifiuta: lo
-  avrebbe scritto chi ha la chiave di un'altra collezione ma non quella del
-  server;
-- un registro il cui server ha la lapide (eliminato, anche su un altro
-  dispositivo mentre qui si modificava il registro) si elimina al salvataggio.
+  ignora con un avviso, senza toccare il file; il sync non lo applica, lo
+  segnala nel resoconto del giro (`misplaced`) e prosegue: lo avrebbe scritto
+  chi ha la chiave di un'altra collezione ma non quella del server;
+- un registro il cui server è stato eliminato (lapide e nessuna voce in nessuna
+  collezione, né leggibile né illeggibile; anche su un altro dispositivo mentre
+  qui si modificava il registro) si elimina al salvataggio. La lapide lasciata
+  da uno spostamento non basta.
 
 Contiene (`SecurityRegister` in `src/model.rs`):
 
@@ -196,7 +198,8 @@ Contiene (`SecurityRegister` in `src/model.rs`):
   cambiano a ogni scansione: la voce con le credenziali non si riscrive né si
   risincronizza ogni volta, e due dispositivi che scansionano non creano una
   copia in conflitto delle credenziali.
-- `events` è la storia: solo aggiunte, mai accorciata. `kind` è uno di
+- `events` è la storia: gli eventi si aggiungono e non si modificano, e per
+  ogni riscontro restano il primo e gli ultimi 50 (vedi sotto). `kind` è uno di
   `detected`, `fix_not_confirmed`, `fix_verified`, `not_verifiable`,
   `regressed`, `waiver_void`, `waiver_expired` (dalla riconciliazione a ogni
   scansione, `crates/secscan/src/register.rs`), `fix_declared`, `accepted`,

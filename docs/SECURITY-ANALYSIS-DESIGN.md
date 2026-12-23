@@ -598,7 +598,8 @@ per lo stesso motivo del v2: dopo bisognerebbe migrare i vault degli altri.
 
 **Fusione nel sync.** Unica eccezione alla regola "nessuna fusione campo per
 campo": per le voci `security_register` il conflitto si risolve con l'unione.
-È sicura perché la struttura è fatta apposta: gli eventi sono solo aggiunti e
+È sicura perché la struttura è fatta apposta: gli eventi sono solo aggiunti (poi
+compattati per riscontro, sezione 4.3) e
 identificati da `(riscontro, istante, dispositivo, tipo)`, lo stato corrente si
 ricalcola dagli eventi, inventario e risultato sono "vince il più recente". Due
 repliche che uniscono gli stessi eventi arrivano allo stesso stato. Si

@@ -442,7 +442,8 @@ pub struct SecurityRegister {
     /// Stato corrente per id di riscontro. Ricalcolabile dagli eventi: è lo stato `after`
     /// dell'ultimo evento che lo cambia, in ordine `(at, id)`.
     pub findings: BTreeMap<String, FindingState>,
-    /// Storia: solo aggiunte, mai accorciata.
+    /// Storia: gli eventi si aggiungono e non si modificano; per riscontro restano il primo
+    /// e gli ultimi 50 (`opskey_secscan::register::compact`).
     pub events: Vec<RegisterEvent>,
 }
 
@@ -576,7 +577,8 @@ pub struct Verification {
     pub outcome: VerifyOutcome,
 }
 
-/// Evento della storia di un riscontro. Solo aggiunto, mai modificato.
+/// Evento della storia di un riscontro. Non si modifica; può uscire dalla storia solo per
+/// la compattazione.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RegisterEvent {
