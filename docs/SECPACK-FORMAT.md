@@ -69,6 +69,32 @@ firma = Ed25519(chiave privata, "opskey/secpack/manifest/v1\0" || byte esatti di
   se la pubblica è in `OPSKEY_SECPACK_DEV_KEY` (`apps/desktop/src-tauri/src/secdata.rs`): in
   `--release` il codice che legge la variabile non è compilato.
 
+### Prova nell'app (Windows, PowerShell)
+
+Dalla radice del repo. Chiave, dump e pacchetto stanno fuori dal repo; il dump Debian è grande
+(centinaia di MB). Con `pnpm dev` l'app usa il vault reale del profilo.
+
+```powershell
+$d = "$env:LOCALAPPDATA\opskey-secpack-prova"
+New-Item -ItemType Directory -Force "$d\input\osv\Debian" | Out-Null
+Invoke-WebRequest https://storage.googleapis.com/osv-vulnerabilities/Debian/all.zip -OutFile "$d\input\osv\Debian\all.zip"
+Invoke-WebRequest https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json -OutFile "$d\input\kev.json"
+Invoke-WebRequest https://epss.empiricalsecurity.com/epss_scores-current.csv.gz -OutFile "$d\input\epss.csv.gz"
+
+# keygen stampa la chiave pubblica e non sovrascrive un file esistente
+$env:OPSKEY_SECPACK_DEV_KEY = cargo run --release -q -p opskey-secpack -- keygen "$d\chiave-di-prova"
+cargo run --release -q -p opskey-secpack -- build --input "$d\input" --out "$d\pack" --release debian-12 --key "$d\chiave-di-prova"
+pnpm dev
+```
+
+Poi, nell'app: Impostazioni → Dati CVE → scegliere `%LOCALAPPDATA%\opskey-secpack-prova\pack`, e su
+un server Debian 12 lanciare la scansione. In un terminale nuovo, con la chiave già creata, la
+pubblica va rimessa a mano in `$env:OPSKEY_SECPACK_DEV_KEY` (la stampa anche `build`).
+
+L'ultimo `seq` accettato sta in `secpack-seq`, nella cartella dati dell'app (accanto a
+`device-id`): un pacchetto più vecchio viene rifiutato. Il `seq` predefinito è l'ora di
+compilazione, quindi ricostruire il pacchetto va sempre bene.
+
 ### Ordine dei controlli sul client
 
 1. dimensione del manifest;
