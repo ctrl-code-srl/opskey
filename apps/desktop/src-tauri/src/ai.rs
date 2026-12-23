@@ -291,7 +291,7 @@ pub async fn ai_map(app: AppHandle, state: State<'_, AppState>, item_id: String,
     let (graph, notes) = opskey_llm::map_architecture(&cfg, &sanitized_inventory(&inv, include_hosts), &known).await.map_err(err)?;
     let scan = with_vault(&state, |v| {
         v.set_server_scan_graph(&item_id, graph, notes)?;
-        Ok(v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.clone()).unwrap_or_default())
+        crate::last_scan(v, &item_id)
     })?;
     let _ = app.emit("vault-changed", ());
     Ok(scan)

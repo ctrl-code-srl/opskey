@@ -298,7 +298,7 @@ fn file_export(state: State<AppState>, id: String, path: String) -> Res<()> {
 /// Esporta l'ultima scansione del server in JSON (dialogo di salvataggio).
 #[tauri::command]
 fn scan_export(state: State<AppState>, item_id: String, path: String) -> Res<()> {
-    let scan = with_vault(&state, |v| v.item(&item_id)?.server.as_ref().and_then(|s| s.scan.clone()).ok_or(opskey_vault::Error::NotFound))?;
+    let scan = with_vault(&state, |v| last_scan(v, &item_id))?;
     std::fs::write(path, serde_json::to_vec_pretty(&scan).map_err(err)?).map_err(err)
 }
 
