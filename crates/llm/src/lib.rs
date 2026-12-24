@@ -17,6 +17,7 @@ mod error;
 mod http;
 pub mod ollama;
 mod redact;
+mod research;
 pub mod security;
 
 use std::fmt;
@@ -27,6 +28,7 @@ pub use assist::{Context, Suggestion, looks_dangerous};
 pub use chat::{ChatMessage, Role};
 pub use cli::{CLI_DEFAULT_MODEL, CLI_MODELS, resolve_cli_program};
 pub use error::LlmError;
+pub use research::{Issue, MAX_CVE_IDS, Research, ResearchInput, Source, Update, web_url};
 pub use http::is_loopback_base_url;
 
 pub const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
@@ -38,6 +40,8 @@ pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-haiku-5-5";
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(90);
 /// Timeout della CLI `claude`, che ha anche l'avvio del processo.
 pub const CLI_TIMEOUT: Duration = Duration::from_secs(120);
+/// La ricerca web richiede più giri.
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(240);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKind {
@@ -128,13 +132,8 @@ async fn complete_messages(cfg: &ProviderConfig, system: &str, messages: &[ChatM
                 http::anthropic_message(&http::build_client()?, &base, key()?, model, system, messages).await
             }
             ProviderKind::ClaudeCli => {
-                let model = or_default(&cfg.model, CLI_DEFAULT_MODEL);
-                if !cli::valid_cli_model(model) {
-                    return Err(LlmError::InvalidConfig { reason: "nome del modello non valido" });
-                }
-                let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
-                let program = resolve_cli_program(std::env::var_os("PATH").as_deref(), home.as_deref()).ok_or(LlmError::CliNotFound)?;
-                cli::run(&program, &cfg.cli_workdir, model, system, &chat::flatten(messages)).await
+                let (program, model) = cli_program(cfg)?;
+                cli::run(&program, &cfg.cli_workdir, model, system, &chat::flatten(messages), false).await.map(|(text, _)| text)
             }
         }
     };
@@ -154,6 +153,52 @@ pub async fn security_review(cfg: &ProviderConfig, inventory: &serde_json::Value
     security::parse_alerts(&text, known_ids)
 }
 
+/// Approfondimento di un componente. Cerca sul web solo con Anthropic (strumento lato
+/// server) e con la CLI di Claude (`WebSearch`); gli altri rispondono con `web: false`.
+pub async fn research(cfg: &ProviderConfig, input: &ResearchInput, at: u64) -> Result<Research, LlmError> {
+    let (text, web, model) = match cfg.kind {
+        ProviderKind::Anthropic | ProviderKind::ClaudeCli => search(cfg, research::SYSTEM_PROMPT, &research::user_message(input, true)).await?,
+        ProviderKind::Local | ProviderKind::OpenAi => {
+            let default = if cfg.kind == ProviderKind::Local { ollama::OLLAMA_SUGGESTED_MODEL } else { "" };
+            let text = complete(cfg, research::SYSTEM_PROMPT, &research::user_message(input, false)).await?;
+            (text, false, or_default(&cfg.model, default).to_owned())
+        }
+    };
+    research::parse(&text, web, &model, at)
+}
+
+/// Chiamata con ricerca web: testo, se ha cercato davvero, modello usato.
+async fn search(cfg: &ProviderConfig, system: &str, user: &str) -> Result<(String, bool, String), LlmError> {
+    if !cfg.cloud_consent {
+        return Err(LlmError::ConsentRequired);
+    }
+    let call = async {
+        if cfg.kind == ProviderKind::Anthropic {
+            let key = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty()).ok_or(LlmError::SecretUnavailable)?;
+            let base = http::parse_cloud_base_url(ANTHROPIC_BASE_URL)?;
+            let model = or_default(&cfg.model, ANTHROPIC_DEFAULT_MODEL);
+            let (text, web) = http::anthropic_search(&http::build_client()?, &base, key, model, system, user).await?;
+            Ok((text, web, model.to_owned()))
+        } else {
+            let (program, model) = cli_program(cfg)?;
+            let (text, web) = cli::run(&program, &cfg.cli_workdir, model, system, user, true).await?;
+            Ok((text, web, model.to_owned()))
+        }
+    };
+    tokio::time::timeout(SEARCH_TIMEOUT, call).await.map_err(|_| LlmError::Timeout { after: SEARCH_TIMEOUT })?
+}
+
+/// Eseguibile e modello della CLI di Claude.
+fn cli_program(cfg: &ProviderConfig) -> Result<(PathBuf, &str), LlmError> {
+    let model = or_default(&cfg.model, CLI_DEFAULT_MODEL);
+    if !cli::valid_cli_model(model) {
+        return Err(LlmError::InvalidConfig { reason: "nome del modello non valido" });
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    let program = resolve_cli_program(std::env::var_os("PATH").as_deref(), home.as_deref()).ok_or(LlmError::CliNotFound)?;
+    Ok((program, model))
+}
+
 /// Risposta Markdown alla conversazione; `context` viene da [`chat::context_block`].
 pub async fn chat(cfg: &ProviderConfig, context: &str, messages: &[ChatMessage]) -> Result<String, LlmError> {
     let history = chat::cap_history(messages)?;
@@ -170,6 +215,30 @@ pub async fn suggest(cfg: &ProviderConfig, ctx: &Context) -> Result<Suggestion, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_without_search_answers_web_false() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0; 4096];
+            while !String::from_utf8_lossy(&req).contains("Componente:") {
+                let n = s.read(&mut buf).unwrap();
+                assert!(n > 0);
+                req.extend_from_slice(&buf[..n]);
+            }
+            let body = serde_json::json!({"choices":[{"message":{"content":"{\"summary\":\"ok\",\"web\":true}"}}]}).to_string();
+            write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let cfg = ProviderConfig { kind: ProviderKind::Local, model: "m".into(), base_url: url, api_key: None, cloud_consent: false, cli_workdir: PathBuf::new() };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let r = rt.block_on(research(&cfg, &ResearchInput::default(), 1)).unwrap();
+        server.join().unwrap();
+        assert_eq!((r.web, r.model.as_str(), r.summary.as_str()), (false, "m", "ok"));
+    }
 
     fn cfg(kind: ProviderKind) -> ProviderConfig {
         ProviderConfig {

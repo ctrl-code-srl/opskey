@@ -44,8 +44,10 @@ pub fn valid_cli_model(model: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-' | '[' | ']'))
 }
 
-/// Argomenti di `claude`. Il prompt non compare qui: va su stdin.
-pub fn cli_args(model: &str, system: &str) -> Vec<String> {
+/// Argomenti di `claude`. Il prompt non compare qui: va su stdin. `web` abilita il solo
+/// `WebSearch` (mai `WebFetch` né strumenti che toccano la macchina).
+pub fn cli_args(model: &str, system: &str, web: bool) -> Vec<String> {
+    let allowed: &[&str] = if web { &["--allowedTools", "WebSearch"] } else { &[] };
     [
         "-p",
         "--input-format",
@@ -53,7 +55,7 @@ pub fn cli_args(model: &str, system: &str) -> Vec<String> {
         "--output-format",
         "json",
         "--tools",
-        "",
+        if web { "WebSearch" } else { "" },
         "--strict-mcp-config",
         "--setting-sources",
         "",
@@ -67,6 +69,7 @@ pub fn cli_args(model: &str, system: &str) -> Vec<String> {
         system,
     ]
     .into_iter()
+    .chain(allowed.iter().copied())
     .map(str::to_owned)
     .collect()
 }
@@ -85,10 +88,10 @@ pub fn resolve_cli_program(path_var: Option<&OsStr>, home: Option<&Path>) -> Opt
 
 /// Esegue la CLI e restituisce il testo della risposta. Il timeout lo applica
 /// il chiamante: droppare la future termina il processo (`kill_on_drop`).
-pub(crate) async fn run(program: &Path, workdir: &Path, model: &str, system: &str, prompt: &str) -> Result<String, LlmError> {
+pub(crate) async fn run(program: &Path, workdir: &Path, model: &str, system: &str, prompt: &str, web: bool) -> Result<(String, bool), LlmError> {
     std::fs::create_dir_all(workdir).map_err(|_| LlmError::InvalidConfig { reason: "cartella di lavoro della CLI non creabile" })?;
     let mut cmd = tokio::process::Command::new(program);
-    cmd.args(cli_args(model, system))
+    cmd.args(cli_args(model, system, web))
         .current_dir(workdir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -119,7 +122,15 @@ pub(crate) async fn run(program: &Path, workdir: &Path, model: &str, system: &st
         return Err(LlmError::ResponseTooLarge { limit: MAX_STDOUT_BYTES as usize });
     }
     let status = child.wait().await.map_err(|_| LlmError::CliFailed)?;
-    parse_output(&out, status.success())
+    let text = parse_output(&out, status.success())?;
+    Ok((text, searched(&out)))
+}
+
+/// La CLI dichiara nei consumi quante ricerche web ha fatto.
+fn searched(stdout: &[u8]) -> bool {
+    let v: Value = serde_json::from_slice(stdout).unwrap_or_default();
+    let some = |n: &Value| n.as_u64().is_some_and(|n| n > 0);
+    some(&v["usage"]["server_tool_use"]["web_search_requests"]) || v["modelUsage"].as_object().is_some_and(|m| m.values().any(|u| some(&u["webSearchRequests"])))
 }
 
 /// Interpreta l'uscita di `--output-format json`: `{"type":"result","is_error":..,"result":".."}`.
@@ -147,11 +158,22 @@ mod tests {
 
     #[test]
     fn args_keep_prompt_out_and_disable_tools() {
-        let a = cli_args("haiku", "SYS");
+        let a = cli_args("haiku", "SYS", false);
         let i = a.iter().position(|x| x == "--tools").unwrap();
         assert_eq!(a[i + 1], "");
         assert!(a.contains(&"--no-session-persistence".to_string()));
         assert_eq!(a.last().unwrap(), "SYS");
+    }
+
+    #[test]
+    fn web_search_is_the_only_tool() {
+        let a = cli_args("haiku", "SYS", true);
+        let after = |f: &str| a[a.iter().position(|x| x == f).unwrap() + 1].as_str();
+        assert_eq!((after("--tools"), after("--allowedTools")), ("WebSearch", "WebSearch"));
+        assert!(!a.iter().any(|x| x.contains("WebFetch") || x.contains("Bash")));
+        assert!(searched(br#"{"usage":{"server_tool_use":{"web_search_requests":2}}}"#));
+        assert!(searched(br#"{"modelUsage":{"m":{"webSearchRequests":1}}}"#));
+        assert!(!searched(br#"{"usage":{}}"#) && !searched(b"x"));
     }
 
     #[test]

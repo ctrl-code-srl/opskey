@@ -108,8 +108,11 @@ fn sensitive_header(value: &str) -> Result<HeaderValue, LlmError> {
     Ok(value)
 }
 
-pub(crate) async fn read_capped(mut response: reqwest::Response) -> Result<Vec<u8>, LlmError> {
-    let limit = MAX_RESPONSE_BYTES;
+pub(crate) async fn read_capped(response: reqwest::Response) -> Result<Vec<u8>, LlmError> {
+    read_up_to(response, MAX_RESPONSE_BYTES).await
+}
+
+async fn read_up_to(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, LlmError> {
     if response.content_length().is_some_and(|len| len > limit as u64) {
         return Err(LlmError::ResponseTooLarge { limit });
     }
@@ -126,12 +129,16 @@ pub(crate) async fn read_capped(mut response: reqwest::Response) -> Result<Vec<u
 /// Invia e legge il body con limite. Su stato non 2xx il body non si legge
 /// (potrebbe riecheggiare la richiesta).
 pub(crate) async fn send(builder: reqwest::RequestBuilder) -> Result<Vec<u8>, LlmError> {
+    send_up_to(builder, MAX_RESPONSE_BYTES).await
+}
+
+async fn send_up_to(builder: reqwest::RequestBuilder, limit: usize) -> Result<Vec<u8>, LlmError> {
     let response = builder.send().await.map_err(|e| LlmError::from_reqwest(&e))?;
     let status = response.status();
     if !status.is_success() {
         return Err(LlmError::from_status(status.as_u16()));
     }
-    read_capped(response).await
+    read_up_to(response, limit).await
 }
 
 /// Senza questo controllo una risposta tagliata arriva come "JSON non valido" del modello.
@@ -215,9 +222,72 @@ pub(crate) async fn anthropic_message(
     if text.is_empty() { Err(bad("testo mancante")) } else { Ok(text) }
 }
 
+/// Con la ricerca web i risultati tornano nella risposta (cifrati): serve un limite più alto.
+const MAX_SEARCH_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+/// Riprese di un turno messo in pausa dal server (`pause_turn`).
+const MAX_PAUSES: usize = 4;
+
+/// Body di `/messages` con lo strumento di ricerca web lato server. La variante base
+/// (`web_search_20250305`) vale per ogni modello; quelle con filtro dinamico no.
+pub(crate) fn search_body(model: &str, system: &str, messages: &[Value]) -> Value {
+    json!({
+        "model": model,
+        "max_tokens": MAX_TOKENS,
+        "system": system,
+        "messages": messages,
+        "tools": [{ "type": "web_search_20250305", "name": "web_search", "max_uses": 5 }],
+    })
+}
+
+/// Aggiunge a `text` il testo di una risposta; `true` se contiene risultati di ricerca
+/// (un errore dello strumento ha `content` a oggetto, non a elenco).
+fn search_turn(v: &Value, text: &mut String) -> Result<bool, LlmError> {
+    match v["stop_reason"].as_str() {
+        Some("max_tokens") => return Err(bad(TRUNCATED)),
+        Some("refusal") => return Err(bad("il modello ha rifiutato la richiesta")),
+        _ => {}
+    }
+    let blocks = v["content"].as_array().ok_or(bad("contenuto mancante"))?;
+    text.extend(blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()));
+    Ok(blocks.iter().any(|b| b["type"] == "web_search_tool_result" && b["content"].is_array()))
+}
+
+/// Messaggio singolo con ricerca web; restituisce testo e se ha cercato davvero.
+pub(crate) async fn anthropic_search(client: &reqwest::Client, base: &Url, api_key: &str, model: &str, system: &str, user: &str) -> Result<(String, bool), LlmError> {
+    let mut messages = vec![json!({ "role": "user", "content": user })];
+    let (mut text, mut web) = (String::new(), false);
+    for _ in 0..=MAX_PAUSES {
+        let req = client
+            .post(endpoint(base, "messages")?)
+            .header("x-api-key", sensitive_header(api_key)?)
+            .header("anthropic-version", ANTHROPIC_API_VERSION)
+            .json(&search_body(model, system, &messages));
+        let v: Value = serde_json::from_slice(&send_up_to(req, MAX_SEARCH_RESPONSE_BYTES).await?).map_err(|_| bad("JSON non valido"))?;
+        web |= search_turn(&v, &mut text)?;
+        if v["stop_reason"] != "pause_turn" {
+            return if text.is_empty() { Err(bad("testo mancante")) } else { Ok((text, web)) };
+        }
+        messages.push(json!({ "role": "assistant", "content": v["content"] }));
+    }
+    Err(bad("ricerca web non conclusa"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_request_and_response() {
+        let b = search_body("m", "s", &[]);
+        assert_eq!(b["tools"][0]["type"], "web_search_20250305");
+        let mut t = String::new();
+        let found = json!({"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"x"},{"type":"web_search_tool_result","content":[]},{"type":"text","text":"a"},{"type":"text","text":"b"}]});
+        assert!(search_turn(&found, &mut t).unwrap());
+        assert_eq!(t, "ab");
+        let failed = json!({"stop_reason":"end_turn","content":[{"type":"web_search_tool_result","content":{"type":"web_search_tool_result_error","error_code":"unavailable"}}]});
+        assert!(!search_turn(&failed, &mut t).unwrap());
+        assert!(search_turn(&json!({"stop_reason":"refusal","content":[]}), &mut t).is_err());
+    }
 
     #[test]
     fn loopback_validation() {
