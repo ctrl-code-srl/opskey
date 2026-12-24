@@ -108,11 +108,7 @@ fn sensitive_header(value: &str) -> Result<HeaderValue, LlmError> {
     Ok(value)
 }
 
-pub(crate) async fn read_capped(response: reqwest::Response) -> Result<Vec<u8>, LlmError> {
-    read_up_to(response, MAX_RESPONSE_BYTES).await
-}
-
-async fn read_up_to(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, LlmError> {
+async fn read_capped(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, LlmError> {
     if response.content_length().is_some_and(|len| len > limit as u64) {
         return Err(LlmError::ResponseTooLarge { limit });
     }
@@ -138,7 +134,7 @@ async fn send_up_to(builder: reqwest::RequestBuilder, limit: usize) -> Result<Ve
     if !status.is_success() {
         return Err(LlmError::from_status(status.as_u16()));
     }
-    read_up_to(response, limit).await
+    read_capped(response, limit).await
 }
 
 /// Senza questo controllo una risposta tagliata arriva come "JSON non valido" del modello.

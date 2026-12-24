@@ -8,15 +8,18 @@
 //! (nomi, versioni, porte, immagini; host e indirizzi solo se richiesto),
 //! dopo conferma dell'utente nell'interfaccia per i provider cloud. Lo stesso vale per
 //! [`ai_chat`] con l'output del terminale o l'inventario: solo su opt-in per messaggio.
+//! [`component_research`] manda i soli campi di [`ResearchInput`], mostrati prima della conferma.
 
 use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
-use opskey_llm::{ChatMessage, Context, ProviderConfig, ProviderKind, Suggestion, ollama};
-use opskey_vault::{Alert, AlertCategory};
+use opskey_llm::{ChatMessage, Context, ProviderConfig, ProviderKind, Research, ResearchInput, Suggestion, ollama};
+use opskey_secscan::component::{Cves, sheet};
+use opskey_secscan::lifecycle::Lifecycle;
+use opskey_vault::{Alert, AlertCategory, SecurityRegister, ServerInventory};
 
-use crate::{AppState, Res, err, with_vault};
+use crate::{AppState, Res, err, last_scan, secdata, with_vault};
 
 /// Configurazione della chiamata letta dal vault (che resta bloccato fuori
 /// dall'`await`). Fallisce se il vault è bloccato o l'assistente è spento.
@@ -265,6 +268,33 @@ mod tests {
     }
 
     #[test]
+    fn research_context_has_only_the_card_fields() {
+        let inv = ServerInventory {
+            hostname: "srv-segreto.example.lan".into(),
+            addresses: vec![opskey_vault::NetAddr::default()],
+            ports: vec![opskey_vault::ListenPort { port: 80, addr: "10.9.8.7".into(), process: "nginx".into() }],
+            os_release: opskey_vault::OsRelease { id: "ubuntu".into(), version_id: "22.04".into(), ..Default::default() },
+            packages: vec![
+                opskey_vault::Package { name: "nginx".into(), version: "1.18.0-6ubuntu14".into(), ..Default::default() },
+                opskey_vault::Package { name: "pacchetto-riservato".into(), version: "9".into(), ..Default::default() },
+            ],
+            facts: [("origin.nginx".to_string(), opskey_vault::Fact::Value("Ubuntu,repo.interno.lan".into())), ("packages".to_string(), opskey_vault::Fact::Value("dpkg".into()))].into(),
+            components: vec![opskey_vault::Component { id: "nginx".into(), name: "nginx".into(), version: "1.18.0".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let input = research_input(&inv, None, Lifecycle::builtin(), "nginx", 1_750_000_000).unwrap();
+        assert_eq!((input.provenance.as_str(), input.release.as_deref(), input.version.as_str()), ("distro", Some("22.04"), "1.18.0"));
+        let json = serde_json::to_value(&input).unwrap();
+        let keys: Vec<&str> = json.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["branch", "cve_count", "cve_ids", "distribution", "latest_branch", "latest_in_branch", "name", "product", "provenance", "release", "support_state", "support_until", "version"]);
+        let text = json.to_string();
+        for banned in ["segreto", "10.9.8.7", "riservato", "interno.lan", "6ubuntu14"] {
+            assert!(!text.contains(banned), "{banned}: {text}");
+        }
+        assert!(research_input(&inv, None, Lifecycle::builtin(), "assente", 0).is_none());
+    }
+
+    #[test]
     fn hosts_stay_out_unless_asked() {
         assert_eq!(mask_ports("10.0.0.5:3306->3306/tcp, 0.0.0.0:80->80/tcp, [::]:80->80/tcp, 127.0.0.1:6379->6379/tcp, 9000/tcp"), "IP:3306->3306/tcp, 0.0.0.0:80->80/tcp, [::]:80->80/tcp, 127.0.0.1:6379->6379/tcp, 9000/tcp");
         let inv = opskey_vault::ServerInventory {
@@ -298,6 +328,82 @@ pub async fn ai_map(app: AppHandle, state: State<'_, AppState>, item_id: String,
 }
 
 /// Prova la configurazione salvata con una richiesta fissa e innocua.
+/// Campi della scheda di un componente che partono verso il modello: né host o indirizzi,
+/// né elenchi di pacchetti, né l'evidenza di provenienza (cita le origini dei repository).
+fn research_input(inv: &ServerInventory, reg: Option<&SecurityRegister>, lc: &Lifecycle, component: &str, now: u64) -> Option<ResearchInput> {
+    let card = sheet(inv, reg, lc, now).components.into_iter().find(|c| c.id == component)?;
+    let (cve_count, mut cve_ids) = match &card.cves {
+        Cves::Counted { count, findings, .. } => {
+            let ids = findings.iter().filter_map(|f| reg?.findings.get(f)?.cve.as_ref()).flat_map(|c| c.cves.iter().map(|r| r.id.clone()));
+            (Some(*count), ids.collect::<Vec<_>>())
+        }
+        _ => (None, Vec::new()),
+    };
+    cve_ids.dedup();
+    let non_empty = |s: &str| Some(s.to_owned()).filter(|s| !s.is_empty());
+    Some(
+        ResearchInput {
+            name: card.name,
+            product: card.product,
+            version: card.version,
+            branch: card.branch,
+            provenance: word(&card.provenance.kind),
+            distribution: non_empty(&inv.os_release.id),
+            release: non_empty(&inv.os_release.version_id),
+            support_state: word(&card.support.state),
+            support_until: card.support.until,
+            latest_in_branch: card.latest_in_branch,
+            latest_branch: card.latest_branch,
+            cve_count,
+            cve_ids,
+        }
+        .clean(),
+    )
+}
+
+/// Il nome `snake_case` con cui un enum della scheda è serializzato.
+fn word(v: &impl Serialize) -> String {
+    serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+async fn component_context(app: &AppHandle, state: &AppState, item_id: &str, component: &str, dir: String) -> Res<ResearchInput> {
+    let seq_file = app.path().app_data_dir().map_err(err)?.join(secdata::seq_file_name());
+    let lc = tauri::async_runtime::spawn_blocking(move || secdata::lifecycle(&dir, &secdata::trusted_keys(), &seq_file, opskey_vault::now())).await.map_err(err)?;
+    with_vault(state, |v| {
+        let scan = last_scan(v, item_id)?;
+        research_input(&scan.inventory, v.register(item_id), &lc, component, opskey_vault::now()).ok_or(opskey_vault::Error::NotFound)
+    })
+}
+
+/// Cosa partirebbe e verso chi: l'interfaccia lo mostra prima di chiedere conferma.
+#[derive(Serialize)]
+pub struct ResearchPreview {
+    provider: String,
+    input: ResearchInput,
+}
+
+#[tauri::command]
+pub async fn component_research_preview(app: AppHandle, state: State<'_, AppState>, item_id: String, component_id: String, dir: String) -> Res<ResearchPreview> {
+    let input = component_context(&app, &state, &item_id, &component_id, dir).await?;
+    config(&app, &state)?; // fallisce subito se l'assistente è spento
+    let provider = with_vault(&state, |v| Ok(v.data.settings.ai.provider.clone()))?;
+    Ok(ResearchPreview { provider, input })
+}
+
+/// Approfondimento AI di un componente. `provider` e `expected` sono ciò che l'utente ha
+/// confermato: se nel frattempo sono cambiati non parte nulla. L'esito non si salva e non
+/// tocca né il registro né la scheda.
+#[tauri::command]
+pub async fn component_research(app: AppHandle, state: State<'_, AppState>, item_id: String, component_id: String, dir: String, provider: String, expected: ResearchInput) -> Res<Research> {
+    let input = component_context(&app, &state, &item_id, &component_id, dir).await?;
+    let cfg = config(&app, &state)?;
+    let current = with_vault(&state, |v| Ok(v.data.settings.ai.provider.clone()))?;
+    if input != expected || current != provider {
+        return Err("la scheda o il provider sono cambiati dopo la conferma: rilancia l'approfondimento".into());
+    }
+    opskey_llm::research(&cfg, &input, opskey_vault::now()).await.map_err(err)
+}
+
 #[tauri::command]
 pub async fn ai_test(app: AppHandle, state: State<'_, AppState>) -> Res<Suggestion> {
     let cfg = config(&app, &state)?;

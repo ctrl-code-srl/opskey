@@ -577,6 +577,24 @@ async fn server_scan(app: AppHandle, state: State<'_, AppState>, item_id: String
     Ok(scan)
 }
 
+/// Apre un collegamento `http`/`https` (le fonti di un approfondimento AI) nel browser di sistema.
+/// L'URL è un argomento unico, senza shell.
+#[tauri::command]
+fn open_url(url: String) -> Res<()> {
+    let url = opskey_llm::web_url(&url).ok_or("collegamento non valido")?;
+    let (program, args): (&str, &[&str]) = if cfg!(windows) {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else {
+        ("xdg-open", &[])
+    };
+    let mut child = std::process::Command::new(program).args(args).arg(url).spawn().map_err(|e| format!("browser non avviabile: {e}"))?;
+    // si attende a parte: su Linux un processo non atteso resterebbe zombie
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// Ultima scansione salvata nel registro del server.
 fn last_scan(v: &Vault, item_id: &str) -> Result<opskey_vault::ServerScan, opskey_vault::Error> {
     v.item(item_id)?;
@@ -1088,6 +1106,9 @@ pub fn run() {
             ai::ai_chat,
             ai::ai_command_dangerous,
             ai::ai_test,
+            ai::component_research_preview,
+            ai::component_research,
+            open_url,
             ai::ai_keys_status,
             ai::ai_key_set,
             ai::ollama_models,
