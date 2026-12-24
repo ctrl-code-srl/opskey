@@ -38,6 +38,8 @@ async function research() {
     const answer = res.results.get(id);
     if (answer) researched.set(researchKey(itemId, card.id, card.version), answer);
     err.value = res.failed.get(id) ?? "";
+    // l'errore si vede qui: fuori dalla scheda conterebbe fra i server falliti
+    jobs.failed.delete(id);
   } catch (e) {
     err.value = String(e);
   }
