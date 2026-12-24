@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Approfondimento AI di un componente",
+  "description": "Risposta del comando Tauri `component_research`: suggerimento da verificare, non salvato. Testo semplice e soli URL http(s); `web`, `model` e `at` li stabilisce il backend.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "summary",
+    "issues",
+    "update",
+    "sources",
+    "web",
+    "model",
+    "at"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1501
+    },
+    "issues": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "cve",
+          "severity",
+          "source"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 201
+          },
+          "cve": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^CVE-[0-9]{4}-[0-9]{4,10}$"
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "unknown"
+            ],
+            "description": "Indicativa."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "pattern": "^https?://",
+            "maxLength": 500
+          }
+        }
+      }
+    },
+    "update": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "to",
+        "risks",
+        "migration"
+      ],
+      "properties": {
+        "to": {
+          "type": "string",
+          "maxLength": 301,
+          "description": "Verso cosa aggiornare."
+        },
+        "risks": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "maxLength": 301
+          },
+          "description": "Rischi e breaking change."
+        },
+        "migration": {
+          "type": "string",
+          "maxLength": 1501
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "maxItems": 15,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "url",
+          "title"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https?://",
+            "maxLength": 500
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      }
+    },
+    "web": {
+      "type": "boolean",
+      "description": "Il modello ha davvero cercato sul web."
+    },
+    "model": {
+      "type": "string"
+    },
+    "at": {
+      "type": "integer",
+      "description": "Secondi Unix."
+    }
+  }
+}

@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api, type ChatMessage, type Item, type KubeTarget, type Settings, type Snapshot, type TunnelInfo, type VNode } from "@/lib/api";
+import { researched } from "@/lib/research";
 import * as L from "@/lib/layout";
 import { DOCK_DEFAULT } from "@/lib/sftpDock";
 import { searchItems } from "@/lib/search";
@@ -135,6 +136,7 @@ export const useApp = defineStore("app", () => {
     unlocked.value = false;
     notice.value = "";
     // schede, layout, chat e tunnel restano: le sessioni sopravvivono al blocco
+    researched.clear();
     selected.value = null;
     snap.value = { nodes: [], items: [], settings: snap.value.settings };
   }

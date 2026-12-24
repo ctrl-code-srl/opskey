@@ -297,7 +297,7 @@ const sides = [["top", Position.Top], ["right", Position.Right], ["bottom", Posi
                 <span class="block truncate font-medium">{{ r.name }}</span>
                 <span class="selectable block truncate font-mono text-[11px] text-muted-foreground">{{ r.version || "versione n/d" }}<template v-if="r.ports"> · {{ r.ports }}</template></span>
                 <span v-if="r.role" class="block text-[11px] text-subtle-foreground">{{ r.role }}</span>
-                <ComponentCardInfo v-if="cardOf(r.id)" :card="cardOf(r.id)!" />
+                <ComponentCardInfo v-if="cardOf(r.id)" :card="cardOf(r.id)!" :item-id="tab.target" :server="item?.title ?? tab.target" />
               </span>
             </li>
             <li v-for="c in extraCards" :key="c.id" class="flex items-baseline gap-2 border-b border-border px-3 py-1.5">
@@ -305,7 +305,7 @@ const sides = [["top", Position.Top], ["right", Position.Right], ["bottom", Posi
               <span class="min-w-0 flex-1">
                 <span class="block truncate font-medium">{{ c.name }}</span>
                 <span class="selectable block truncate font-mono text-[11px] text-muted-foreground">{{ c.version || "versione n/d" }}</span>
-                <ComponentCardInfo :card="c" />
+                <ComponentCardInfo :card="c" :item-id="tab.target" :server="item?.title ?? tab.target" />
               </span>
             </li>
             <li v-if="!rows.length" class="px-3 py-3 text-muted-foreground">Nessun componente.</li>

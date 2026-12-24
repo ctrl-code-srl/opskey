@@ -129,6 +129,33 @@ export interface RegisterEvent {
   rules_version?: string;
   verification?: Verification | null;
 }
+/** Campi che `component_research` manda al modello, e nient'altro. */
+export interface ResearchInput {
+  name: string;
+  product: string;
+  version: string;
+  branch: string | null;
+  provenance: string;
+  distribution: string | null;
+  release: string | null;
+  support_state: string;
+  support_until: string | null;
+  latest_in_branch: string | null;
+  latest_branch: string | null;
+  cve_count: number | null;
+  cve_ids: string[];
+}
+/** Approfondimento AI (`docs/component-research.schema.json`): testo non fidato, mai come HTML. */
+export interface ComponentResearch {
+  summary: string;
+  issues: { title: string; cve: string | null; severity: "critical" | "high" | "medium" | "low" | "unknown"; source: string | null }[];
+  update: { to: string; risks: string[]; migration: string };
+  sources: { url: string; title: string }[];
+  web: boolean;
+  model: string;
+  /** Secondi Unix. */
+  at: number;
+}
 /** Scheda per componente (`component_sheet`); schema in `docs/component-card.schema.json`. */
 export interface ComponentSheet {
   lifecycle: "secpack" | "builtin";
@@ -426,6 +453,11 @@ export const api = {
   /** Sole regole locali: risponde subito, senza provider AI. */
   /** Scheda per componente dell'ultima scansione, con il ciclo di vita del pacchetto dati se c'è. */
   componentSheet: (itemId: string) => invoke<ComponentSheet>("component_sheet", { itemId, dir: secpackDir.get() }),
+  componentResearchPreview: (itemId: string, componentId: string) =>
+    invoke<{ provider: string; input: ResearchInput }>("component_research_preview", { itemId, componentId, dir: secpackDir.get() }),
+  componentResearch: (itemId: string, componentId: string, provider: string, expected: ResearchInput) =>
+    invoke<ComponentResearch>("component_research", { itemId, componentId, dir: secpackDir.get(), provider, expected }),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
   securityScan: (itemId: string) => invoke<SecurityReport>("security_scan", { itemId, dir: secpackDir.get() }),
   /** Registro dei riscontri (stato e storia); `null` se il server non è mai stato analizzato. */
   securityRegister: (itemId: string) => invoke<SecurityRegister | null>("security_register", { itemId }),

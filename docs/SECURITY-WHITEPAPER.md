@@ -184,7 +184,9 @@ dell'interfaccia. (In sviluppo la `devCsp` ammette `localhost:1430`.)
 **Permessi Tauri** (`capabilities/main.json`): permessi base (`core:default`),
 quattro azioni di finestra (riduci, massimizza, chiudi, trascina), tre di
 dialogo (apri, salva, chiedi) e lettura/scrittura del testo degli appunti.
-Nessun plugin shell, file system o apertura di URL.
+Nessun plugin shell, file system o apertura di URL: l'unico collegamento che si
+apre nel browser di sistema passa dal comando `open_url`, che accetta solo
+`http`/`https` (fonti di un approfondimento AI).
 
 **Markdown, link e navigazione.** L'anteprima dei documenti e le risposte
 dell'assistente sono Markdown convertito in HTML dal backend (`pulldown-cmark`),
@@ -256,8 +258,9 @@ Il contenuto del file è leggibile da qualsiasi processo che giri con l'utente
 
 **Provider.** Locale (Ollama o compatibile: solo URL su loopback), Anthropic,
 OpenAI o compatibile (solo `https`, `http` solo su loopback) e la CLI `claude`
-installata dall'utente (la CLI è avviata senza strumenti né server MCP, in una
-cartella neutra, con il prompt su stdin). Locale = nessun dato lascia il
+installata dall'utente (la CLI è avviata senza server MCP e senza strumenti, salvo
+la sola `WebSearch` per l'approfondimento di un componente, in una cartella neutra,
+con il prompt su stdin). Locale = nessun dato lascia il
 dispositivo; gli altri sono "cloud" per il codice.
 
 **Consenso.** Un provider non locale è rifiutato dal backend senza il consenso
@@ -273,6 +276,14 @@ mostra un'ulteriore conferma che elenca cosa partirà.
   righe e 16.000 caratteri) e/o l'inventario ripulito di una scansione (fino a
   40.000 caratteri; hostname e indirizzi solo se richiesto), con alert e note
   della mappa. Storico limitato a 20 messaggi.
+- Approfondimento di un componente, dopo una conferma che mostra ogni campo: nome,
+  prodotto, versione, ramo, provenienza, distribuzione e release, stato del
+  supporto, ultima versione e ultimo ramo, numero e id delle CVE note. Mai
+  hostname, indirizzi o elenchi di pacchetti. Con Anthropic (strumento di ricerca
+  web lato server) e con la CLI `claude` (`WebSearch`) il modello cerca sul web, e
+  le sue ricerche possono contenere quei campi; gli altri provider rispondono
+  senza ricerca. La risposta è trattata come dato non fidato (testo semplice, solo
+  URL `http`/`https`), non si salva e non cambia scheda né registro.
 - Mai: password, chiavi private, kubeconfig, token del vault. Le chiavi API non
   appaiono nei log (`Debug` le oscura).
 
@@ -288,7 +299,8 @@ considerato una riduzione del rischio, non una garanzia. Chi non vuole inviare
 output usa un provider locale o non attiva l'opzione.
 
 **Prompt injection.** Output del terminale e inventario sono presentati al
-modello come dati. Il modello non ha strumenti: può solo restituire testo. Un
+modello come dati. Il modello non ha strumenti (salvo la ricerca web
+dell'approfondimento, che non tocca la macchina): può solo restituire testo. Un
 comando proposto si può inserire nel terminale senza Invio o eseguire dopo una
 conferma esplicita; un'euristica locale segnala i comandi distruttivi. Resta il
 rischio che un utente confermi un comando sbagliato.
