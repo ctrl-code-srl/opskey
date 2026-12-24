@@ -498,10 +498,11 @@ Casi curati:
   legge `/var/run/reboot-required`; vedi `docs/SECPACK-FORMAT.md`).
 - **Pacchetti di terzi** (nginx.org, Docker, PPA) con lo stesso nome di uno
   della distribuzione: il confronto con la versione corretta della
-  distribuzione non vale. Su RPM si scartano con `VENDOR`. Su dpkg non c'è un
-  campo equivalente economico: il riscontro esce marcato "origine da
-  verificare" quando la versione non ha il suffisso del rilascio. Limite
-  dichiarato; il passo S14 lo chiude con `apt-cache policy` mirato.
+  distribuzione non vale. Su RPM si scartano con `VENDOR`; su dpkg quelli di
+  provenienza esterna (origine apt, o formato della versione). Non si
+  confrontano e i loro riscontri aperti restano non verificabili. Limite:
+  l'origine apt si raccoglie solo per i pacchetti dei componenti (S14); per gli
+  altri resta il formato della versione e il marchio "origine da verificare".
 - **Distribuzione non coperta o rilascio sconosciuto**: nessun riscontro CVE e
   un avviso esplicito.
 

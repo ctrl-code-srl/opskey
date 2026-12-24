@@ -10,7 +10,7 @@ fn obs(id: &str, fp: &str) -> Observed {
 }
 
 fn ctx(now: u64) -> ScanContext {
-    ScanContext { now, scanned_at: 0, device: "dev-a".into(), pack_seq: 7, rules_version: "r1".into(), removed: BTreeSet::new() }
+    ScanContext { now, scanned_at: 0, device: "dev-a".into(), pack_seq: 7, rules_version: "r1".into(), removed: BTreeSet::new(), external: BTreeSet::new() }
 }
 
 fn none() -> BTreeSet<String> {
@@ -469,4 +469,20 @@ fn misura_registro() {
         let closed = serde_json::to_vec(&reg).unwrap().len();
         println!("{n} CVE in {} pacchetti: {open} byte aperti, {closed} dopo la chiusura (scansione {base}), limite {}", reg.findings.len(), opskey_vault::MAX_REMOTE_CT);
     }
+}
+
+#[test]
+fn cve_di_pacchetto_diventato_esterno_non_si_chiude() {
+    use crate::cve::CveReport;
+    let id = "cve-pkg:php8.2";
+    let mut reg = SecurityRegister::default();
+    run_cve(&mut reg, &CveReport { matches: vec![cve_match("CVE-1", "php8.2", "2")], ..Default::default() }, 100);
+
+    let report = CveReport { external: ["php8.2".to_string()].into(), ..Default::default() };
+    let (found, unknown) = cve_findings(&reg, Some(&report));
+    let ctx = ScanContext { now: 200, external: external_ids(&reg, Some(&report)), ..Default::default() };
+    reconcile(&mut reg, &found, &unknown, &ctx);
+    assert_eq!(reg.findings[id].status, FindingStatus::Open);
+    assert!(reg.findings[id].not_verifiable);
+    assert!(reg.events.last().unwrap().note.starts_with("pacchetto da repository esterno"));
 }

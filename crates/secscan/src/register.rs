@@ -36,6 +36,8 @@ pub struct Observed {
 /// CVE elencate in un riscontro di pacchetto; il conteggio resta quello totale.
 pub const CVE_LIST_MAX: usize = 10;
 
+const EXTERNAL_REASON: &str = "pacchetto da repository esterno: CVE non coperte dai dati della distribuzione";
+
 fn package_id(package: &str) -> String {
     format!("cve-pkg:{package}")
 }
@@ -120,7 +122,20 @@ pub fn cve_findings(reg: &SecurityRegister, report: Option<&CveReport>) -> (Vec<
             cve: None,
         });
     }
+    unknown.extend(external_ids(reg, Some(report)));
     (found, unknown)
+}
+
+/// Riscontri non valutabili perché il pacchetto viene da un repository esterno: da mettere in
+/// [`ScanContext::external`], che ne porta il motivo nella storia.
+pub fn external_ids(reg: &SecurityRegister, report: Option<&CveReport>) -> BTreeSet<String> {
+    let Some(report) = report else { return BTreeSet::new() };
+    let mut ids: BTreeSet<String> = report.external.iter().map(|p| package_id(p)).collect();
+    if report.kernel_external {
+        ids.insert(REBOOT_FIXES_CVES.to_string());
+        ids.extend(reg.findings.iter().filter(|(_, s)| s.cve.as_ref().is_some_and(|c| c.kernel)).map(|(id, _)| id.clone()));
+    }
+    ids
 }
 
 impl ScanContext {
@@ -148,6 +163,8 @@ pub struct ScanContext {
     pub rules_version: String,
     /// Riscontri CVE il cui pacchetto non è più installato: la chiusura lo dice.
     pub removed: BTreeSet<String>,
+    /// Vedi [`external_ids`].
+    pub external: BTreeSet<String>,
 }
 
 /// `not_evaluable`: ambiti senza dati in questa scansione (id di regola, o prefisso come
@@ -181,7 +198,8 @@ pub fn reconcile(reg: &mut SecurityRegister, found: &[Observed], not_evaluable: 
                 // un evento solo al passaggio: le scansioni successive senza dati non allungano la storia
                 (!st.not_verifiable).then(|| {
                     st.not_verifiable = true;
-                    (EventKind::NotVerifiable, FindingStatus::Open, "dati mancanti per valutarlo: resta aperto".to_string(), String::new())
+                    let note = if ctx.external.contains(&id) { EXTERNAL_REASON } else { "dati mancanti per valutarlo: resta aperto" };
+                    (EventKind::NotVerifiable, FindingStatus::Open, note.to_string(), String::new())
                 })
             }
             (FindingStatus::Open, Some(o)) => {

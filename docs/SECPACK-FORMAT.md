@@ -319,5 +319,6 @@ chiamante). Ordine dei riscontri: priorità decrescente, EPSS decrescente, id, p
   positivi possibili, finché S6 non verifica sui dati OSV reali se serve anche lo stream.
 - Il ramo del kernel si riconosce solo dalla chiave dell'avviso: su Debian tutto sta su `linux`
   e due flavour diversi (`amd64` e `cloud-amd64`) contano come lo stesso ramo.
-- Ubuntu Pro/ESM e i pacchetti dpkg di terzi con lo stesso nome di uno della distribuzione
-  restano da trattare (S14); `suffix` è solo un indizio.
+- Ubuntu Pro/ESM resta da trattare. I pacchetti dpkg di provenienza esterna non si confrontano;
+  quelli senza origine apt raccolta e senza un formato riconoscibile sì (S14), e `suffix` è solo
+  un indizio.

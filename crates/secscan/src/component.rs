@@ -93,23 +93,47 @@ fn official_apt(origin: &str) -> bool {
     matches!(origin, "Debian" | "Debian Backports") || origin.starts_with("Ubuntu")
 }
 
+/// Il formato della versione tradisce un repository terzo.
+fn third_party_version(v: &str) -> Option<Provenance> {
+    if v.contains("deb.sury.org") || (v.contains("+0~") && v.contains(".gbp")) {
+        Some(prov(Origin::External, format!("versione {v} nel formato di packages.sury.org")))
+    } else if v.contains("~ppa") || v.contains("+ppa") || v.contains("nodesource") {
+        Some(prov(Origin::External, format!("versione {v} di un repository terzo")))
+    } else {
+        None
+    }
+}
+
+/// Pacchetto che ha l'aspetto di una build della distribuzione: aggiornamenti Debian
+/// (`+deb12u1`), Ubuntu (`3ubuntu1`, `~22.04`) e immagini del kernel (versione senza suffisso).
+/// Serve perché i repository tengono solo l'ultima versione: proprio il pacchetto da aggiornare
+/// non è più in nessuno.
+fn distro_build(p: &Package) -> bool {
+    let digit = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
+    let v = p.version.as_str();
+    p.name.starts_with("linux-image-")
+        || v.match_indices("ubuntu").any(|(i, _)| v[..i].ends_with(|c: char| c.is_ascii_digit()))
+        || v.split(['+', '~']).skip(1).any(|t| {
+            let debian = t.strip_prefix("deb").filter(|r| digit(r)).is_some_and(|r| r.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix('u').is_some_and(digit));
+            let ubuntu = t.split_once('.').is_some_and(|(y, m)| y.len() == 2 && y.bytes().all(|b| b.is_ascii_digit()) && (m.starts_with("04") || m.starts_with("10")));
+            debian || ubuntu
+        })
+}
+
 /// Provenienza di un pacchetto installato.
 pub fn package_provenance(inv: &ServerInventory, p: &Package) -> Provenance {
     match manager(inv).as_deref() {
         Some("dpkg") => match inv.fact(&format!("{ORIGIN_FACT}{}", p.name)) {
             Fact::Value(list) if list.split(',').any(official_apt) => prov(Origin::Distro, format!("apt: origine {list}")),
             Fact::Value(list) => prov(Origin::External, format!("apt: origine {list}")),
-            Fact::Absent => prov(Origin::External, "apt: la versione installata non è in nessun repository configurato"),
-            Fact::Unknown => {
-                let v = &p.version;
-                if v.contains("deb.sury.org") || (v.contains("+0~") && v.contains(".gbp")) {
-                    prov(Origin::External, format!("versione {v} nel formato di packages.sury.org"))
-                } else if v.contains("~ppa") || v.contains("+ppa") || v.contains("nodesource") {
-                    prov(Origin::External, format!("versione {v} di un repository terzo"))
+            Fact::Absent => third_party_version(&p.version).unwrap_or_else(|| {
+                if distro_build(p) {
+                    prov(Origin::Unknown, "apt: versione della distribuzione non più offerta dai repository configurati")
                 } else {
-                    prov(Origin::Unknown, "origine apt non raccolta (scansione precedente o apt-cache assente)")
+                    prov(Origin::External, "apt: la versione installata non è in nessun repository configurato")
                 }
-            }
+            }),
+            Fact::Unknown => third_party_version(&p.version).unwrap_or_else(|| prov(Origin::Unknown, "origine apt non raccolta (scansione precedente o apt-cache assente)")),
         },
         Some("rpm") if p.vendor.is_empty() => prov(Origin::Unknown, "rpm senza vendor"),
         Some("rpm") => {

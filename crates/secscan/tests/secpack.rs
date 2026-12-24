@@ -8,7 +8,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use opskey_secscan::cve::{CveInfo, CveMatch, Entry, KeyBy, ReleaseDb, Scheme, release_key};
 use opskey_secscan::fuzzing;
 use opskey_secscan::pack::{self, FileEntry, Manifest, PackError, SIGN_LABEL, TRUSTED_KEYS, hex, inflate, verify_manifest};
-use opskey_vault::{KernelInfo, OsRelease, Package, ServerInventory};
+use opskey_vault::{Fact, KernelInfo, OsRelease, Package, ServerInventory};
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};
 
@@ -658,4 +658,24 @@ fn introduced_limits_the_vulnerable_range() {
 #[test]
 fn reboot_finding_id_is_not_a_rule_id() {
     assert!(opskey_secscan::rules::builtin().iter().all(|r| r.id != opskey_secscan::cve::REBOOT_FIXES_CVES));
+}
+
+#[test]
+fn pacchetti_esterni_non_confrontati_con_la_distribuzione() {
+    let d = db("debian-12", Scheme::Dpkg, KeyBy::Source, &[("php8.3", vec![entry("CVE-1", None, "high")]), ("openssl", vec![entry("CVE-2", None, "high")]), ("linux", vec![entry("CVE-3", None, "high")])]);
+    let p = |name: &str, source: &str, version: &str| Package { name: name.into(), source: source.into(), version: version.into(), ..Default::default() };
+    let packages = vec![
+        p("php8.3-fpm", "php8.3", "8.3.14-1+0~20241122.43+debian12~1.gbp2bdb1c"),
+        p("openssl", "openssl", "3.0.15-1~deb12u1"),
+        p("linux-image-6.11.4-x64v3-xanmod1", "linux-xanmod", "6.11.4-1"),
+        p("linux-image-6.1.0-28-amd64", "linux-signed-amd64", "6.1.119-1"),
+    ];
+    let mut i = inventory("debian", "12", "", packages);
+    i.kernel_info.running = "6.11.4-x64v3-xanmod1".into();
+    i.facts.insert("packages".into(), Fact::Value("dpkg".into()));
+    i.facts.insert("origin.linux-image-6.11.4-x64v3-xanmod1".into(), Fact::Value("XanMod".into()));
+    let r = d.match_inventory(&i, &[]).unwrap();
+    assert_eq!(ids(&r.matches), [("CVE-2", "openssl")]);
+    assert_eq!(r.external.iter().collect::<Vec<_>>(), ["php8.3"]);
+    assert!(r.kernel_external && r.reboot_pending.is_empty());
 }

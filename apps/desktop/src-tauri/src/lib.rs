@@ -667,7 +667,7 @@ async fn security_scan(app: AppHandle, state: State<'_, AppState>, item_id: Stri
             let mut scopes = eval.unevaluable_scopes();
             scopes.extend(cve.not_evaluable);
             used_seq = cve.state.seq;
-            let ctx = opskey_secscan::register::ScanContext { now, scanned_at: scan.scanned_at, device, pack_seq: used_seq, rules_version: env!("CARGO_PKG_VERSION").into(), removed: cve.removed };
+            let ctx = opskey_secscan::register::ScanContext { now, scanned_at: scan.scanned_at, device, pack_seq: used_seq, rules_version: env!("CARGO_PKG_VERSION").into(), removed: cve.removed, external: cve.external };
             r.cve = Some(cve.state);
             opskey_secscan::register::reconcile(r, &found, &scopes, &ctx);
             Ok(())

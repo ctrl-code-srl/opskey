@@ -133,6 +133,7 @@ pub struct CveScan {
     pub found: Vec<Observed>,
     pub not_evaluable: BTreeSet<String>,
     pub removed: BTreeSet<String>,
+    pub external: BTreeSet<String>,
     /// Da salvare nel registro.
     pub state: CveEval,
 }
@@ -167,7 +168,8 @@ pub fn evaluate(reg: &SecurityRegister, pack: &Result<(u64, ReleaseDb), String>,
         }
     };
     let (found, not_evaluable) = register::cve_findings(reg, report.as_ref());
-    CveScan { found, not_evaluable, removed, state }
+    let external = register::external_ids(reg, report.as_ref());
+    CveScan { found, not_evaluable, removed, external, state }
 }
 
 #[cfg(test)]
@@ -242,7 +244,7 @@ mod tests {
     fn scan(reg: &mut SecurityRegister, dir: &str, seq_file: &Path, inv: &ServerInventory, at: u64) -> Result<(), String> {
         let pack = open(dir, &[key().verifying_key().to_bytes()], seq_file, NOW, &inv.os_release);
         let cve = evaluate(reg, &pack, inv, at);
-        reconcile(reg, &cve.found, &cve.not_evaluable, &ScanContext { now: at, pack_seq: cve.state.seq, removed: cve.removed, ..Default::default() });
+        reconcile(reg, &cve.found, &cve.not_evaluable, &ScanContext { now: at, pack_seq: cve.state.seq, removed: cve.removed, external: cve.external, ..Default::default() });
         reg.cve = Some(cve.state.clone());
         if cve.state.seq > 0 {
             accept_seq(seq_file, cve.state.seq).unwrap();

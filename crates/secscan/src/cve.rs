@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use opskey_vault::{OsRelease, Package, ServerInventory};
 use serde::{Deserialize, Serialize};
 
+use crate::component::{Origin, package_provenance};
 use crate::pack::{FORMAT, Manifest, PackError, inflate};
 use crate::vercmp;
 
@@ -137,6 +138,10 @@ pub struct CveReport {
     /// Kernel in esecuzione non identificato fra i pacchetti: si è usato il più recente
     /// installato e non si può dire se serve un riavvio.
     pub kernel_running_unknown: bool,
+    /// Chiavi (come in [`CveMatch::package`]) con pacchetti di terzi installati, non confrontati.
+    pub external: BTreeSet<String>,
+    /// Kernel di terzi: non confrontato.
+    pub kernel_external: bool,
 }
 
 /// Id del riscontro unico per le CVE di [`CveReport::reboot_pending`]. Distinto dalla regola
@@ -212,8 +217,15 @@ impl ReleaseDb {
             && e.fixed.as_deref().is_none_or(|f| self.scheme.cmp(installed, f) == Ordering::Less)
     }
 
-    fn third_party(&self, p: &Package) -> bool {
-        self.scheme == Scheme::Rpm && !self.vendors.is_empty() && !p.vendor.is_empty() && !self.vendors.contains(&p.vendor)
+    /// Pacchetto di terzi: le sue versioni non sono confrontabili con quelle della
+    /// distribuzione. Su rpm vale l'elenco `vendors` dei dati; altrove la provenienza.
+    /// La provenienza sconosciuta si confronta: di solito sono pacchetti della distribuzione
+    /// (scansioni senza origine apt), escluderli nasconderebbe le loro CVE.
+    fn third_party(&self, inv: &ServerInventory, p: &Package) -> bool {
+        match self.scheme {
+            Scheme::Rpm => !self.vendors.is_empty() && !p.vendor.is_empty() && !self.vendors.contains(&p.vendor),
+            Scheme::Dpkg | Scheme::Apk => package_provenance(inv, p).kind == Origin::External,
+        }
     }
 
     /// Pacchetti dell'immagine del kernel (come in `scan.rs::kernel_package`). Su dpkg solo le
@@ -292,7 +304,17 @@ impl ReleaseDb {
         let is_exposed = |k: &str| exposed.iter().any(|x| x == k);
 
         // Kernel: si confronta il kernel in esecuzione, non i pacchetti installati.
-        let images: Vec<&Package> = inv.packages.iter().filter(|p| self.is_kernel_image(p) && !self.third_party(p)).collect();
+        let (external, mut images): (Vec<&Package>, Vec<&Package>) = inv.packages.iter().filter(|p| self.is_kernel_image(p)).partition(|p| self.third_party(inv, p));
+        let k = &inv.kernel_info;
+        // dpkg: il nome dell'immagine porta `uname -r`, indizio più forte della sola versione
+        let by_name = |p: &Package| self.scheme == Scheme::Dpkg && !k.running.is_empty() && image_release(&p.name) == Some(k.running.as_str());
+        let is_running = |p: &Package| by_name(p) || (!k.package_version.is_empty() && p.version == k.package_version);
+        // Kernel di terzi in esecuzione (o nessun altro installato): quelli della distribuzione
+        // fermi su disco non dicono nulla sul rischio.
+        report.kernel_external = !external.is_empty() && (images.is_empty() || external.iter().any(|p| is_running(p)));
+        if report.kernel_external {
+            images.clear();
+        }
         let mut kernel_keys: BTreeSet<String> = match self.scheme {
             Scheme::Dpkg => ["linux".to_string()].into(),
             Scheme::Rpm => ["kernel".to_string()].into(),
@@ -303,13 +325,10 @@ impl ReleaseDb {
         }
         // A parità di versione vince il nome minore: il risultato non dipende dall'ordine dell'inventario.
         let newest_of = |a: &&Package, b: &&Package| self.scheme.cmp(&a.version, &b.version).then_with(|| b.name.cmp(&a.name));
-        let k = &inv.kernel_info;
-        // dpkg: il nome dell'immagine porta `uname -r`, indizio più forte della sola versione
-        let by_name = |p: &Package| self.scheme == Scheme::Dpkg && !k.running.is_empty() && image_release(&p.name) == Some(k.running.as_str());
         let running = images
             .iter()
             .copied()
-            .filter(|p| by_name(p) || (!k.package_version.is_empty() && p.version == k.package_version))
+            .filter(|p| is_running(p))
             .min_by_key(|p| (!by_name(p), p.name.as_str()));
         let (run_img, unknown) = match running {
             Some(p) => (Some(p), false),
@@ -338,10 +357,14 @@ impl ReleaseDb {
         // Tutti gli altri pacchetti, raggruppati per chiave dell'indice.
         let mut by_key: BTreeMap<&str, Vec<(&str, String)>> = BTreeMap::new();
         for p in &inv.packages {
-            if self.is_kernel_image(p) || self.third_party(p) || self.kernel_related(p, &kernel_keys) {
+            if self.is_kernel_image(p) || self.kernel_related(p, &kernel_keys) {
                 continue;
             }
             let (key, version) = self.key_of(p);
+            if self.third_party(inv, p) {
+                report.external.insert(key.to_string());
+                continue;
+            }
             by_key.entry(key).or_default().push((p.name.as_str(), version));
         }
         for (key, installed) in by_key {

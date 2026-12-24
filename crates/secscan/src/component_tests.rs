@@ -51,7 +51,14 @@ fn provenienza_sury_contro_debian() {
     assert_eq!(package_provenance(&i, &deb).kind, Origin::Distro);
     // installato a mano (.deb) o repository tolto
     origin(&mut i, "php8.2-fpm", Fact::Absent);
-    assert_eq!(package_provenance(&i, &deb).kind, Origin::External);
+    // aggiornamento superato: la versione non è più nei repository ma è della distribuzione
+    assert_eq!(package_provenance(&i, &deb).kind, Origin::Unknown);
+    for v in ["3.0.2-0ubuntu1.15", "17.0.10+7-1~22.04.1"] {
+        assert_eq!(package_provenance(&i, &pkg("php8.2-fpm", v, "")).kind, Origin::Unknown, "{v}");
+    }
+    for v in ["1.0-1", "5:27.0.3-1~ubuntu.22.04~jammy", "8.3.1-1+ubuntu22.04.1+deb.sury.org+1"] {
+        assert_eq!(package_provenance(&i, &pkg("php8.2-fpm", v, "")).kind, Origin::External, "{v}");
+    }
 }
 
 #[test]
