@@ -13,6 +13,7 @@
 //! Con l'accesso completo ([`ai_full_access_set`], spento di norma, solo CLI `claude`) la chat
 //! usa gli strumenti di Claude Code su questo computer; le altre funzioni restano senza.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -125,20 +126,63 @@ fn main_only(label: &str) -> Res<()> {
     if label == "main" { Ok(()) } else { Err("la chat è disponibile solo nella finestra principale".into()) }
 }
 
+const STOPPED: &str = "risposta interrotta";
+/// Interruzioni in attesa della loro richiesta: ne basta una manciata, l'attesa è di un istante.
+const MAX_EARLY_STOPS: usize = 32;
+
+/// Risposte della chat in corso.
+#[derive(Default)]
+pub struct Chats {
+    /// Rilasciare il mittente interrompe la risposta.
+    running: HashMap<String, oneshot::Sender<()>>,
+    /// Richieste interrotte prima di essere registrate: i comandi possono arrivare in altro ordine.
+    early_stops: VecDeque<String>,
+}
+
+impl Chats {
+    /// Registra una richiesta; `None` se è già stata interrotta.
+    fn start(&mut self, id: &str) -> Option<oneshot::Receiver<()>> {
+        if let Some(i) = self.early_stops.iter().position(|s| s == id) {
+            self.early_stops.remove(i);
+            return None;
+        }
+        let (stop, stopped) = oneshot::channel();
+        self.running.insert(id.to_owned(), stop);
+        Some(stopped)
+    }
+
+    fn end(&mut self, id: &str) {
+        self.running.remove(id);
+    }
+
+    fn stop(&mut self, id: String) {
+        if self.running.remove(&id).is_none() {
+            self.early_stops.push_back(id);
+            if self.early_stops.len() > MAX_EARLY_STOPS {
+                self.early_stops.pop_front();
+            }
+        }
+    }
+
+    /// Interrompe tutte le risposte in corso.
+    pub fn clear(&mut self) {
+        self.running.clear();
+    }
+}
+
 /// Risposta Markdown della chat. La storia vive solo nell'interfaccia (in memoria).
 /// `request_id` serve a [`ai_chat_stop`]; `on_activity` riceve le azioni dell'accesso completo.
 #[tauri::command]
 pub async fn ai_chat(app: AppHandle, window: WebviewWindow, state: State<'_, AppState>, messages: Vec<ChatMessage>, context: ChatContext, request_id: String, on_activity: Channel<opskey_llm::Activity>) -> Res<String> {
     main_only(window.label())?;
     // registrata prima di leggere il vault: un blocco nel frattempo la interrompe comunque
-    let (stop, stopped) = oneshot::channel();
-    state.chats.lock().unwrap().insert(request_id.clone(), stop);
+    let stopped = state.chats.lock().unwrap().start(&request_id).ok_or(STOPPED)?;
     let reply = tokio::select! {
         biased;
-        _ = stopped => Err("risposta interrotta".into()),
+        _ = stopped => Err(STOPPED.into()),
         r = chat_reply(&app, &state, messages, context, on_activity) => r,
     };
-    state.chats.lock().unwrap().remove(&request_id);
+    state.chats.lock().unwrap().end(&request_id);
     reply
 }
 
@@ -146,7 +190,7 @@ pub async fn ai_chat(app: AppHandle, window: WebviewWindow, state: State<'_, App
 #[tauri::command]
 pub fn ai_chat_stop(window: WebviewWindow, state: State<AppState>, request_id: String) -> Res<()> {
     main_only(window.label())?;
-    state.chats.lock().unwrap().remove(&request_id);
+    state.chats.lock().unwrap().stop(request_id);
     Ok(())
 }
 
@@ -453,6 +497,21 @@ mod tests {
         // nulla nelle impostazioni del vault può rappresentarlo
         let imported: opskey_vault::AiSettings = serde_json::from_str(r#"{"provider":"claude_cli","full_access":true,"cli_access":"full"}"#).unwrap();
         assert!(!serde_json::to_string(&imported).unwrap().contains("access"));
+    }
+
+    #[test]
+    fn stop_works_before_and_after_the_start() {
+        let mut c = Chats::default();
+        let mut running = c.start("a").unwrap();
+        assert!(running.try_recv() == Err(oneshot::error::TryRecvError::Empty));
+        c.stop("a".into());
+        assert!(running.try_recv() == Err(oneshot::error::TryRecvError::Closed));
+        c.stop("b".into());
+        assert!(c.start("b").is_none() && c.start("c").is_some());
+        // interruzioni senza richiesta (risposta appena finita): l'elenco non cresce
+        (0..100).for_each(|i| c.stop(format!("x{i}")));
+        assert_eq!(c.early_stops.len(), MAX_EARLY_STOPS);
+        assert!(c.start("x99").is_none());
     }
 
     #[test]

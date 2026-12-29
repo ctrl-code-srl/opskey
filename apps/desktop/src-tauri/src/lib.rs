@@ -35,8 +35,7 @@ struct AppState {
     sftp: Mutex<HashMap<String, Arc<Sftp>>>,
     tunnels: Mutex<HashMap<String, tunnel::Tunnel>>,
     clip: Mutex<Clip>,
-    /// Risposte della chat in corso: rilasciare il mittente interrompe la risposta.
-    chats: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+    chats: Mutex<ai::Chats>,
     mcp_servers: opskey_llm::McpServers,
 }
 
