@@ -149,10 +149,12 @@ export const useApp = defineStore("app", () => {
   }
 
   async function saveItem(item: Item, qrPath: string | null = null) {
+    const from = selected.value;
     const saved = await run(api.itemSave(item, qrPath));
     if (saved) {
       await refresh();
-      selected.value = saved.id;
+      // se intanto è stata aperta un'altra voce, si resta su quella
+      if (selected.value === from) selected.value = saved.id;
     }
     return saved;
   }

@@ -29,6 +29,8 @@ const fmtDate = (ts: number) => new Date(ts * 1000).toLocaleDateString("it-IT");
 const ago = (ts: number) => ((d) => (d <= 0 ? "oggi" : d === 1 ? "ieri" : `${d} giorni fa`))(daysSince(ts));
 const original = ref("");
 const busy = ref(false);
+/** Salvataggio con lettura di un QR: può durare secondi, e intanto il modulo non si modifica. */
+const savingQr = ref(false);
 const tagText = ref("");
 const editingDoc = ref(false);
 const preview = ref("");
@@ -85,6 +87,7 @@ async function save() {
   const it = item.value;
   if (!it) return;
   busy.value = true;
+  savingQr.value = !!qrPath.value;
   const srv = it.server;
   // un campo porta vuoto vale "" con v-model.number: 0 fa arrivare il messaggio di validazione del backend invece di un errore serde
   const port = (n: unknown) => (typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 65535 ? n : 0);
@@ -92,7 +95,7 @@ async function save() {
   const t = it.totp;
   const totp = t && { ...t, period: Number.isInteger(t.period) && t.period > 0 && t.period < 2 ** 32 ? t.period : 0 };
   const saved = await app.saveItem({ ...it, title: shownTotp.value?.title || it.title, server, ...(totp && { totp }), tags: splitTags(tagText.value) }, qrPath.value);
-  busy.value = false;
+  busy.value = savingQr.value = false;
   // leggere un QR può richiedere secondi: intanto l'utente può aver aperto un'altra voce
   if (saved && item.value === it) {
     clearNewKey();
@@ -318,7 +321,7 @@ function blockLinks(e: MouseEvent) {
       </div>
     </header>
 
-    <form class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4" @submit.prevent="save">
+    <form class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4" :inert="savingQr" :aria-busy="savingQr" @submit.prevent="save">
       <div>
         <label class="label" for="it-title">Titolo</label>
         <input id="it-title" v-model="item.title" class="input text-[15px] font-medium" :placeholder="shownTotp?.title" :autofocus="!item.id" />
@@ -671,7 +674,7 @@ function blockLinks(e: MouseEvent) {
 
       <div class="sticky bottom-0 flex items-center justify-end gap-2 border-t border-border bg-background py-3">
         <span v-if="dirty" class="mr-auto text-[12px] text-warning">Modifiche non salvate</span>
-        <Button type="submit" :disabled="busy || checking || !(shownTotp?.title || item.title.trim()) || (!dirty && !!item.id)"><Loader2 v-if="busy && qrPath" class="animate-spin" /> Salva</Button>
+        <Button type="submit" :disabled="busy || checking || !(shownTotp?.title || item.title.trim()) || (!dirty && !!item.id)"><Loader2 v-if="savingQr" class="animate-spin" /> Salva</Button>
       </div>
     </form>
   </div>

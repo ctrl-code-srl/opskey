@@ -976,7 +976,7 @@ impl Vault {
             };
             if theirs.is_none() || theirs.as_deref() == collection {
                 return Err(Error::Invalid(format!(
-                    "l'elemento non si può eliminare: la stessa collezione contiene una voce illeggibile (entries/{id}.json) che potrebbe trovarsi al suo interno. Se l'ha creata una versione più recente di OpsKey, aggiorna l'app"
+                    "l'elemento non si può eliminare: la stessa collezione contiene una voce illeggibile (entries/{id}.json) che potrebbe trovarsi al suo interno. Se l'ha creata una versione più recente di OpsKey, aggiorna l'app; se il file è rovinato, ripristinalo da un backup o spostalo fuori dalla cartella del vault"
                 )));
             }
         }
