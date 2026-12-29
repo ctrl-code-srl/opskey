@@ -215,6 +215,14 @@ fn settings_without_ai_fields_still_load() {
 }
 
 #[test]
+fn ai_settings_without_effort_and_suggest_model_still_load() {
+    let old: AiSettings = serde_json::from_str(r#"{"provider":"claude_cli","model":"opus","base_url":"","cloud_consent":"claude_cli"}"#).unwrap();
+    assert_eq!(old, AiSettings { provider: "claude_cli".into(), model: "opus".into(), cloud_consent: "claude_cli".into(), ..Default::default() });
+    assert!(old.effort.is_empty() && old.suggest_model.is_empty() && old.suggest_effort.is_empty());
+    assert!(!serde_json::to_string(&old).unwrap().contains("effort"), "campi vuoti: le impostazioni non cambiano");
+}
+
+#[test]
 fn folder_defaults_for_old_items_and_is_trimmed() {
     let old: Item = serde_json::from_str(r#"{"id":"a","node_id":null,"kind":"document","title":"x"}"#).unwrap();
     assert_eq!(old.folder, "");

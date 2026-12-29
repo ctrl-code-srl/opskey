@@ -474,15 +474,22 @@ export const api = {
 
 /** Provider dell'assistente: "" = disattivato. */
 export type AiProvider = "" | "local" | "anthropic" | "openai" | "claude_cli";
+/** Specchio di `Effort` in `crates/llm/src/lib.rs`; vuoto = predefinita del modello. */
+export type AiEffort = "" | "low" | "medium" | "high" | "xhigh" | "max";
 /** Specchio di `AiSettings` in `crates/vault/src/model.rs`. Le chiavi API non ci sono mai. */
 export interface AiSettings {
   provider: AiProvider;
+  /** Agenti: chat, mappa, revisione di sicurezza. */
   model: string;
+  effort?: AiEffort;
+  /** Suggerimento comandi; modello vuoto = `model`. I campi vuoti non arrivano dal backend. */
+  suggest_model?: string;
+  suggest_effort?: AiEffort;
   base_url: string;
   /** Provider cloud per cui l'utente ha dato il consenso; vale solo se uguale a `provider`. */
   cloud_consent: string;
 }
-export const blankAi = (): AiSettings => ({ provider: "", model: "", base_url: "", cloud_consent: "" });
+export const blankAi = (): AiSettings => ({ provider: "", model: "", effort: "", suggest_model: "", suggest_effort: "", base_url: "", cloud_consent: "" });
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;

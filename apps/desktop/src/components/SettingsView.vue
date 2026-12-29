@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { Channel } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
-import { api, blankAi, secpackDir, type AiProvider, type AiSuggestion, type OllamaProgress, type Settings } from "@/lib/api";
+import { api, blankAi, secpackDir, type AiEffort, type AiProvider, type AiSuggestion, type OllamaProgress, type Settings } from "@/lib/api";
 import { copy } from "@/lib/clipboard";
 import { useApp } from "@/stores/app";
 
@@ -47,6 +47,25 @@ const modelOptions = computed(() =>
         ? ["haiku", "sonnet", "opus"]
         : [],
 );
+const modelRows = [
+  { id: "agents", label: "Agenti (chat e analisi)", help: "Chat, mappa dell'architettura e revisione di sicurezza.", model: "model", effort: "effort" },
+  { id: "suggest", label: "Suggerimento comandi", help: "Il comando proposto accanto al terminale. Lo usa anche «Prova».", model: "suggest_model", effort: "suggest_effort" },
+] as const;
+// i server locali riportano i livelli più alti al predefinito senza dirlo: il backend li rifiuta
+const effortOptions = computed(() => {
+  const all: { id: AiEffort; label: string }[] = [
+    { id: "", label: "Predefinita del modello" },
+    { id: "low", label: "Bassa" },
+    { id: "medium", label: "Media" },
+    { id: "high", label: "Alta" },
+    { id: "xhigh", label: "Molto alta" },
+    { id: "max", label: "Massima" },
+  ];
+  return ai.value.provider === "local" ? all.slice(0, 4) : all;
+});
+watch(effortOptions, (opts) => {
+  for (const r of modelRows) if (!opts.some((o) => o.id === ai.value[r.effort])) ai.value[r.effort] = "";
+});
 const baseHint = computed(() => (ai.value.provider === "local" ? "http://127.0.0.1:11434/v1 (LM Studio: http://127.0.0.1:1234/v1)" : "https://api.openai.com/v1"));
 
 const keys = ref({ anthropic: false, openai: false });
@@ -243,19 +262,37 @@ function goTo(id: string) {
       </div>
 
       <template v-if="ai.provider">
-        <div class="grid grid-cols-2 gap-4">
-          <div>
-            <label class="label" for="ai-model">Modello</label>
-            <input id="ai-model" v-model.trim="ai.model" class="input" list="ai-models" :placeholder="modelHint" autocomplete="off" />
-            <datalist id="ai-models">
-              <option v-for="m in modelOptions" :key="m" :value="m" />
-            </datalist>
-          </div>
-          <div v-if="hasBaseUrl">
-            <label class="label" for="ai-base">Base URL</label>
-            <input id="ai-base" v-model.trim="ai.base_url" class="input" :placeholder="baseHint" autocomplete="off" />
-          </div>
+        <div v-if="hasBaseUrl">
+          <label class="label" for="ai-base">Base URL</label>
+          <input id="ai-base" v-model.trim="ai.base_url" class="input" :placeholder="baseHint" autocomplete="off" />
         </div>
+        <datalist id="ai-models">
+          <option v-for="m in modelOptions" :key="m" :value="m" />
+        </datalist>
+        <fieldset v-for="r in modelRows" :key="r.id">
+          <legend class="text-sm font-semibold">{{ r.label }}</legend>
+          <p class="mb-2 text-[12px] text-muted-foreground">{{ r.help }}</p>
+          <div class="grid grid-cols-2 gap-4">
+            <div>
+              <label class="label" :for="`ai-model-${r.id}`">Modello</label>
+              <input
+                :id="`ai-model-${r.id}`"
+                v-model.trim="ai[r.model]"
+                class="input"
+                list="ai-models"
+                :placeholder="r.id === 'suggest' ? `come gli agenti${ai.model ? ` (${ai.model})` : ''}` : modelHint"
+                autocomplete="off"
+              />
+            </div>
+            <div>
+              <label class="label" :for="`ai-effort-${r.id}`">Precisione</label>
+              <select :id="`ai-effort-${r.id}`" v-model="ai[r.effort]" class="input">
+                <option v-for="e in effortOptions" :key="e.id" :value="e.id">{{ e.label }}</option>
+              </select>
+            </div>
+          </div>
+        </fieldset>
+        <p class="text-[12px] text-muted-foreground">Più precisione significa risposte più lente e più costose. Non tutti i modelli accettano ogni livello.</p>
         <p v-if="ai.provider === 'local'" class="text-[12px] text-muted-foreground">
           Solo indirizzi locali (127.0.0.1, ::1, localhost): nessun dato lascia il computer.
         </p>

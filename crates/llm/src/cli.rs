@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::Effort;
 use crate::error::LlmError;
 
 pub const CLI_MODELS: [&str; 3] = ["haiku", "sonnet", "opus"];
@@ -46,9 +47,9 @@ pub fn valid_cli_model(model: &str) -> bool {
 
 /// Argomenti di `claude`. Il prompt non compare qui: va su stdin. `web` abilita il solo
 /// `WebSearch` (mai `WebFetch` né strumenti che toccano la macchina).
-pub fn cli_args(model: &str, system: &str, web: bool) -> Vec<String> {
+pub fn cli_args(model: &str, effort: Option<Effort>, system: &str, web: bool) -> Vec<String> {
     let allowed: &[&str] = if web { &["--allowedTools", "WebSearch"] } else { &[] };
-    [
+    let mut args: Vec<String> = [
         "-p",
         "--input-format",
         "text",
@@ -71,7 +72,13 @@ pub fn cli_args(model: &str, system: &str, web: bool) -> Vec<String> {
     .into_iter()
     .chain(allowed.iter().copied())
     .map(str::to_owned)
-    .collect()
+    .collect();
+    args.extend(effort_args(effort));
+    args
+}
+
+fn effort_args(effort: Option<Effort>) -> impl Iterator<Item = String> {
+    effort.into_iter().flat_map(|e| ["--effort".to_owned(), e.as_str().to_owned()])
 }
 
 /// `claude.exe` nel `PATH` (solo cartelle assolute) e poi in `<home>/.local/bin`.
@@ -88,10 +95,10 @@ pub fn resolve_cli_program(path_var: Option<&OsStr>, home: Option<&Path>) -> Opt
 
 /// Esegue la CLI e restituisce il testo della risposta. Il timeout lo applica
 /// il chiamante: droppare la future termina il processo (`kill_on_drop`).
-pub(crate) async fn run(program: &Path, workdir: &Path, model: &str, system: &str, prompt: &str, web: bool) -> Result<(String, bool), LlmError> {
+pub(crate) async fn run(program: &Path, workdir: &Path, model: &str, effort: Option<Effort>, system: &str, prompt: &str, web: bool) -> Result<(String, bool), LlmError> {
     std::fs::create_dir_all(workdir).map_err(|_| LlmError::InvalidConfig { reason: "cartella di lavoro della CLI non creabile" })?;
     let mut cmd = tokio::process::Command::new(program);
-    cmd.args(cli_args(model, system, web))
+    cmd.args(cli_args(model, effort, system, web))
         .current_dir(workdir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -158,16 +165,19 @@ mod tests {
 
     #[test]
     fn args_keep_prompt_out_and_disable_tools() {
-        let a = cli_args("haiku", "SYS", false);
+        assert!(!cli_args("haiku", None, "SYS", false).contains(&"--effort".to_owned()));
+        let a = cli_args("haiku", Some(Effort::Low), "SYS", false);
+        assert!(a.ends_with(&["--effort".to_owned(), "low".to_owned()]));
         let i = a.iter().position(|x| x == "--tools").unwrap();
         assert_eq!(a[i + 1], "");
         assert!(a.contains(&"--no-session-persistence".to_string()));
-        assert_eq!(a.last().unwrap(), "SYS");
+        assert!(a.windows(2).any(|w| w == ["--system-prompt", "SYS"]));
     }
 
     #[test]
     fn web_search_is_the_only_tool() {
-        let a = cli_args("haiku", "SYS", true);
+        let a = cli_args("haiku", Some(Effort::High), "SYS", true);
+        assert!(a.ends_with(&["--effort".to_owned(), "high".to_owned()]));
         let after = |f: &str| a[a.iter().position(|x| x == f).unwrap() + 1].as_str();
         assert_eq!((after("--tools"), after("--allowedTools")), ("WebSearch", "WebSearch"));
         assert!(!a.iter().any(|x| x.contains("WebFetch") || x.contains("Bash")));

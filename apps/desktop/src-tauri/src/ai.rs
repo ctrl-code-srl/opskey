@@ -14,16 +14,43 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
-use opskey_llm::{ChatMessage, Context, ProviderConfig, ProviderKind, Research, ResearchInput, Suggestion, ollama};
+use opskey_llm::{ChatMessage, Context, Effort, ProviderConfig, ProviderKind, Research, ResearchInput, Suggestion, ollama};
 use opskey_secscan::component::{Cves, sheet};
 use opskey_secscan::lifecycle::Lifecycle;
 use opskey_vault::{Alert, AlertCategory, SecurityRegister, ServerInventory};
 
 use crate::{AppState, Res, err, last_scan, secdata, with_vault};
 
+/// A cosa serve la chiamata: modello e precisione sono distinti nelle impostazioni.
+#[derive(Clone, Copy)]
+enum Purpose {
+    /// Chat, mappa, revisione di sicurezza.
+    Agent,
+    Suggest,
+}
+
+/// Modello e precisione per lo scopo dato. Una precisione sconosciuta è un errore, non si ignora.
+fn model_and_effort(ai: &opskey_vault::AiSettings, purpose: Purpose) -> Result<(String, Option<Effort>), opskey_vault::Error> {
+    let (model, effort) = match purpose {
+        Purpose::Agent => (&ai.model, &ai.effort),
+        Purpose::Suggest if ai.suggest_model.trim().is_empty() => (&ai.model, &ai.suggest_effort),
+        Purpose::Suggest => (&ai.suggest_model, &ai.suggest_effort),
+    };
+    let effort = match effort.as_str() {
+        "" => None,
+        id => Some(Effort::from_id(id).ok_or_else(|| opskey_vault::Error::Invalid("precisione dell'assistente non valida (Impostazioni)".into()))?),
+    };
+    Ok((model.clone(), effort))
+}
+
+/// Controllo al salvataggio delle impostazioni.
+pub fn check_settings(ai: &opskey_vault::AiSettings) -> Result<(), opskey_vault::Error> {
+    [Purpose::Agent, Purpose::Suggest].into_iter().try_for_each(|p| model_and_effort(ai, p).map(drop))
+}
+
 /// Configurazione della chiamata letta dal vault (che resta bloccato fuori
 /// dall'`await`). Fallisce se il vault è bloccato o l'assistente è spento.
-fn config(app: &AppHandle, state: &AppState) -> Res<ProviderConfig> {
+fn config(app: &AppHandle, state: &AppState, purpose: Purpose) -> Res<ProviderConfig> {
     let workdir = app.path().app_local_data_dir().map_err(err)?.join("claude-cli");
     with_vault(state, |v| {
         let ai = &v.data.settings.ai;
@@ -34,9 +61,11 @@ fn config(app: &AppHandle, state: &AppState) -> Res<ProviderConfig> {
             ProviderKind::OpenAi => Some(v.data.ai_keys.openai.to_string()).filter(|k| !k.is_empty()),
             _ => None,
         };
+        let (model, effort) = model_and_effort(ai, purpose)?;
         Ok(ProviderConfig {
             kind,
-            model: ai.model.clone(),
+            model,
+            effort,
             base_url: ai.base_url.clone(),
             api_key,
             cloud_consent: ai.cloud_consent == ai.provider,
@@ -47,7 +76,7 @@ fn config(app: &AppHandle, state: &AppState) -> Res<ProviderConfig> {
 
 #[tauri::command]
 pub async fn ai_suggest(app: AppHandle, state: State<'_, AppState>, shell: String, os: String, cwd: Option<String>, request: String) -> Res<Suggestion> {
-    let cfg = config(&app, &state)?;
+    let cfg = config(&app, &state, Purpose::Suggest)?;
     // shell locale: l'OS è quello della macchina; per SSH lo dice il chiamante (o resta ignoto)
     let os = if os.trim().is_empty() && !shell.starts_with("ssh") { std::env::consts::OS.to_owned() } else { os };
     opskey_llm::suggest(&cfg, &Context { shell, os, cwd, request }).await.map_err(err)
@@ -84,7 +113,7 @@ fn infra_context(v: &opskey_vault::Vault, item_id: &str, include_hosts: bool) ->
 /// Risposta Markdown della chat. La storia vive solo nell'interfaccia (in memoria).
 #[tauri::command]
 pub async fn ai_chat(app: AppHandle, state: State<'_, AppState>, messages: Vec<ChatMessage>, context: ChatContext) -> Res<String> {
-    let cfg = config(&app, &state)?;
+    let cfg = config(&app, &state, Purpose::Agent)?;
     let infra = match &context.server_id {
         Some(id) => Some(with_vault(&state, |v| infra_context(v, id, context.include_hosts))?),
         None => None,
@@ -203,7 +232,7 @@ pub fn keep_ai_notes(rules: &mut [Alert], previous: &[Alert]) {
 /// gli alert del modello. In caso di errore resta salvato quello di `security_scan`.
 #[tauri::command]
 pub async fn security_review(app: AppHandle, state: State<'_, AppState>, item_id: String, include_hosts: bool) -> Res<opskey_vault::SecurityReport> {
-    let cfg = config(&app, &state)?;
+    let cfg = config(&app, &state, Purpose::Agent)?;
     let scan = with_vault(&state, |v| crate::last_scan(v, &item_id))?;
     let inv = &scan.inventory;
     let known: Vec<String> = inv.components.iter().map(|c| c.id.clone()).chain(inv.containers.iter().map(|c| c.id.clone())).collect();
@@ -295,6 +324,17 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_have_their_own_model_and_effort() {
+        let mut ai = opskey_vault::AiSettings { model: "opus".into(), effort: "max".into(), ..Default::default() };
+        assert_eq!(model_and_effort(&ai, Purpose::Agent).unwrap(), ("opus".into(), Some(Effort::Max)));
+        assert_eq!(model_and_effort(&ai, Purpose::Suggest).unwrap(), ("opus".into(), None));
+        (ai.suggest_model, ai.suggest_effort) = ("haiku".into(), "low".into());
+        assert_eq!(model_and_effort(&ai, Purpose::Suggest).unwrap(), ("haiku".into(), Some(Effort::Low)));
+        ai.suggest_effort = "boh".into();
+        assert!(model_and_effort(&ai, Purpose::Suggest).is_err());
+    }
+
+    #[test]
     fn hosts_stay_out_unless_asked() {
         assert_eq!(mask_ports("10.0.0.5:3306->3306/tcp, 0.0.0.0:80->80/tcp, [::]:80->80/tcp, 127.0.0.1:6379->6379/tcp, 9000/tcp"), "IP:3306->3306/tcp, 0.0.0.0:80->80/tcp, [::]:80->80/tcp, 127.0.0.1:6379->6379/tcp, 9000/tcp");
         let inv = opskey_vault::ServerInventory {
@@ -313,7 +353,7 @@ mod tests {
 /// Chiede al provider la mappa dell'ultima scansione e la salva sulla voce.
 #[tauri::command]
 pub async fn ai_map(app: AppHandle, state: State<'_, AppState>, item_id: String, include_hosts: bool) -> Res<opskey_vault::ServerScan> {
-    let cfg = config(&app, &state)?;
+    let cfg = config(&app, &state, Purpose::Agent)?;
     let inv = with_vault(&state, |v| {
         crate::last_scan(v, &item_id).map(|s| s.inventory)
     })?;
@@ -385,7 +425,7 @@ pub struct ResearchPreview {
 #[tauri::command]
 pub async fn component_research_preview(app: AppHandle, state: State<'_, AppState>, item_id: String, component_id: String, dir: String) -> Res<ResearchPreview> {
     let input = component_context(&app, &state, &item_id, &component_id, dir).await?;
-    config(&app, &state)?; // fallisce subito se l'assistente è spento
+    config(&app, &state, Purpose::Agent)?; // fallisce subito se l'assistente è spento
     let provider = with_vault(&state, |v| Ok(v.data.settings.ai.provider.clone()))?;
     Ok(ResearchPreview { provider, input })
 }
@@ -396,7 +436,7 @@ pub async fn component_research_preview(app: AppHandle, state: State<'_, AppStat
 #[tauri::command]
 pub async fn component_research(app: AppHandle, state: State<'_, AppState>, item_id: String, component_id: String, dir: String, provider: String, expected: ResearchInput) -> Res<Research> {
     let input = component_context(&app, &state, &item_id, &component_id, dir).await?;
-    let cfg = config(&app, &state)?;
+    let cfg = config(&app, &state, Purpose::Agent)?;
     let current = with_vault(&state, |v| Ok(v.data.settings.ai.provider.clone()))?;
     if input != expected || current != provider {
         return Err("la scheda o il provider sono cambiati dopo la conferma: rilancia l'approfondimento".into());
@@ -406,7 +446,7 @@ pub async fn component_research(app: AppHandle, state: State<'_, AppState>, item
 
 #[tauri::command]
 pub async fn ai_test(app: AppHandle, state: State<'_, AppState>) -> Res<Suggestion> {
-    let cfg = config(&app, &state)?;
+    let cfg = config(&app, &state, Purpose::Suggest)?;
     let shell = if cfg!(windows) { "pwsh" } else { "default" };
     let ctx = Context { shell: shell.into(), os: std::env::consts::OS.into(), cwd: None, request: "elenca i file della cartella corrente".into() };
     opskey_llm::suggest(&cfg, &ctx).await.map_err(err)

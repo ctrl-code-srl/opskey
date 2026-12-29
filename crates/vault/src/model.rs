@@ -796,8 +796,19 @@ impl Default for Settings {
 pub struct AiSettings {
     /// `""` (disattivato), `local`, `anthropic`, `openai`, `claude_cli`.
     pub provider: String,
-    /// Vuoto: modello predefinito del provider.
+    /// Modello degli agenti (chat, mappa, revisione). Vuoto: predefinito del provider.
     pub model: String,
+    // I tre campi seguenti, se vuoti, non si scrivono: un aggiornamento dell'app riscriverebbe le
+    // impostazioni su ogni dispositivo, con conflitti di sync inutili.
+    /// Precisione degli agenti: `low`…`max` (`Effort` in `crates/llm`). Vuoto: predefinita del modello.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    /// Modello del suggerimento comandi. Vuoto: lo stesso di `model`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub suggest_model: String,
+    /// Precisione del suggerimento comandi. Vuoto: predefinita del modello, non quella degli agenti.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub suggest_effort: String,
     /// Vuoto: base URL predefinita (usata da `local` e `openai`).
     pub base_url: String,
     /// Id del provider cloud per cui l'utente ha dato il consenso all'invio

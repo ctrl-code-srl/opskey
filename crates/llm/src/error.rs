@@ -31,6 +31,9 @@ pub enum LlmError {
     RateLimited,
     #[error("errore del provider (HTTP {status})")]
     Http { status: u16 },
+    /// Il provider rifiuta una richiesta che contiene il livello di precisione.
+    #[error("il provider ha rifiutato la richiesta (HTTP {status}): il modello potrebbe non accettare la precisione scelta. Cambiala nelle Impostazioni o lascia «Predefinita»")]
+    EffortRejected { status: u16 },
     #[error("risposta oltre il limite di {limit} byte")]
     ResponseTooLarge { limit: usize },
     #[error("risposta del provider non valida: {reason}")]

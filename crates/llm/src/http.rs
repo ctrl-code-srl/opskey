@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::chat::ChatMessage;
+use crate::Effort;
 use crate::error::LlmError;
 
 /// Limite al body di risposta letto in memoria.
@@ -144,10 +145,15 @@ fn bad(reason: &'static str) -> LlmError {
     LlmError::InvalidResponse { reason }
 }
 
+/// Il ragionamento consuma lo stesso limite della risposta: ai livelli alti serve più spazio.
+fn max_tokens(effort: Option<Effort>) -> u32 {
+    if effort.is_some_and(Effort::is_slow) { MAX_TOKENS * 4 } else { MAX_TOKENS }
+}
+
 /// Body di `/chat/completions`: è esattamente ciò che lascia il dispositivo.
 /// OpenAI vuole `max_completion_tokens` (i modelli di ragionamento rifiutano
 /// `max_tokens`); i server compatibili conoscono solo `max_tokens`.
-pub(crate) fn chat_body(model: &str, system: &str, messages: &[ChatMessage], openai: bool) -> Value {
+pub(crate) fn chat_body(model: &str, system: &str, messages: &[ChatMessage], effort: Option<Effort>, openai: bool) -> Value {
     let mut all = vec![json!({ "role": "system", "content": system })];
     all.extend(messages.iter().map(|m| json!(m)));
     let mut body = json!({
@@ -155,7 +161,10 @@ pub(crate) fn chat_body(model: &str, system: &str, messages: &[ChatMessage], ope
         "messages": all,
         "stream": false,
     });
-    body[if openai { "max_completion_tokens" } else { "max_tokens" }] = json!(MAX_TOKENS);
+    body[if openai { "max_completion_tokens" } else { "max_tokens" }] = json!(max_tokens(effort));
+    if let Some(e) = effort {
+        body["reasoning_effort"] = json!(e.as_str());
+    }
     body
 }
 
@@ -167,8 +176,9 @@ pub(crate) async fn chat_completion(
     model: &str,
     system: &str,
     messages: &[ChatMessage],
+    effort: Option<Effort>,
 ) -> Result<String, LlmError> {
-    let body = chat_body(model, system, messages, base.host_str() == Some("api.openai.com"));
+    let body = chat_body(model, system, messages, effort, base.host_str() == Some("api.openai.com"));
     let mut req = client.post(endpoint(base, "chat/completions")?).json(&body);
     if let Some(key) = api_key {
         req = req.header(reqwest::header::AUTHORIZATION, sensitive_header(&format!("Bearer {key}"))?);
@@ -181,13 +191,17 @@ pub(crate) async fn chat_completion(
 }
 
 /// Body di Anthropic `/messages`.
-pub(crate) fn messages_body(model: &str, system: &str, messages: &[ChatMessage]) -> Value {
-    json!({
+pub(crate) fn messages_body(model: &str, system: &str, messages: &[ChatMessage], effort: Option<Effort>) -> Value {
+    let mut body = json!({
         "model": model,
-        "max_tokens": MAX_TOKENS,
+        "max_tokens": max_tokens(effort),
         "system": system,
         "messages": messages,
-    })
+    });
+    if let Some(e) = effort {
+        body["output_config"] = json!({ "effort": e.as_str() });
+    }
+    body
 }
 
 /// API Messages di Anthropic; restituisce il testo concatenato dei blocchi `text`.
@@ -198,12 +212,13 @@ pub(crate) async fn anthropic_message(
     model: &str,
     system: &str,
     messages: &[ChatMessage],
+    effort: Option<Effort>,
 ) -> Result<String, LlmError> {
     let req = client
         .post(endpoint(base, "messages")?)
         .header("x-api-key", sensitive_header(api_key)?)
         .header("anthropic-version", ANTHROPIC_API_VERSION)
-        .json(&messages_body(model, system, messages));
+        .json(&messages_body(model, system, messages, effort));
     let v: Value = serde_json::from_slice(&send(req).await?).map_err(|_| bad("JSON non valido"))?;
     if v["stop_reason"] == "max_tokens" {
         return Err(bad(TRUNCATED));
@@ -225,14 +240,18 @@ const MAX_PAUSES: usize = 4;
 
 /// Body di `/messages` con lo strumento di ricerca web lato server. La variante base
 /// (`web_search_20250305`) vale per ogni modello; quelle con filtro dinamico no.
-pub(crate) fn search_body(model: &str, system: &str, messages: &[Value]) -> Value {
-    json!({
+pub(crate) fn search_body(model: &str, system: &str, messages: &[Value], effort: Option<Effort>) -> Value {
+    let mut body = json!({
         "model": model,
-        "max_tokens": MAX_TOKENS,
+        "max_tokens": max_tokens(effort),
         "system": system,
         "messages": messages,
         "tools": [{ "type": "web_search_20250305", "name": "web_search", "max_uses": 5 }],
-    })
+    });
+    if let Some(e) = effort {
+        body["output_config"] = json!({ "effort": e.as_str() });
+    }
+    body
 }
 
 /// Aggiunge a `text` il testo di una risposta; `true` se contiene risultati di ricerca
@@ -249,7 +268,7 @@ fn search_turn(v: &Value, text: &mut String) -> Result<bool, LlmError> {
 }
 
 /// Messaggio singolo con ricerca web; restituisce testo e se ha cercato davvero.
-pub(crate) async fn anthropic_search(client: &reqwest::Client, base: &Url, api_key: &str, model: &str, system: &str, user: &str) -> Result<(String, bool), LlmError> {
+pub(crate) async fn anthropic_search(client: &reqwest::Client, base: &Url, api_key: &str, model: &str, system: &str, user: &str, effort: Option<Effort>) -> Result<(String, bool), LlmError> {
     let mut messages = vec![json!({ "role": "user", "content": user })];
     let (mut text, mut web) = (String::new(), false);
     for _ in 0..=MAX_PAUSES {
@@ -257,7 +276,7 @@ pub(crate) async fn anthropic_search(client: &reqwest::Client, base: &Url, api_k
             .post(endpoint(base, "messages")?)
             .header("x-api-key", sensitive_header(api_key)?)
             .header("anthropic-version", ANTHROPIC_API_VERSION)
-            .json(&search_body(model, system, &messages));
+            .json(&search_body(model, system, &messages, effort));
         let v: Value = serde_json::from_slice(&send_up_to(req, MAX_SEARCH_RESPONSE_BYTES).await?).map_err(|_| bad("JSON non valido"))?;
         web |= search_turn(&v, &mut text)?;
         if v["stop_reason"] != "pause_turn" {
@@ -274,7 +293,10 @@ mod tests {
 
     #[test]
     fn search_request_and_response() {
-        let b = search_body("m", "s", &[]);
+        let b = search_body("m", "s", &[], None);
+        assert!(b.get("output_config").is_none());
+        let high = search_body("m", "s", &[], Some(Effort::High));
+        assert_eq!((&high["output_config"]["effort"], &high["max_tokens"]), (&json!("high"), &json!(MAX_TOKENS * 4)));
         assert_eq!(b["tools"][0]["type"], "web_search_20250305");
         let mut t = String::new();
         let found = json!({"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"x"},{"type":"web_search_tool_result","content":[]},{"type":"text","text":"a"},{"type":"text","text":"b"}]});
@@ -316,12 +338,22 @@ mod tests {
     #[test]
     fn bodies_contain_only_prompt_and_model() {
         let usr = [ChatMessage::user("usr")];
-        let b = chat_body("m", "sys", &usr, false);
+        let b = chat_body("m", "sys", &usr, None, false);
         assert_eq!(b["max_tokens"], MAX_TOKENS);
         assert_eq!(b["messages"][1], json!({"role": "user", "content": "usr"}));
-        let a = messages_body("m", "sys", &usr);
+        let a = messages_body("m", "sys", &usr, None);
         assert_eq!(a["system"], "sys");
         assert_eq!(a["messages"].as_array().unwrap().len(), 1);
+        assert!(b.get("reasoning_effort").is_none() && a.get("output_config").is_none());
+    }
+
+    #[test]
+    fn effort_goes_in_the_field_of_each_protocol() {
+        let usr = [ChatMessage::user("usr")];
+        let b = chat_body("m", "sys", &usr, Some(Effort::Low), true);
+        assert_eq!((&b["reasoning_effort"], &b["max_completion_tokens"]), (&json!("low"), &json!(MAX_TOKENS)));
+        let a = messages_body("m", "sys", &usr, Some(Effort::Max));
+        assert_eq!((&a["output_config"], &a["max_tokens"]), (&json!({ "effort": "max" }), &json!(MAX_TOKENS * 4)));
     }
 
     #[test]
