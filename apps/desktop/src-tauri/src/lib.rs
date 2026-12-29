@@ -10,6 +10,7 @@ mod scan;
 mod secdata;
 mod ssh;
 mod term;
+mod totp;
 mod tunnel;
 
 use std::collections::HashMap;
@@ -207,7 +208,7 @@ fn vault_snapshot(state: State<AppState>) -> Res<Snapshot> {
 
 #[tauri::command]
 fn item_get(state: State<AppState>, id: String) -> Res<Item> {
-    with_vault(&state, |v| v.item(&id).cloned().map(|i| v.with_register(i)))
+    with_vault(&state, |v| v.item(&id).cloned().map(|i| v.with_register(i.without_totp_secret())))
 }
 
 /// Id dei documenti il cui testo corrisponde alla query (il testo non esce dal backend).
@@ -216,8 +217,10 @@ fn vault_search_content(state: State<AppState>, query: String) -> Res<Vec<String
     with_vault(&state, |v| Ok(v.search_content(&query)))
 }
 
-#[tauri::command]
-fn item_save(state: State<AppState>, mut item: Item) -> Res<Item> {
+/// Fuori dal thread della finestra: `qr_path` (chiave di un codice 2FA) fa decodificare un'immagine.
+#[tauri::command(async)]
+fn item_save(state: State<AppState>, mut item: Item, qr_path: Option<String>) -> Res<Item> {
+    totp::prepare(&mut item, qr_path.as_deref())?;
     if let Some(k) = item.kube.as_mut() {
         // i nomi dei contesti li ricava sempre il backend dal YAML salvato
         k.contexts = if k.config.trim().is_empty() { Vec::new() } else { kube::contexts(&k.config)? };
@@ -231,7 +234,7 @@ fn item_save(state: State<AppState>, mut item: Item) -> Res<Item> {
         let own = s.jump_host_id.clone().filter(|j| !j.is_empty());
         ssh::jump_chain(&item.id, |id| if id == item.id { own.clone().map(|j| jump_target(&v.data.items, &item.title, j)).transpose() } else { jump_of(&v.data.items, id) })?;
     }
-    with_vault(&state, |v| v.save_item(item).map(|i| v.with_register(i)))
+    with_vault(&state, |v| v.save_item(item).map(|i| v.with_register(i.without_totp_secret())))
 }
 
 #[tauri::command]
@@ -1059,6 +1062,8 @@ pub fn run() {
             vault_snapshot,
             item_get,
             vault_search_content,
+            totp::totp_code,
+            totp::totp_inspect,
             item_save,
             item_delete,
             item_forget_host_key,

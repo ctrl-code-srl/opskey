@@ -124,8 +124,8 @@ fn infra_context(v: &opskey_vault::Vault, item_id: &str, include_hosts: bool) ->
 
 /// La chat e il suo accesso completo sono della finestra principale. Le capability non filtrano
 /// i comandi dell'app: per le finestre dei terminali staccati (`term-*`) il rifiuto è qui.
-fn main_only(label: &str) -> Res<()> {
-    if label == "main" { Ok(()) } else { Err("la chat è disponibile solo nella finestra principale".into()) }
+pub(crate) fn main_only(label: &str) -> Res<()> {
+    if label == "main" { Ok(()) } else { Err("funzione disponibile solo nella finestra principale".into()) }
 }
 
 const STOPPED: &str = "risposta interrotta";
