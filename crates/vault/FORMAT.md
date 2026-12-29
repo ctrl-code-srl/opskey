@@ -323,10 +323,31 @@ l'apertura: senza la chiave nessuna voce di quella collezione si leggerebbe.
 Il contenuto di un file allegato, sigillato con la chiave della collezione della
 sua voce. Nome, dimensione e tipo stanno nella voce, cifrati.
 
+## Tipi di voce nuovi
+
+Un tipo di voce (`kind`) nuovo **non** cambia la versione dell'header. Una
+versione dell'app che non lo conosce tratta la busta come illeggibile: avvisa,
+non la riscrive e non la elimina, e il sync di quella collezione si ferma invece
+di applicarci sopra qualcosa; dal server o da una copia in conflitto la rifiuta
+prima di scrivere. Lo provano `unknown_item_kind_is_never_lost` e
+`unknown_item_kind_from_outside_is_refused_untouched` in `src/tests.rs`.
+
+Vale solo per i **tipi** nuovi. Un **campo** ignoto su un tipo noto si perde al
+primo salvataggio fatto da una versione vecchia: i dati di un tipo nuovo stanno
+quindi solo nelle sue voci, e i campi aggiunti si omettono dal JSON delle altre
+(così aprire il vault non le riscrive).
+
+Voce `totp` (codice 2FA, RFC 6238): campo `totp` con `secret` (Base32 maiuscolo
+senza padding), `algorithm` (`sha1`, `sha256`, `sha512`), `digits` (6-8),
+`period` (10-300 secondi), `issuer`, `account` e `credential_id`, la voce
+`credential` collegata. Il riferimento sta nella voce 2FA e non nella
+credenziale, per la regola qui sopra; può puntare a una voce che non c'è più.
+
 ## Segreti in memoria
 
 Nel backend i valori segreti delle voci (`Field::value`, chiave privata e
-passphrase SSH, password del server, kubeconfig, testo `content`, chiavi API)
+passphrase SSH, password del server, kubeconfig, chiave dei codici 2FA, testo
+`content`, chiavi API)
 sono del tipo `Secret`, che si azzera al drop; in JSON è una stringa normale.
 I buffer di decifratura e di serializzazione del vault sono `Zeroizing`.
 

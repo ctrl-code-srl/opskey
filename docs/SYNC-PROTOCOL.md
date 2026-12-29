@@ -166,7 +166,7 @@ Qualsiasi altro `t` o incoerenza si rifiuta.
 facoltativi `parent_id` (stringa o null), `description`, `folders` (stringhe).
 
 **Voce**: `id`, `kind` (`credential`, `ssh_key`, `server`, `document`, `file`,
-`kubeconfig`), `title`. Facoltativi, con il valore vuoto o 0 se assenti:
+`kubeconfig`, `totp`), `title`. Facoltativi, con il valore vuoto o 0 se assenti:
 
 | Campo | Tipo |
 |---|---|
@@ -177,6 +177,7 @@ facoltativi `parent_id` (stringa o null), `description`, `folders` (stringhe).
 | `key` | null o `{algorithm, public_key, private_key, passphrase, fingerprint}` (stringhe) |
 | `server` | null o `{host, port, username, password, key_item_id, host_key, os, scan, security, jump_host_id, tunnels}` |
 | `kube` | null o `{config, default_context, contexts, jump_server_id}` |
+| `totp` | solo e sempre nelle voci `totp`: `{secret, algorithm, digits, period, issuer, account, credential_id}` ([`FORMAT.md`](../crates/vault/FORMAT.md), "Tipi di voce nuovi") |
 | `file` | null o `{name, size}`; se presente la voce ha un blob |
 | `updated_at`, `secret_changed_at` | secondi |
 

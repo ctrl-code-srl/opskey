@@ -13,7 +13,8 @@ politica di segnalazione in [`SECURITY.md`](../SECURITY.md), piano in [`ROADMAP.
 ## 1. Sintesi
 
 OpsKey è un terminale con un vault cifrato locale (Tauri 2, Rust, Vue 3). Il
-vault contiene credenziali, server, chiavi SSH, kubeconfig, documenti e file.
+vault contiene credenziali, codici 2FA, server, chiavi SSH, kubeconfig,
+documenti e file.
 
 **Cosa protegge**
 
@@ -49,7 +50,7 @@ vault contiene credenziali, server, chiavi SSH, kubeconfig, documenti e file.
 ### Risorse da proteggere
 
 1. Credenziali e segreti nel vault: password, chiavi private SSH e passphrase,
-   kubeconfig, token LLM, contenuto dei documenti e dei file.
+   kubeconfig, chiavi dei codici 2FA, token LLM, contenuto dei documenti e dei file.
 2. Metadati: nomi dei clienti e dei server, struttura delle cartelle, titoli.
 3. L'accesso ai sistemi remoti che quei segreti aprono.
 
@@ -86,7 +87,7 @@ forza reale dipende dalla scelta dell'utente.
 
 I segreti in memoria (chiavi, portachiavi, plaintext decifrato dal vault, file
 letti) usano `Zeroizing`; i valori segreti delle voci (password, chiavi
-private e passphrase, kubeconfig, testo, chiavi API) si azzerano quando escono
+private e passphrase, kubeconfig, chiavi dei codici 2FA, testo, chiavi API) si azzerano quando escono
 di scena. **Limite:** restano non azzerate le copie inviate all'interfaccia e
 quelle interne a serde/IPC, le vecchie allocazioni di una stringa che cresce e
 le copie passate a librerie esterne (password a `russh`, chiave API al client
@@ -214,6 +215,13 @@ casuale del valore copiato: gli appunti si svuotano anche al blocco del vault e
 alla chiusura dell'app. Limite: un gestore di cronologia degli appunti (su
 Windows Win+V, o la sincronizzazione cloud degli appunti) può aver già salvato
 il valore; OpsKey non lo esclude da quella cronologia.
+
+**Codici 2FA.** La chiave TOTP salvata non arriva mai all'interfaccia, nemmeno
+aprendo la voce: il backend restituisce solo il codice corrente, i secondi
+rimasti e il periodo (`totp_code`), a vault aperto e solo alla finestra
+principale. Una chiave nuova si può solo scrivere al posto della vecchia. Le
+immagini dei QR si leggono nel backend: solo PNG e JPEG, al più 10 MB e 25
+megapixel, controllati prima della decodifica.
 
 ## 5. SSH, tunnel, kubeconfig
 
@@ -381,6 +389,8 @@ Progetto (Fasi 1–2 di `ROADMAP.md`):
 - **Segreti in memoria:** lato backend chiavi, buffer e valori delle voci si
   azzerano al rilascio, con le eccezioni della sezione 3 (copie per
   l'interfaccia, serde/IPC, librerie esterne); lato webview nessuna garanzia.
+- **Codici 2FA:** password e chiave TOTP nello stesso vault riducono la
+  protezione del secondo fattore: chi apre il vault ha tutti e due.
 - **Appunti:** svuotati a tempo, ma con le riserve della sezione 4.
 - **Windows:** i kubeconfig temporanei si affidano alle ACL del profilo, nessuna
   ACL aggiuntiva; nessuna sovrascrittura prima della cancellazione.

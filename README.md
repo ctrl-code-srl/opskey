@@ -1,6 +1,6 @@
 # OpsKey
 
-Terminale con vault cifrato locale: credenziali, chiavi SSH, server, kubeconfig, documenti md e file, organizzati per gruppo → cliente → progetto. Apre terminali locali (PowerShell, cmd, Git Bash, WSL) e sessioni SSH/SFTP con le credenziali del vault.
+Terminale con vault cifrato locale: credenziali, codici 2FA, chiavi SSH, server, kubeconfig, documenti md e file, organizzati per gruppo → cliente → progetto. Apre terminali locali (PowerShell, cmd, Git Bash, WSL) e sessioni SSH/SFTP con le credenziali del vault.
 
 Stack ripreso da ai2Brain: Tauri 2, Rust, Vue 3, Tailwind 4, reka-ui, stesso `theme.css`.
 
@@ -16,7 +16,7 @@ pnpm build      # installer NSIS
 ## Struttura
 
 - `crates/vault`: formato e crittografia del vault, con test.
-- `apps/desktop/src-tauri`: comandi IPC, SSH/SFTP (`ssh.rs`, russh) con jump host a catena, tunnel locali `-L` (`tunnel.rs`), terminali locali (`term.rs`, portable-pty), kubeconfig temporanei per i terminali kubectl (`kube.rs`).
+- `apps/desktop/src-tauri`: comandi IPC, SSH/SFTP (`ssh.rs`, russh) con jump host a catena, tunnel locali `-L` (`tunnel.rs`), terminali locali (`term.rs`, portable-pty), kubeconfig temporanei per i terminali kubectl (`kube.rs`), codici 2FA e lettura dei QR (`totp.rs`).
 - `apps/desktop/src`: interfaccia. `lib/generate.ts` (generatore), `lib/search.ts` (albero e ricerca) hanno test.
 
 ## Sicurezza
@@ -30,6 +30,7 @@ pnpm build      # installer NSIS
 - Gli appunti si svuotano dopo N secondi se contengono ancora il segreto copiato.
 - SSH: alla prima connessione viene salvata l'impronta dell'host (TOFU). Se poi cambia, la connessione viene rifiutata. Con i jump host la verifica vale per ogni salto.
 - I tunnel locali ascoltano solo su 127.0.0.1 e si chiudono all'uscita (restano aperti, come i terminali, quando il vault si blocca); il frontend li avvia con l'id della voce, senza ricevere credenziali.
+- Codici 2FA (TOTP): la chiave resta nel backend e non si può rileggere dall'interfaccia, che riceve solo il codice corrente. Tenere password e codice nello stesso vault riduce la protezione del secondo fattore.
 - Kubeconfig: "Apri terminale kubectl" apre una shell locale con `KUBECONFIG` su un file scritto dal backend (nome casuale, prefisso `kubeconfig-` in una cartella `opskey-kube`): `0600` in una cartella `0700` su Unix (su Linux in `XDG_RUNTIME_DIR` se c'è), su Windows nella cartella temporanea del profilo utente, senza ACL aggiuntive. Il file si cancella alla chiusura della scheda, al blocco del vault e all'uscita; all'avvio si tolgono quelli rimasti.
 - Descrizione completa delle garanzie, del threat model e dei limiti noti: [`docs/SECURITY-WHITEPAPER.md`](docs/SECURITY-WHITEPAPER.md).
 - L'assistente AI di norma non ha strumenti: propone comandi e li esegui tu. Con la CLI `claude` si può attivare l'**accesso completo** nella sola chat (Impostazioni > Assistente AI): vedi sotto.
