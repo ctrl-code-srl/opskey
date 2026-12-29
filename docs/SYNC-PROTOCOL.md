@@ -403,7 +403,10 @@ di 4.1 non si invia: resta solo sul dispositivo e l'app lo segnala.
 | file mancante senza lapide | qualsiasi | non è un'eliminazione: si riscarica |
 
 Dopo la fusione: un nodo o una voce il cui genitore è stato eliminato si
-riattacca alla radice della collezione (in cima all'albero se non c'è); se due
+riattacca alla radice della collezione, o in cima all'albero se sta nella
+collezione personale. Se è stata eliminata la radice stessa resta com'è, nella
+sua collezione e con il riferimento al genitore mancante: in cima all'albero
+passerebbe nella personale, con una lapide per gli altri dispositivi. Se due
 spostamenti creano un ciclo si annulla quello locale non ancora inviato. Non
 c'è fusione campo per campo.
 

@@ -314,6 +314,7 @@ function blockLinks(e: MouseEvent) {
           <label class="label" for="it-node">Posizione</label>
           <select id="it-node" v-model="item.node_id" class="input">
             <option :value="null">— nessuna —</option>
+            <option v-if="item.node_id && !app.nodes.some((n) => n.id === item!.node_id)" :value="item.node_id">Eliminata o non leggibile: scegline una</option>
             <option v-for="o in nodeOptions" :key="o.id" :value="o.id">{{ o.label }}</option>
           </select>
         </div>

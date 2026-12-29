@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Item, VNode } from "./api.ts";
-import { groupItems, nodePath, osStale, parentOptions, searchItems, secretExpired, subtree } from "./search.ts";
+import { childrenOf, groupItems, nodePath, osStale, parentOptions, searchItems, secretExpired, subtree } from "./search.ts";
 
 const nodes: VNode[] = [
   { id: "g", parent_id: null, kind: "group", name: "dylog", description: "", folders: [] },
@@ -24,6 +24,12 @@ test("albero: discendenti e percorso", () => {
 test("ricerca: gli id dal backend (testo dei documenti) si uniscono ai risultati, ambito incluso", () => {
   assert.deepEqual(searchItems(items, nodes, "nginx", null, new Set(["3"])).map((i) => i.id), ["3"]);
   assert.deepEqual(searchItems(items, nodes, "nginx", "g", new Set(["3"])).map((i) => i.id), []);
+});
+
+test("albero: un nodo senza più il genitore si vede in cima", () => {
+  const list: VNode[] = [...nodes, { id: "o", parent_id: "eliminato", kind: "project", name: "zz", description: "", folders: [] }];
+  assert.deepEqual(childrenOf(list, null).map((n) => n.id), ["x", "g", "o"]);
+  assert.deepEqual(childrenOf(list, "g").map((n) => n.id), ["c"]);
 });
 
 test("ricerca dei codici 2FA per emittente e account", () => {

@@ -338,6 +338,28 @@ fn figli_di_un_nodo_eliminato_restano_visibili() {
     assert_eq!(a.item(&it).unwrap().node_id, None);
 }
 
+/// Eliminata la radice di una collezione (da un'app che non ne leggeva le voci, o mentre un
+/// altro dispositivo ci aggiungeva qualcosa): il contenuto non passa nella personale.
+#[test]
+fn figli_di_una_radice_eliminata_restano_nella_loro_collezione() {
+    let (mut a, mut server) = first();
+    let team = a.add_node(None, "team");
+    let c = a.vault.create_collection(&team).unwrap();
+    a.ok(&mut server);
+    let mut b = join(&a, &mut server);
+    b.ok(&mut server);
+    let child = a.add_node(Some(&team), "figlio");
+    let it = a.add(Some(&team), "voce orfana");
+    b.vault.delete_node(&team).unwrap();
+    b.ok(&mut server);
+    settle(&mut [&mut a, &mut b], &mut server);
+    assert_converged(&[&a, &b]);
+    for d in [&a, &b] {
+        assert!(!d.vault.data.nodes.iter().any(|n| n.id == team));
+        assert_eq!((d.vault.collection_of(&it), d.vault.collection_of(&child)), (Some(c.as_str()), Some(c.as_str())));
+    }
+}
+
 #[test]
 fn due_spostamenti_che_fanno_un_ciclo() {
     let (mut a, mut server) = first();

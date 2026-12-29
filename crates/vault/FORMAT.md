@@ -332,6 +332,12 @@ di applicarci sopra qualcosa; dal server o da una copia in conflitto la rifiuta
 prima di scrivere. Lo provano `unknown_item_kind_is_never_lost` e
 `unknown_item_kind_from_outside_is_refused_untouched` in `src/tests.rs`.
 
+Il nodo che la contiene sembra però vuoto a chi non legge la voce. `delete_node`
+rifiuta quindi se nella collezione del nodo c'è una voce illeggibile, o una busta
+di cui non si sa la collezione; impostazioni e registri non contano. Le versioni
+precedenti a questa regola il nodo lo eliminano: la voce resta senza nodo, e chi
+la legge la tratta come in "Nodo mancante" (sezione "Collezioni e albero").
+
 Vale solo per i **tipi** nuovi. Un **campo** ignoto su un tipo noto si perde al
 primo salvataggio fatto da una versione vecchia: i dati di un tipo nuovo stanno
 quindi solo nelle sue voci, e i campi aggiunti si omettono dal JSON delle altre
@@ -544,6 +550,11 @@ l'albero; se non ce n'è, la personale. Una voce sta nella collezione del suo
 nodo (la personale se non ne ha). Il calcolo si rifà a ogni salvataggio, quindi
 spostare un nodo o una voce sotto un'altra collezione la ricifra con la chiave
 nuova.
+
+**Nodo mancante.** Se il nodo di una voce (o il genitore di un nodo) non c'è più,
+la voce resta nella collezione in cui è scritta, con il riferimento com'è:
+nessuna lapide, nessuno spostamento nella personale. L'apertura la segnala e
+l'utente le sceglie una posizione. Solo `node_id: null` vuol dire personale.
 
 `create_collection(nodo)` crea la chiave, scrive `collections/<id>.json` e poi
 ricifra il sottoalbero. Per un file l'ordine è: blob nella nuova collezione,

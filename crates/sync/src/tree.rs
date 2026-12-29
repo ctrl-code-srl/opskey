@@ -1,7 +1,8 @@
 //! Regole sull'albero dopo la fusione (`SYNC-PROTOCOL.md`, 9.3): nessun nodo
 //! o voce resta appeso a un genitore che non c'è più, nessun ciclo. Niente si
-//! cancella: ciò che resta orfano va alla radice della sua collezione o, se
-//! non c'è, in cima all'albero, dove si vede.
+//! cancella: ciò che resta orfano va alla radice della sua collezione, o in
+//! cima all'albero se sta nella personale. Se è stata eliminata anche la radice
+//! resta com'è: in cima all'albero passerebbe nella collezione personale.
 //!
 //! Per i cicli il documento chiede di annullare lo spostamento locale non
 //! inviato, ma la base ha solo `(rev, h)` e non il genitore di prima: si
@@ -17,10 +18,13 @@ use opskey_vault::Vault;
 pub(crate) fn fix(vault: &mut Vault) -> usize {
     let mut moved = 0;
     let ids: BTreeSet<String> = vault.data.nodes.iter().map(|n| n.id.clone()).collect();
-    // radice della collezione in cui è scritto `id`, se è un nodo presente diverso da `id`
-    let root_for = |vault: &Vault, id: &str| -> Option<String> {
-        let root = vault.collection_of(id).and_then(|c| vault.collection_root(c))?;
-        (root != id && ids.contains(root)).then(|| root.to_string())
+    // nuovo genitore: la radice della collezione in cui è scritto `id`, oppure `None` (in
+    // cima) se non ne ha una o è `id` stesso; niente se la radice non c'è più
+    let root_for = |vault: &Vault, id: &str| -> Option<Option<String>> {
+        match vault.collection_of(id).and_then(|c| vault.collection_root(c)) {
+            Some(root) if root != id => ids.contains(root).then(|| Some(root.to_string())),
+            _ => Some(None),
+        }
     };
     let orphans: Vec<(usize, Option<String>)> = vault
         .data
@@ -28,7 +32,7 @@ pub(crate) fn fix(vault: &mut Vault) -> usize {
         .iter()
         .enumerate()
         .filter(|(_, n)| n.parent_id.as_ref().is_some_and(|p| !ids.contains(p)))
-        .map(|(i, n)| (i, root_for(vault, &n.id)))
+        .filter_map(|(i, n)| Some((i, root_for(vault, &n.id)?)))
         .collect();
     for (i, parent) in orphans {
         vault.data.nodes[i].parent_id = parent;
@@ -60,7 +64,7 @@ pub(crate) fn fix(vault: &mut Vault) -> usize {
         .iter()
         .enumerate()
         .filter(|(_, it)| it.node_id.as_ref().is_some_and(|p| !ids.contains(p)))
-        .map(|(i, it)| (i, root_for(vault, &it.id)))
+        .filter_map(|(i, it)| Some((i, root_for(vault, &it.id)?)))
         .collect();
     for (i, node) in orphans {
         vault.data.items[i].node_id = node;

@@ -2513,11 +2513,12 @@ fn register_of_an_unreadable_moved_server_is_kept() {
 /// come lo scriverebbe, busta autentica).
 const FUTURE_KIND: &str = "tipo_futuro";
 
-fn write_future_item(dir: &Path, v: &Vault, id: &str, rev: u64) -> Vec<u8> {
+fn write_future_item(dir: &Path, v: &Vault, id: &str, node_id: Option<&str>, rev: u64) -> Vec<u8> {
+    let node = serde_json::to_string(&node_id).unwrap();
     let plain = format!(
-        r#"{{"t":"item","v":{{"id":"{id}","node_id":null,"kind":"{FUTURE_KIND}","title":"dal futuro","{FUTURE_KIND}":{{"secret":"JBSWY3DPEHPK3PXP"}}}}}}"#
+        r#"{{"t":"item","v":{{"id":"{id}","node_id":{node},"kind":"{FUTURE_KIND}","title":"dal futuro","{FUTURE_KIND}":{{"secret":"JBSWY3DPEHPK3PXP"}}}}}}"#
     );
-    let raw = v.seal_envelope(id, &v.personal(), rev, plain.as_bytes()).unwrap();
+    let raw = v.seal_envelope(id, &v.collection_for(node_id), rev, plain.as_bytes()).unwrap();
     fs::write(dir.join("entries").join(format!("{id}.json")), &raw).unwrap();
     raw
 }
@@ -2531,8 +2532,15 @@ fn unknown_item_kind_is_never_lost() {
     let n = v.save_node(node(None, NodeKind::Client, "Acme")).unwrap();
     let doc = v.save_item(item(ItemKind::Document, "doc")).unwrap();
     let path = dir.path().join("entries").join("futura.json");
-    let raw = write_future_item(dir.path(), &v, "futura", 3);
-    let intact = || assert_eq!(fs::read(&path).unwrap(), raw);
+    let raw = write_future_item(dir.path(), &v, "futura", None, 3);
+    let team = v.save_node(node(None, NodeKind::Client, "Team")).unwrap();
+    let shared = v.create_collection(&team.id).unwrap();
+    let inside = v.save_node(node(Some(&team.id), NodeKind::Project, "sembra vuoto")).unwrap();
+    let raw2 = write_future_item(dir.path(), &v, "futura-2", Some(&inside.id), 1);
+    let intact = || {
+        assert_eq!(fs::read(&path).unwrap(), raw);
+        assert_eq!(fs::read(path.with_file_name("futura-2.json")).unwrap(), raw2);
+    };
 
     // arrivata nella cartella a vault aperto: `save` non la conosce e non la tocca
     v.save_item(item(ItemKind::Document, "altro")).unwrap();
@@ -2548,8 +2556,13 @@ fn unknown_item_kind_is_never_lost() {
     // modifica, eliminazione, nodo eliminato, collezione nuova, cambio password
     v.save_item(Item { title: "doc 2".into(), ..doc.clone() }).unwrap();
     v.delete_item(&doc.id).unwrap();
-    let _ = v.create_collection(&n.id);
-    let _ = v.delete_node(&n.id);
+    assert!(v.create_collection(&n.id).is_err());
+    // i nodi sembrano vuoti ma possono contenere la voce che non si legge
+    for id in [&n.id, &inside.id] {
+        assert!(v.delete_node(id).unwrap_err().to_string().contains("illeggibile"));
+    }
+    assert!(v.save_node(Node { parent_id: None, ..inside.clone() }).is_err());
+    assert_eq!((v.data.nodes.len(), v.collection_of(&inside.id)), (3, Some(shared.as_str())));
     v.change_password(PW, "un'altra password lunga").unwrap();
     intact();
     let personal = v.personal();
@@ -2567,7 +2580,7 @@ fn unknown_item_kind_from_outside_is_refused_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = Vault::create(dir.path(), PW).unwrap();
     let personal = v.personal();
-    let raw = write_future_item(dir.path(), &v, "futura", 1);
+    let raw = write_future_item(dir.path(), &v, "futura", None, 1);
     let copy = dir.path().join("entries").join("futura (copia in conflitto).json");
     fs::rename(dir.path().join("entries").join("futura.json"), &copy).unwrap();
 
@@ -2660,4 +2673,97 @@ fn totp_field_does_not_rewrite_existing_items() {
     assert_eq!(fs::read(&path).unwrap(), before);
     let header: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
     assert_eq!(header["version"], 4);
+}
+
+/// Le voci illeggibili di un'altra collezione, le impostazioni e i registri non bloccano.
+#[test]
+fn delete_node_is_blocked_only_by_items_it_could_hide() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let team = v.save_node(node(None, NodeKind::Client, "Team")).unwrap();
+    v.create_collection(&team.id).unwrap();
+    let mine = v.save_node(node(None, NodeKind::Client, "Mio")).unwrap();
+    write_future_item(dir.path(), &v, "futura", Some(&team.id), 1);
+    drop(v);
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    v.delete_node(&mine.id).unwrap();
+    assert!(v.delete_node(&team.id).is_err());
+
+    // busta rovinata: la collezione non si sa, quindi si rifiuta; tolto il file si può
+    let mine = v.save_node(node(None, NodeKind::Client, "Mio")).unwrap();
+    let broken = dir.path().join("entries").join("rotta.json");
+    fs::write(&broken, b"{").unwrap();
+    v.reload().unwrap();
+    assert!(v.delete_node(&mine.id).is_err());
+    fs::remove_file(&broken).unwrap();
+    v.delete_node(&mine.id).unwrap();
+}
+
+/// Un'app che non legge la voce ha eliminato il suo nodo: chi la legge la lascia nella sua
+/// collezione, senza lapidi, la segnala, e la si può modificare e rimettere a posto.
+#[test]
+fn item_whose_node_is_gone_stays_in_its_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let team = v.save_node(node(None, NodeKind::Client, "Team")).unwrap();
+    let col = v.create_collection(&team.id).unwrap();
+    let p = v.save_node(node(Some(&team.id), NodeKind::Brand, "p")).unwrap();
+    let q = v.save_node(node(Some(&p.id), NodeKind::Project, "q")).unwrap();
+    let mut it = totp("mfa", None);
+    (it.node_id, it.folder) = (Some(p.id.clone()), "x".into());
+    let it = v.save_item(it).unwrap();
+    let under = v.save_item(Item { node_id: Some(q.id.clone()), ..item(ItemKind::Document, "sotto") }).unwrap();
+    let mut srv = item(ItemKind::Server, "srv");
+    (srv.node_id, srv.server) = (Some(p.id.clone()), Some(Server { host: "h".into(), ..Default::default() }));
+    let srv = v.save_item(srv).unwrap();
+    v.update_register(&srv.id, |_| Ok(())).unwrap();
+    // l'altra app: via il nodo, con la sua lapide
+    v.data.nodes.retain(|n| n.id != p.id);
+    v.save().unwrap();
+    drop(v);
+
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    let w = v.open_warnings().join("\n");
+    assert!(w.contains("«mfa»") && w.contains("«srv»") && !w.contains("«sotto»"), "{w}");
+    let file = dir.path().join("entries").join(format!("{}.json", it.id));
+    let before = fs::read(&file).unwrap();
+    v.save_item(item(ItemKind::Document, "altro")).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), before);
+    let personal = v.personal();
+    let stays = |v: &Vault| {
+        for id in [&it.id, &under.id, &srv.id, &q.id, &SecurityRegister::id_for(&srv.id)] {
+            assert_eq!(v.collection_of(id), Some(col.as_str()), "{id}");
+            assert!(!v.tombstone_file(&col, id).exists() && !v.tombstone_file(&personal, id).exists());
+        }
+    };
+    stays(&v);
+    v.save_item(Item { title: "mfa 2".into(), ..it.clone().redacted() }).unwrap();
+    // una voce nuova sotto un nodo staccato va con lui
+    let new = v.save_item(Item { node_id: Some(q.id.clone()), ..item(ItemKind::Document, "nuova") }).unwrap();
+    assert_eq!(v.collection_of(&new.id), Some(col.as_str()));
+    stays(&v);
+    assert!(v.sync_records(&col).is_ok() && v.sync_records(&personal).is_ok());
+
+    v.save_item(Item { node_id: Some(team.id.clone()), ..it.clone().redacted() }).unwrap();
+    v.save_node(Node { parent_id: Some(team.id.clone()), ..q.clone() }).unwrap();
+    stays(&v);
+    // scegliere «nessuna posizione» resta uno spostamento nella personale
+    v.save_item(Item { node_id: None, ..it.clone().redacted() }).unwrap();
+    assert_eq!(v.collection_of(&it.id), Some(personal.as_str()));
+}
+
+/// Eliminata la radice stessa della collezione: le sue voci non ne escono.
+#[test]
+fn items_stay_when_the_collection_root_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let team = v.save_node(node(None, NodeKind::Client, "Team")).unwrap();
+    let col = v.create_collection(&team.id).unwrap();
+    let it = v.save_item(Item { node_id: Some(team.id.clone()), ..item(ItemKind::Document, "d") }).unwrap();
+    v.data.nodes.clear();
+    v.save().unwrap();
+    drop(v);
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    v.save_item(Item { title: "d2".into(), ..it.clone() }).unwrap();
+    assert_eq!(v.collection_of(&it.id), Some(col.as_str()));
 }

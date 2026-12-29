@@ -590,6 +590,14 @@ impl Vault {
         });
         // come una voce illeggibile: `save` non lo conosce, quindi non lo riscrive né lo toglie
         written.retain(|id, _| !unreadable.contains(id) || id == SETTINGS_ID);
+        let lost: Vec<String> =
+            data.items.iter().filter(|i| i.node_id.as_ref().is_some_and(|n| !data.nodes.iter().any(|x| &x.id == n))).map(|i| format!("«{}»", i.title)).collect();
+        if !lost.is_empty() {
+            warnings.push(format!(
+                "Voci senza posizione, il loro elemento della struttura è stato eliminato o non è leggibile: {}. Restano nella collezione in cui erano: per rimetterle a posto aprile e scegli una posizione.",
+                lost.join(", ")
+            ));
+        }
         // l'ordine di read_dir dipende dal filesystem: si fissa per id
         data.nodes.sort_by(|a, b| a.id.cmp(&b.id));
         data.items.sort_by(|a, b| a.id.cmp(&b.id));
@@ -623,7 +631,13 @@ impl Vault {
     pub fn save(&mut self) -> Result<()> {
         let personal = self.personal();
         let of_node = self.node_collections();
-        let cid = |n: Option<&String>| n.and_then(|n| of_node.get(n)).cloned().unwrap_or_else(|| personal.clone());
+        let on_disk: HashMap<String, String> = self.written.iter().map(|(id, w)| (id.clone(), w.collection.clone())).collect();
+        // `id` è la voce: se il suo nodo non c'è più resta nella collezione in cui è scritta.
+        // Solo togliere il nodo (`None`) la porta nella personale.
+        let cid = |n: Option<&String>, id: &str| match n {
+            Some(n) => of_node.get(n).or_else(|| on_disk.get(id)).cloned().unwrap_or_else(|| personal.clone()),
+            None => personal.clone(),
+        };
         let ser = |b: &BodyRef| -> Result<Zeroizing<Vec<u8>>> { Ok(Zeroizing::new(serde_json::to_vec(b)?)) };
         // registro orfano: il suo server è stato eliminato (anche da un altro dispositivo mentre
         // qui si modificava il registro). Eliminato vuol dire lapide e nessuna voce in nessuna
@@ -635,7 +649,7 @@ impl Vault {
         });
         let mut want = Vec::with_capacity(self.data.nodes.len() + self.data.registers.len() + self.data.items.len() + 1);
         for n in &self.data.nodes {
-            want.push((n.id.clone(), cid(Some(&n.id)), ser(&BodyRef::Node(n))?, false));
+            want.push((n.id.clone(), cid(Some(&n.id), &n.id), ser(&BodyRef::Node(n))?, false));
         }
         // registri prima delle voci (la migrazione v3 → v4 scrive il registro prima di togliere
         // la scansione dalla voce del server), tranne quelli che cambiano collezione: dopo il
@@ -643,7 +657,7 @@ impl Vault {
         let mut moving = Vec::new();
         for r in &self.data.registers {
             let collection = match self.data.items.iter().find(|i| i.id == r.server_id) {
-                Some(s) => cid(s.node_id.as_ref()),
+                Some(s) => cid(s.node_id.as_ref(), &s.id),
                 // server non (ancora) letto: il registro resta dov'è
                 None => self.written.get(&r.id).map(|w| w.collection.clone()).unwrap_or_else(|| personal.clone()),
             };
@@ -654,7 +668,7 @@ impl Vault {
             }
         }
         for i in &self.data.items {
-            want.push((i.id.clone(), cid(i.node_id.as_ref()), ser(&BodyRef::Item(i))?, i.file.is_some()));
+            want.push((i.id.clone(), cid(i.node_id.as_ref(), &i.id), ser(&BodyRef::Item(i))?, i.file.is_some()));
         }
         want.extend(moving);
         let settings = BodyRef::Settings { settings: &self.data.settings, ai_keys: &self.data.ai_keys };
@@ -772,7 +786,9 @@ impl Vault {
         self.collections.iter().find(|(_, c)| c.root.is_none()).map(|(id, _)| id.clone()).unwrap_or_default()
     }
 
-    /// Collezione di ogni nodo: quella della radice più vicina risalendo l'albero.
+    /// Collezione di ogni nodo: quella della radice più vicina risalendo l'albero. Se la
+    /// risalita si ferma a un genitore che non c'è più, quella in cui è scritto l'ultimo nodo
+    /// trovato: un nodo mancante non sposta il suo sottoalbero.
     fn node_collections(&self) -> HashMap<String, String> {
         let roots: HashMap<&str, &str> =
             self.collections.iter().filter_map(|(id, c)| c.root.as_deref().map(|r| (r, id.as_str()))).collect();
@@ -789,7 +805,12 @@ impl Vault {
                     found = Some(c.to_string());
                     break;
                 }
-                cur = parents.get(id).copied().flatten();
+                let parent = parents[id];
+                if parent.filter(|p| !parents.contains_key(p) && !roots.contains_key(p)).is_some() {
+                    found = self.written.get(id).map(|w| w.collection.clone());
+                    break;
+                }
+                cur = parent;
             }
             out.insert(n.id.clone(), found.unwrap_or_else(|| personal.clone()));
         }
@@ -904,7 +925,8 @@ impl Vault {
                 if id == node.id {
                     return Err(Error::Invalid("un elemento non può stare dentro sé stesso".into()));
                 }
-                cur = self.node(&id)?.parent_id.clone();
+                // un antenato mancante ferma la risalita: di lì in su non può esserci `node`
+                cur = self.node(&id).ok().and_then(|n| n.parent_id.clone());
             }
         }
         if !node.kind.is_container() && self.data.nodes.iter().any(|n| n.parent_id.as_deref() == Some(node.id.as_str())) {
@@ -937,8 +959,28 @@ impl Vault {
         if self.data.nodes.iter().any(|n| n.parent_id == id) || self.data.items.iter().any(|i| i.node_id == id) {
             return Err(Error::Invalid("il nodo non è vuoto: sposta o elimina prima il contenuto".into()));
         }
+        self.check_no_hidden_items(id.as_deref().unwrap_or_default())?;
         self.data.nodes.retain(|n| Some(&n.id) != id.as_ref());
         self.save()
+    }
+
+    /// Un nodo che sembra vuoto può contenere voci che questa versione non legge: con voci
+    /// illeggibili nella sua collezione (o in una che non si riesce a sapere) non si elimina.
+    /// Impostazioni e registri non stanno in un nodo e non contano.
+    fn check_no_hidden_items(&self, node_id: &str) -> Result<()> {
+        let collection = self.collection_of(node_id);
+        for id in self.unreadable.iter().filter(|id| *id != SETTINGS_ID && !SecurityRegister::is_register_id(id)) {
+            let theirs = match fs::read(self.dir.join("entries").join(format!("{id}.json"))) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                raw => raw.ok().and_then(|raw| serde_json::from_slice::<Envelope>(&raw).ok()).map(|e| e.collection),
+            };
+            if theirs.is_none() || theirs.as_deref() == collection {
+                return Err(Error::Invalid(format!(
+                    "l'elemento non si può eliminare: la stessa collezione contiene una voce illeggibile (entries/{id}.json) che potrebbe trovarsi al suo interno. Se l'ha creata una versione più recente di OpsKey, aggiorna l'app"
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn node(&self, id: &str) -> Result<&Node> {
@@ -997,7 +1039,8 @@ impl Vault {
         if item.title.trim().is_empty() {
             return Err(Error::Invalid("il titolo è obbligatorio".into()));
         }
-        if let Some(n) = &item.node_id {
+        // una voce rimasta senza nodo si può modificare anche senza spostarla
+        if let Some(n) = item.node_id.as_ref().filter(|_| !self.data.items.iter().any(|i| i.id == item.id && i.node_id == item.node_id)) {
             self.node(n)?;
         }
         if let Some(old) = self.data.items.iter().find(|i| i.id == item.id) {
@@ -1008,9 +1051,9 @@ impl Vault {
         item.tags = normalize_tags(&item.tags);
         item.folder = item.folder.trim().to_string();
         if let (Some(n), false) = (&item.node_id, item.folder.is_empty()) {
-            let node = self.node_mut(n)?;
-            if !node.folders.contains(&item.folder) {
-                node.folders.push(item.folder.clone()); // la cartella scritta a mano diventa esplicita
+            // la cartella scritta a mano diventa esplicita
+            if let Some(node) = self.data.nodes.iter_mut().find(|x| &x.id == n).filter(|x| !x.folders.contains(&item.folder)) {
+                node.folders.push(item.folder.clone());
             }
         }
         // prima dell'età dei segreti: una chiave 2FA non reinviata è quella salvata

@@ -13,8 +13,10 @@ export function suggestedChild(parent: NodeKind | null): NodeKind {
   return parent === null ? "group" : parent === "group" ? "client" : "project";
 }
 
+/** Figli di un nodo; in cima (`null`) anche quelli il cui genitore non c'è più, altrimenti non si vedrebbero. */
 export function childrenOf(nodes: readonly VNode[], parentId: string | null): VNode[] {
-  return nodes.filter((n) => n.parent_id === parentId).sort((a, b) => a.name.localeCompare(b.name, "it"));
+  const top = (n: VNode) => n.parent_id === null || !nodes.some((p) => p.id === n.parent_id);
+  return nodes.filter((n) => (parentId === null ? top(n) : n.parent_id === parentId)).sort((a, b) => a.name.localeCompare(b.name, "it"));
 }
 
 /** Id del nodo e di tutti i discendenti. */
