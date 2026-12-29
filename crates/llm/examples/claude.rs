@@ -19,7 +19,7 @@ fn fake_cli(args: &[String]) {
     let mut prompt = String::new();
     std::io::stdin().read_to_string(&mut prompt).unwrap();
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open("avvii.txt").unwrap();
-    writeln!(log, "{}|{}|{}", args.join("\u{1f}").replace('\n', " "), std::env::var("ANTHROPIC_API_KEY").is_ok(), prompt.replace('\n', " ")).unwrap();
+    writeln!(log, "{}|{}|{}|{}", args.join("\u{1f}").replace('\n', " "), std::env::var("ANTHROPIC_API_KEY").is_ok(), std::env::var("CLAUDE_CODE_DISABLE_ATTACHMENTS").is_ok(), prompt.replace('\n', " ")).unwrap();
     if args.contains(&"json".to_owned()) {
         return println!(r#"{{"type":"result","subtype":"success","is_error":false,"result":"solo testo"}}"#);
     }

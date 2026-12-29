@@ -114,10 +114,37 @@ pub(crate) fn command(program: &Path, workdir: &Path, args: Vec<String>) -> Resu
     Ok(cmd)
 }
 
+/// La CLI allega i file citati nel prompt come `@percorso`, anche senza strumenti: un testo non
+/// scritto dall'utente (uscita di un server, inventario) farebbe leggere file di questo computer.
+/// Uno spazio dopo `@` toglie la citazione; `utente@host` non lo è e resta com'è.
+pub(crate) fn defuse_mentions(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev = ' ';
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        let blank = chars.peek().is_none_or(|n| matches!(n, ' ' | '\t' | '\r' | '\n'));
+        if matches!(c, '@' | '\u{ff20}') && !prev.is_ascii_alphanumeric() && !blank {
+            out.push(' ');
+        }
+        prev = c;
+    }
+    out
+}
+
+/// Aggiunta al prompt di sistema: spiega l'effetto di [`defuse_mentions`].
+pub(crate) const MENTIONS_NOTE: &str = "Lo spazio dopo una chiocciola isolata nei dati e nelle risposte precedenti è \
+aggiunto dall'app: nei comandi e nei nomi che scrivi non riportarlo.";
+
 /// Esegue la CLI e restituisce il testo della risposta. Il timeout lo applica
 /// il chiamante: droppare la future termina il processo (`kill_on_drop`).
 pub(crate) async fn run(program: &Path, workdir: &Path, model: &str, effort: Option<Effort>, system: &str, prompt: &str, web: bool) -> Result<(String, bool), LlmError> {
-    let mut child = command(program, workdir, cli_args(model, effort, system, web))?.spawn().map_err(|_| LlmError::CliNotFound)?;
+    let prompt = defuse_mentions(prompt);
+    let args = cli_args(model, effort, &format!("{system}\n\n{MENTIONS_NOTE}"), web);
+    let mut cmd = command(program, workdir, args)?;
+    // seconda difesa: qui gli allegati non servono mai
+    cmd.env("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1");
+    let mut child = cmd.spawn().map_err(|_| LlmError::CliNotFound)?;
     let mut stdin = child.stdin.take().ok_or(LlmError::CliNotFound)?;
     let stdout = child.stdout.take().ok_or(LlmError::CliNotFound)?;
     let write = async move {
@@ -172,6 +199,20 @@ pub(crate) fn parse_result(v: &Value, exit_ok: bool) -> Result<String, LlmError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mentions_in_data_are_defused() {
+        for (t, want) in [
+            ("errore in @D:/a/id_ed25519 fine", "errore in @ D:/a/id_ed25519 fine"),
+            ("@~/.ssh/id_ed25519", "@ ~/.ssh/id_ed25519"),
+            ("x\n@\"C:/a b\" [@./c] \u{ff20}\"d\"", "x\n@ \"C:/a b\" [@ ./c] \u{ff20} \"d\""),
+            ("@@/etc/passwd", "@ @ /etc/passwd"),
+            ("ssh root@10.0.0.1, nginx:1@sha256:ab, @ solo, fine @", "ssh root@10.0.0.1, nginx:1@sha256:ab, @ solo, fine @"),
+        ] {
+            assert_eq!(defuse_mentions(t), want);
+            assert_eq!(defuse_mentions(want), want);
+        }
+    }
 
     #[test]
     fn args_keep_prompt_out_and_disable_tools() {

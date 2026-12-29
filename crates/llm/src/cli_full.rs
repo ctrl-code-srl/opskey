@@ -155,6 +155,8 @@ pub async fn chat_full_access(
         e.check(cfg.kind, &cfg.model)?;
     }
     let (program, model) = crate::cli_program(cfg)?;
+    // Qui gli allegati restano accesi: spegnerli toglierebbe all'agente l'elenco delle skill.
+    // Contesto e risposte precedenti li rende innocui `cli_prompt`.
     let prompt = chat::cli_prompt(context, &chat::cap_history(messages)?);
     let mut denied = Vec::new();
     for dir in access.denied_dirs {
@@ -210,7 +212,7 @@ fn full_args(model: &str, effort: Option<Effort>, denied: &[String], servers: Op
     .into_iter()
     .map(str::to_owned)
     .collect();
-    args.push(format!("{}\n\n{RULES}", chat::SYSTEM_PROMPT));
+    args.push(format!("{}\n\n{RULES}\n\n{}", chat::SYSTEM_PROMPT, cli::MENTIONS_NOTE));
     args.extend(cli::effort_args(effort));
     if !denied.is_empty() {
         args.push("--disallowedTools".into());

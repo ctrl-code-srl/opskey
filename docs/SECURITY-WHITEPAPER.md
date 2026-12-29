@@ -306,6 +306,13 @@ comando proposto si può inserire nel terminale senza Invio o eseguire dopo una
 conferma esplicita; un'euristica locale segnala i comandi distruttivi. Resta il
 rischio che un utente confermi un comando sbagliato.
 
+La CLI `claude` allegherebbe i file locali citati nel prompt come `@percorso`, anche
+senza strumenti. Per questo gli allegati sono spenti
+(`CLAUDE_CODE_DISABLE_ATTACHMENTS`) e dopo ogni `@` isolata si inserisce uno
+spazio. Nell'accesso completo gli allegati restano accesi, perché servono alle
+skill: lo spazio si inserisce nel contesto e nelle risposte precedenti, mentre un
+`@file` scritto o incollato dall'utente nel messaggio resta valido.
+
 **Accesso completo (facoltativo, spento di norma).** Solo con la CLI `claude` e
 solo nella chat, l'utente può dare all'agente gli strumenti di Claude Code.
 

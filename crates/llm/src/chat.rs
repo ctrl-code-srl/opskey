@@ -166,12 +166,20 @@ pub fn flatten(messages: &[ChatMessage]) -> String {
 /// Prompt per la CLI `claude`, da mandare su stdin. Il contesto viaggia con la conversazione:
 /// nel prompt di sistema, che è un argomento, sarebbe leggibile dall'elenco dei processi.
 pub(crate) fn cli_prompt(context: &str, history: &[ChatMessage]) -> String {
-    let conversation = flatten(history);
+    let history: Vec<_> = history
+        .iter()
+        .map(|m| match m.role {
+            // un `@file` scritto dall'utente resta una citazione, dove gli allegati sono ammessi
+            Role::User => m.clone(),
+            Role::Assistant => ChatMessage { role: Role::Assistant, content: crate::cli::defuse_mentions(&m.content) },
+        })
+        .collect();
+    let conversation = flatten(&history);
     if context.trim().is_empty() {
         return conversation;
     }
     // il contenuto non deve poter chiudere il blocco che lo delimita
-    let context = context.replace("dati_contesto", "dati-contesto");
+    let context = crate::cli::defuse_mentions(&context.replace("dati_contesto", "dati-contesto"));
     format!("<dati_contesto>\n{context}\n</dati_contesto>\n\n{conversation}")
 }
 
