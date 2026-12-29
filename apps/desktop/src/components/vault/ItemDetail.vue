@@ -42,25 +42,6 @@ const qrPath = ref<string | null>(null);
 const checked = ref<TotpInspected | null>(null);
 const checking = ref(false);
 
-watch(
-  () => [props.id, props.newKind] as const,
-  async ([id, kind]) => {
-    item.value = null;
-    preview.value = "";
-    fileText.value = null;
-    showKube.value = false;
-    clearNewKey();
-    const it = id ? await app.run(api.itemGet(id)) : kind ? blankItem(kind, app.scope) : null;
-    if (!it) return;
-    item.value = it;
-    original.value = JSON.stringify(it);
-    tagText.value = it.tags.join(", ");
-    editingDoc.value = !id;
-    if (it.kind === "document" && id) renderPreview();
-  },
-  { immediate: true },
-);
-
 const dirty = computed(() => {
   if (!item.value) return false;
   if (qrPath.value) return true;
@@ -298,6 +279,26 @@ const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024
 function blockLinks(e: MouseEvent) {
   if ((e.target as HTMLElement).closest("a")) e.preventDefault();
 }
+
+// In fondo: parte subito, durante il setup, e usa variabili dichiarate in tutto lo script.
+watch(
+  () => [props.id, props.newKind] as const,
+  async ([id, kind]) => {
+    item.value = null;
+    preview.value = "";
+    fileText.value = null;
+    showKube.value = false;
+    clearNewKey();
+    const it = id ? await app.run(api.itemGet(id)) : kind ? blankItem(kind, app.scope) : null;
+    if (!it) return;
+    item.value = it;
+    original.value = JSON.stringify(it);
+    tagText.value = it.tags.join(", ");
+    editingDoc.value = !id;
+    if (it.kind === "document" && id) renderPreview();
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
