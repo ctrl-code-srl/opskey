@@ -2507,3 +2507,74 @@ fn register_of_an_unreadable_moved_server_is_kept() {
     assert!(dir.path().join("entries").join(format!("{rid}.json")).exists());
     assert_eq!(tombs(), before);
 }
+
+/// Una voce di un tipo che questa versione non conosce, scritta da una più recente (JSON
+/// come lo scriverebbe, busta autentica).
+const FUTURE_KIND: &str = "totp";
+
+fn write_future_item(dir: &Path, v: &Vault, id: &str, rev: u64) -> Vec<u8> {
+    let plain = format!(
+        r#"{{"t":"item","v":{{"id":"{id}","node_id":null,"kind":"{FUTURE_KIND}","title":"dal futuro","{FUTURE_KIND}":{{"secret":"JBSWY3DPEHPK3PXP"}}}}}}"#
+    );
+    let raw = v.seal_envelope(id, &v.personal(), rev, plain.as_bytes()).unwrap();
+    fs::write(dir.join("entries").join(format!("{id}.json")), &raw).unwrap();
+    raw
+}
+
+/// Prova che un tipo di voce nuovo non richiede una versione nuova dell'header: chi non lo
+/// conosce non perde, non riscrive e non elimina la voce, qualunque cosa faccia nel vault.
+#[test]
+fn unknown_item_kind_is_never_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let n = v.save_node(node(None, NodeKind::Client, "Acme")).unwrap();
+    let doc = v.save_item(item(ItemKind::Document, "doc")).unwrap();
+    let path = dir.path().join("entries").join("futura.json");
+    let raw = write_future_item(dir.path(), &v, "futura", 3);
+    let intact = || assert_eq!(fs::read(&path).unwrap(), raw);
+
+    // arrivata nella cartella a vault aperto: `save` non la conosce e non la tocca
+    v.save_item(item(ItemKind::Document, "altro")).unwrap();
+    intact();
+    v.reload().unwrap();
+    intact();
+    drop(v);
+
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.item("futura").is_err());
+    let warnings = v.open_warnings().join("\n");
+    assert!(warnings.contains("futura.json") && !warnings.contains("JBSWY3DPEHPK3PXP"), "{warnings}");
+    // modifica, eliminazione, nodo eliminato, collezione nuova, cambio password
+    v.save_item(Item { title: "doc 2".into(), ..doc.clone() }).unwrap();
+    v.delete_item(&doc.id).unwrap();
+    let _ = v.create_collection(&n.id);
+    let _ = v.delete_node(&n.id);
+    v.change_password(PW, "un'altra password lunga").unwrap();
+    intact();
+    let personal = v.personal();
+    assert!(!v.tombstone_file(&personal, "futura").exists());
+    // sync: niente elenco parziale (la voce sembrerebbe sparita), niente applicazioni sopra
+    assert!(v.sync_records(&personal).is_err());
+    let tomb = v.seal_envelope("futura", &personal, 9, &serde_json::to_vec(&BodyRef::Deleted).unwrap()).unwrap();
+    assert!(v.apply_remote(&personal, &tomb, None, None).is_err());
+    intact();
+}
+
+/// Dal sync o da una copia in conflitto il tipo sconosciuto si rifiuta prima di scrivere.
+#[test]
+fn unknown_item_kind_from_outside_is_refused_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let personal = v.personal();
+    let raw = write_future_item(dir.path(), &v, "futura", 1);
+    let copy = dir.path().join("entries").join("futura (copia in conflitto).json");
+    fs::rename(dir.path().join("entries").join("futura.json"), &copy).unwrap();
+
+    assert!(v.check_remote(&personal, &raw).is_err());
+    assert!(v.apply_remote(&personal, &raw, None, None).is_err());
+    assert!(!dir.path().join("entries").join("futura.json").exists());
+    let (found, refused) = v.folder_conflicts().unwrap();
+    assert!(found.is_empty());
+    assert_eq!(refused.len(), 1);
+    assert_eq!(fs::read(&copy).unwrap(), raw);
+}
