@@ -41,7 +41,7 @@ sha2 = { version = "0.11", features = ["zeroize"] }
 percent-encoding = "2"
 # QR da file: `image` c'è già (appunti), qui solo PNG e JPEG; rqrr è l'unico crate nuovo per la lettura
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-rqrr = { version = "0.11", default-features = false }
+rqrr = { version = "0.11", default-features = false, features = ["img"] }
 
 [dev-dependencies]
 tauri = { version = "~2.13", features = ["test"] }

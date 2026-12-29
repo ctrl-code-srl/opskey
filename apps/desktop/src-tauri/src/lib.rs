@@ -22,7 +22,7 @@ use russh::ChannelMsg;
 use russh_sftp::client::SftpSession;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow, WindowEvent};
 use opskey_vault::{Item, Node, Settings, SshKey, TunnelDef, Vault};
 
 use term::{Output, Session, SshInput};
@@ -37,6 +37,7 @@ struct AppState {
     tunnels: Mutex<HashMap<String, tunnel::Tunnel>>,
     clip: Mutex<Clip>,
     chats: Mutex<ai::Chats>,
+    qr: totp::QrReader,
     mcp_servers: opskey_llm::McpServers,
 }
 
@@ -217,10 +218,14 @@ fn vault_search_content(state: State<AppState>, query: String) -> Res<Vec<String
     with_vault(&state, |v| Ok(v.search_content(&query)))
 }
 
-/// Fuori dal thread della finestra: `qr_path` (chiave di un codice 2FA) fa decodificare un'immagine.
-#[tauri::command(async)]
-fn item_save(state: State<AppState>, mut item: Item, qr_path: Option<String>) -> Res<Item> {
-    totp::prepare(&mut item, qr_path.as_deref())?;
+/// `qr_path`: immagine del QR, già vista in anteprima, da cui prendere la chiave di un codice 2FA.
+#[tauri::command]
+async fn item_save(window: WebviewWindow, state: State<'_, AppState>, mut item: Item, qr_path: Option<String>) -> Res<Item> {
+    let qr = match &qr_path {
+        Some(p) => Some(totp::qr_for_save(window.label(), &state, p).await?),
+        None => None,
+    };
+    totp::prepare(&mut item, qr.as_ref().map(|q| q.as_str()))?;
     if let Some(k) = item.kube.as_mut() {
         // i nomi dei contesti li ricava sempre il backend dal YAML salvato
         k.contexts = if k.config.trim().is_empty() { Vec::new() } else { kube::contexts(&k.config)? };

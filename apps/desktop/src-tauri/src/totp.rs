@@ -2,8 +2,12 @@
 //! solo il codice corrente e i parametri. Chiavi, link e immagini sono input non fidato:
 //! limiti prima di decodificare, e nessun messaggio d'errore cita il contenuto.
 
+use std::cell::Cell;
+use std::hash::{BuildHasher, RandomState};
 use std::io::{Cursor, Read};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hmac::{Hmac, KeyInit, Mac};
 use opskey_vault::{Item, Secret, Totp, TotpAlgorithm};
@@ -22,6 +26,15 @@ const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 25_000_000;
 /// Memoria del decodificatore dell'immagine.
 const MAX_ALLOC: u64 = 128 * 1024 * 1024;
+/// Lato massimo di ogni ricerca del QR. Tempo e memoria della ricerca crescono con
+/// il quadrato dei mirini, non con i pixel: qui dentro ce ne stanno al più qualche decina di migliaia.
+const SEARCH_SIDE: u32 = 1280;
+/// Quanto può durare la ricerca, che poi si interrompe da sola.
+const SEARCH_BUDGET: Duration = Duration::from_secs(3);
+/// Quanto aspetta l'interfaccia, attesa di una lettura precedente compresa.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Sotto gli 80 bit (minimo pratico degli emittenti) la chiave si accetta con un avviso.
+const WEAK_KEY_BYTES: usize = 10;
 
 #[derive(Debug, Serialize)]
 pub struct Code {
@@ -44,24 +57,89 @@ fn code_for(label: &str, state: &AppState, id: &str, now: u64) -> Res<Code> {
     Ok(Code { code, seconds_left: period - now % period, period: t.period })
 }
 
-/// Controlla ciò che l'utente ha inserito (testo o immagine di un QR) e restituisce i parametri
-/// del link, senza la chiave; `None` se è una chiave da sola.
-#[tauri::command(async)]
-pub fn totp_inspect(window: WebviewWindow, state: State<AppState>, text: String, qr_path: Option<String>) -> Res<Option<Totp>> {
-    main_only(window.label())?;
-    with_vault(&state, |_| Ok(()))?;
-    let text = Zeroizing::new(text);
-    let (mut t, link) = read_source(&text, qr_path.as_deref())?;
-    t.secret.clear();
-    Ok(link.then_some(t))
+/// Anteprima di una chiave non ancora salvata: mai la chiave.
+#[derive(Debug, Serialize)]
+pub struct Inspected {
+    /// Parametri del link o del QR; `None` se è una chiave da sola.
+    link: Option<Totp>,
+    weak: bool,
 }
 
-/// Prepara una voce da salvare: `secret` può contenere una chiave nuova o un link, `qr_path`
-/// l'immagine di un QR. Senza nessuno dei due il vault tiene la chiave salvata.
-pub fn prepare(item: &mut Item, qr_path: Option<&str>) -> Res<()> {
+/// Letture dei QR: una alla volta, e il salvataggio usa solo l'immagine vista in anteprima.
+#[derive(Default)]
+pub struct QrReader {
+    gate: Arc<tokio::sync::Mutex<()>>,
+    hasher: RandomState,
+    /// Percorso e hash con chiave casuale del processo dell'ultimo QR in anteprima.
+    seen: Mutex<Option<(String, u64)>>,
+}
+
+impl QrReader {
+    async fn read(&self, path: &str) -> Res<Zeroizing<String>> {
+        let path = path.to_string();
+        one_at_a_time(&self.gate, READ_TIMEOUT, move || read_qr(Path::new(&path), SEARCH_BUDGET)).await
+    }
+}
+
+/// Esegue `f` fuori dai thread del runtime, una alla volta. Allo scadere del tempo si smette di
+/// aspettare, ma il permesso torna solo quando `f` è finita davvero: chiamate ripetute non
+/// accumulano thread.
+async fn one_at_a_time<T: Send + 'static>(gate: &Arc<tokio::sync::Mutex<()>>, timeout: Duration, f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+    let work = async {
+        let permit = gate.clone().lock_owned().await;
+        tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            f()
+        })
+        .await
+        .map_err(err)?
+    };
+    tokio::time::timeout(timeout, work).await.unwrap_or_else(|_| Err(TOO_SLOW.into()))
+}
+
+const TOO_SLOW: &str = "la lettura del QR richiede troppo tempo: ritaglia l'immagine intorno al codice e riprova";
+
+/// Controlla ciò che l'utente ha inserito (testo o immagine di un QR), senza salvare nulla.
+#[tauri::command]
+pub async fn totp_inspect(window: WebviewWindow, state: State<'_, AppState>, text: String, qr_path: Option<String>) -> Res<Inspected> {
+    let text = Zeroizing::new(text);
+    inspect(window.label(), &state, &text, qr_path).await
+}
+
+async fn inspect(label: &str, state: &AppState, text: &str, qr_path: Option<String>) -> Res<Inspected> {
+    main_only(label)?;
+    with_vault(state, |_| Ok(()))?;
+    let qr = match &qr_path {
+        Some(p) => Some(state.qr.read(p).await?),
+        None => None,
+    };
+    let (mut t, link) = read_source(text, qr.as_ref().map(|q| q.as_str()))?;
+    if let (Some(p), Some(q)) = (qr_path, &qr) {
+        *state.qr.seen.lock().unwrap() = Some((p, state.qr.hasher.hash_one(q.as_str())));
+    }
+    let weak = decode_key(&t.secret).len() < WEAK_KEY_BYTES;
+    t.secret.clear();
+    Ok(Inspected { link: link.then_some(t), weak })
+}
+
+/// Rilegge per il salvataggio il QR visto in anteprima; se nel frattempo il file è cambiato rifiuta.
+pub async fn qr_for_save(label: &str, state: &AppState, path: &str) -> Res<Zeroizing<String>> {
+    main_only(label)?;
+    with_vault(state, |_| Ok(()))?;
+    let text = state.qr.read(path).await?;
+    let hash = state.qr.hasher.hash_one(text.as_str());
+    match &*state.qr.seen.lock().unwrap() {
+        Some((p, h)) if p == path && *h == hash => Ok(text),
+        _ => Err("l'immagine del QR è cambiata dopo l'anteprima: leggila di nuovo prima di salvare".into()),
+    }
+}
+
+/// Prepara una voce da salvare: `secret` può contenere una chiave nuova o un link, `qr` il testo
+/// di un QR. Senza nessuno dei due il vault tiene la chiave salvata.
+pub fn prepare(item: &mut Item, qr: Option<&str>) -> Res<()> {
     let Some(t) = item.totp.as_mut() else { return Ok(()) };
-    if qr_path.is_some() || !t.secret.trim().is_empty() {
-        let (src, link) = read_source(&t.secret, qr_path)?;
+    if qr.is_some() || !t.secret.trim().is_empty() {
+        let (src, link) = read_source(&t.secret, qr)?;
         t.secret = src.secret;
         if link {
             // i parametri del codice sono quelli del link; emittente e account si possono correggere
@@ -150,9 +228,9 @@ fn decode_key(key: &str) -> Zeroizing<Vec<u8>> {
 }
 
 /// Chiave e parametri da un QR o dal testo; `true` se vengono da un link.
-fn read_source(text: &str, qr_path: Option<&str>) -> Res<(Totp, bool)> {
-    if let Some(path) = qr_path {
-        return Ok((parse_link(&read_qr(Path::new(path))?)?, true));
+fn read_source(text: &str, qr: Option<&str>) -> Res<(Totp, bool)> {
+    if let Some(link) = qr {
+        return Ok((parse_link(link)?, true));
     }
     let text = text.trim();
     if text.len() > MAX_TEXT {
@@ -212,7 +290,8 @@ fn clean(s: &str) -> String {
 }
 
 /// Testo del QR otpauth nell'immagine PNG o JPEG.
-fn read_qr(path: &Path) -> Res<Zeroizing<String>> {
+fn read_qr(path: &Path, budget: Duration) -> Res<Zeroizing<String>> {
+    let deadline = Instant::now() + budget;
     if !std::fs::metadata(path).map_err(err)?.is_file() {
         return Err("il percorso non è un file".into());
     }
@@ -222,10 +301,64 @@ fn read_qr(path: &Path) -> Res<Zeroizing<String>> {
         return Err("l'immagine è troppo grande (massimo 10 MB)".into());
     }
     // un'immagine costruita apposta non deve far cadere l'app per un difetto delle librerie
-    std::panic::catch_unwind(|| decode_qr(&bytes)).unwrap_or_else(|_| Err("immagine non leggibile".into()))
+    std::panic::catch_unwind(|| decode_qr(&bytes, deadline))
+        .unwrap_or_else(|p| Err(if p.is::<OutOfTime>() { TOO_SLOW } else { "immagine non leggibile" }.into()))
 }
 
-fn decode_qr(bytes: &[u8]) -> Res<Zeroizing<String>> {
+struct OutOfTime;
+
+/// Immagine per `rqrr` che ne interrompe la ricerca alla scadenza: la libreria non ha un modo
+/// per farlo, ma legge e copia l'immagine di continuo. `resume_unwind` non passa dal panic hook.
+struct Timed {
+    img: image::GrayImage,
+    deadline: Instant,
+    reads: Cell<u32>,
+}
+
+impl Timed {
+    fn check(&self) {
+        if Instant::now() > self.deadline {
+            std::panic::resume_unwind(Box::new(OutOfTime));
+        }
+    }
+}
+
+impl Clone for Timed {
+    fn clone(&self) -> Self {
+        self.check();
+        Self { img: self.img.clone(), deadline: self.deadline, reads: Cell::new(0) }
+    }
+}
+
+impl image::GenericImageView for Timed {
+    type Pixel = image::Luma<u8>;
+    fn dimensions(&self) -> (u32, u32) {
+        self.img.dimensions()
+    }
+    fn get_pixel(&self, x: u32, y: u32) -> image::Luma<u8> {
+        // l'orologio costa più della lettura: si guarda una volta ogni 4096
+        let n = self.reads.get().wrapping_add(1);
+        self.reads.set(n);
+        if n % 4096 == 0 {
+            self.check();
+        }
+        *self.img.get_pixel(x, y)
+    }
+}
+
+impl image::GenericImage for Timed {
+    fn get_pixel_mut(&mut self, x: u32, y: u32) -> &mut image::Luma<u8> {
+        self.img.get_pixel_mut(x, y)
+    }
+    fn put_pixel(&mut self, x: u32, y: u32, pixel: image::Luma<u8>) {
+        self.img.put_pixel(x, y, pixel);
+    }
+    fn blend_pixel(&mut self, x: u32, y: u32, pixel: image::Luma<u8>) {
+        self.img.put_pixel(x, y, pixel);
+    }
+}
+
+fn decode_qr(bytes: &[u8], deadline: Instant) -> Res<Zeroizing<String>> {
     let bad = |_| "immagine non leggibile: servono file PNG o JPEG".to_string();
     let reader = || image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(err);
     let (w, h) = reader()?.into_dimensions().map_err(bad)?;
@@ -238,13 +371,39 @@ fn decode_qr(bytes: &[u8]) -> Res<Zeroizing<String>> {
     reader.limits(limits);
     let img = reader.decode().map_err(bad)?.into_luma_alpha8();
     // sfondo trasparente = bianco
-    let mut grid = rqrr::PreparedImage::prepare_from_greyscale(w as usize, h as usize, |x, y| {
-        let [l, a] = img.get_pixel(x as u32, y as u32).0.map(u16::from);
-        ((l * a + 255 * (255 - a)) / 255) as u8
+    let img = image::GrayImage::from_fn(w, h, |x, y| {
+        let [l, a] = img.get_pixel(x, y).0.map(u16::from);
+        image::Luma([((l * a + 255 * (255 - a)) / 255) as u8])
     });
+    let side = w.max(h);
+    if side <= SEARCH_SIDE {
+        return search(img, deadline);
+    }
+    // prima l'immagine ridotta (QR grande), poi riquadri a piena risoluzione sovrapposti per
+    // metà (QR piccolo in una schermata grande)
+    let fit = |n: u32| (n * SEARCH_SIDE / side).max(1);
+    let mut found = search(image::imageops::thumbnail(&img, fit(w), fit(h)), deadline);
+    let half = SEARCH_SIDE / 2;
+    for y in (0..h.saturating_sub(half).max(1)).step_by(half as usize) {
+        for x in (0..w.saturating_sub(half).max(1)).step_by(half as usize) {
+            if found.is_ok() {
+                return found;
+            }
+            let tile = image::imageops::crop_imm(&img, x, y, SEARCH_SIDE, SEARCH_SIDE).to_image();
+            // l'errore da mostrare è il più preciso: «non è di un codice 2FA» batte «nessun QR»
+            found = search(tile, deadline).map_err(|e| if e == NO_QR { found.unwrap_err() } else { e });
+        }
+    }
+    found
+}
+
+const NO_QR: &str = "nessun QR leggibile nell'immagine: se c'è, ritagliala intorno al codice";
+
+fn search(img: image::GrayImage, deadline: Instant) -> Res<Zeroizing<String>> {
+    let mut grid = rqrr::PreparedImage::prepare(Timed { img, deadline, reads: Cell::new(0) });
     let texts: Vec<_> = grid.detect_grids().iter().filter_map(|g| g.decode().ok()).map(|(_, t)| Zeroizing::new(t)).collect();
     if texts.is_empty() {
-        return Err("nessun QR leggibile nell'immagine".into());
+        return Err(NO_QR.into());
     }
     texts
         .into_iter()
@@ -349,7 +508,7 @@ mod tests {
         let t = it.totp.unwrap();
         assert_eq!((t.secret.as_str(), t.digits, t.issuer.as_str(), t.account.as_str()), (KEY, 8, "Acme Srl", "mio"));
         let mut it = voce("");
-        prepare(&mut it, Some(qr_file("qr.png").to_str().unwrap())).unwrap();
+        prepare(&mut it, Some(LINK)).unwrap();
         assert_eq!(it.totp.unwrap().secret, KEY);
         // nessuna chiave nuova: la mette il vault
         let mut it = voce("  ");
@@ -362,16 +521,16 @@ mod tests {
     #[test]
     fn qr_images() {
         for f in ["qr.png", "qr-trasparente.png", "qr.jpg"] {
-            assert_eq!(*read_qr(&qr_file(f)).unwrap(), LINK, "{f}");
+            assert_eq!(*read_qr(&qr_file(f), SEARCH_BUDGET).unwrap(), LINK, "{f}");
         }
-        assert!(read_qr(&qr_file("qr-altro.png")).unwrap_err().contains("non è di un codice 2FA"));
+        assert!(read_qr(&qr_file("qr-altro.png"), SEARCH_BUDGET).unwrap_err().contains("non è di un codice 2FA"));
 
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("x.png");
         let good = std::fs::read(qr_file("qr.png")).unwrap();
         let refused = |bytes: &[u8]| {
             std::fs::write(&p, bytes).unwrap();
-            read_qr(&p).unwrap_err()
+            read_qr(&p, SEARCH_BUDGET).unwrap_err()
         };
         refused(b"");
         refused(b"non sono un'immagine");
@@ -386,7 +545,78 @@ mod tests {
         let mut white = Vec::new();
         image::GrayImage::from_pixel(64, 64, image::Luma([255])).write_to(&mut Cursor::new(&mut white), image::ImageFormat::Png).unwrap();
         assert!(refused(&white).contains("nessun QR"));
-        assert!(read_qr(dir.path()).is_err() && read_qr(&dir.path().join("manca.png")).is_err());
+        assert!(read_qr(dir.path(), SEARCH_BUDGET).is_err() && read_qr(&dir.path().join("manca.png"), SEARCH_BUDGET).is_err());
+    }
+
+    /// Schermata grande con il QR in un angolo: dopo la riduzione non si leggerebbe, a piena risoluzione sì.
+    #[test]
+    fn qr_in_a_large_screenshot() {
+        let qr = image::open(qr_file("qr.png")).unwrap().into_luma8();
+        let mut shot = image::GrayImage::from_pixel(2560, 1440, image::Luma([230]));
+        image::imageops::replace(&mut shot, &qr, 1900, 700);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.png");
+        shot.save(&p).unwrap();
+        assert_eq!(*read_qr(&p, Duration::from_secs(60)).unwrap(), LINK);
+    }
+
+    /// Migliaia di mirini senza un QR: senza limiti la ricerca dura minuti. Il tempo a
+    /// disposizione è corto apposta: si misura che il lavoro si fermi, non che l'attesa scada.
+    #[test]
+    fn hostile_finder_patterns_stop_the_work() {
+        let finder = |x: u32, y: u32| {
+            let (x, y) = (x / 3 % 8, y / 3 % 8);
+            let ring = x.max(y) == 6 || x.min(y) == 0;
+            x < 7 && y < 7 && (ring || ((2..5).contains(&x) && (2..5).contains(&y)))
+        };
+        let img = image::GrayImage::from_fn(1000, 1000, |x, y| image::Luma([if finder(x, y) { 0 } else { 255 }]));
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("m.png");
+        img.save(&p).unwrap();
+        let start = Instant::now();
+        assert_eq!(read_qr(&p, Duration::from_secs(1)).unwrap_err(), TOO_SLOW);
+        assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+    }
+
+    /// Scaduta l'attesa, il permesso resta al lavoro ancora in corso finché non finisce.
+    #[tokio::test]
+    async fn timed_out_work_keeps_its_permit() {
+        let gate = Arc::default();
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let short = Duration::from_millis(50);
+        assert!(one_at_a_time(&gate, short, move || wait.recv().map_err(err)).await.is_err());
+        assert!(gate.try_lock().is_err());
+        assert!(one_at_a_time(&gate, short, || -> Res<()> { panic!("non deve partire") }).await.is_err());
+        done.send(()).unwrap();
+        assert_eq!(one_at_a_time(&gate, Duration::from_secs(10), || Ok(7)).await, Ok(7));
+    }
+
+    #[tokio::test]
+    async fn saving_uses_only_the_previewed_qr() {
+        let state = AppState::default();
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("qr.png");
+        std::fs::copy(qr_file("qr.png"), &p).unwrap();
+        let path = p.to_str().unwrap();
+        // finestra e vault si controllano prima di toccare il file
+        assert_eq!(qr_for_save("main", &state, "non-esiste").await.unwrap_err(), "vault bloccato");
+        assert!(qr_for_save("term-0190", &state, "non-esiste").await.unwrap_err().contains("finestra principale"));
+        *state.vault.lock().unwrap() = Some(opskey_vault::Vault::create(&dir.path().join("v"), "password di prova lunga").unwrap());
+
+        assert!(qr_for_save("main", &state, path).await.unwrap_err().contains("leggila di nuovo"), "mai visto in anteprima");
+        let shown = inspect("main", &state, "", Some(path.into())).await.unwrap();
+        assert!(!shown.weak && !serde_json::to_string(&shown).unwrap().contains(&KEY[..8]));
+        assert_eq!(shown.link.unwrap().digits, 8);
+        assert_eq!(*qr_for_save("main", &state, path).await.unwrap(), LINK);
+
+        // stessa posizione, altro contenuto
+        state.qr.seen.lock().unwrap().as_mut().unwrap().1 ^= 1;
+        assert!(qr_for_save("main", &state, path).await.unwrap_err().contains("leggila di nuovo"));
+
+        // chiavi corte: avviso, non rifiuto
+        assert!(inspect("main", &state, "JBSWY3DP", None).await.unwrap().weak);
+        assert!(!inspect("main", &state, "JBSWY3DPEHPK3PXP", None).await.unwrap().weak);
+        prepare(&mut voce("JBSWY3DP"), None).unwrap();
     }
 
     fn crc32(data: &[u8]) -> u32 {

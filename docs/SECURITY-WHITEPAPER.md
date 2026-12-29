@@ -221,7 +221,9 @@ aprendo la voce: il backend restituisce solo il codice corrente, i secondi
 rimasti e il periodo (`totp_code`), a vault aperto e solo alla finestra
 principale. Una chiave nuova si può solo scrivere al posto della vecchia. Le
 immagini dei QR si leggono nel backend: solo PNG e JPEG, al più 10 MB e 25
-megapixel, controllati prima della decodifica.
+megapixel, controllati prima della decodifica. La ricerca del codice si
+interrompe dopo 3 secondi e se ne fa una alla volta. Il salvataggio rilegge il
+file e rifiuta se il QR non è più quello mostrato in anteprima.
 
 ## 5. SSH, tunnel, kubeconfig
 
