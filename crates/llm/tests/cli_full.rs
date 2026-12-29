@@ -1,4 +1,4 @@
-//! Chat con accesso completo contro una CLI finta. Questo eseguibile è sia il test sia la
+//! Chat tramite la CLI, con e senza accesso completo, contro una CLI finta. Questo eseguibile è sia il test sia la
 //! CLI: si copia come `claude` in una cartella temporanea messa nel PATH, e avviato con `-p`
 //! si comporta da `claude` (per questo `harness = false`).
 //!
@@ -30,6 +30,9 @@ fn fake_cli(args: &[String]) {
     std::io::stdin().read_to_string(&mut prompt).unwrap();
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open("avvii.txt").unwrap();
     writeln!(log, "{}|{}|{}", args.join("\u{1f}").replace('\n', " "), std::env::var("ANTHROPIC_API_KEY").is_ok(), prompt.replace('\n', " ")).unwrap();
+    if args.contains(&"json".to_owned()) {
+        return println!(r#"{{"type":"result","subtype":"success","is_error":false,"result":"solo testo"}}"#);
+    }
     println!("{INIT}");
     if !args.contains(&"--allowedTools".to_owned()) {
         std::thread::sleep(Duration::from_secs(60)); // l'avvio a vuoto deve essere fermato da fuori
@@ -130,6 +133,15 @@ async fn tests() {
         assert_eq!(r[1], "false", "variabile da togliere arrivata alla CLI");
     }
     assert!(runs[1][2].contains("DOMANDA") && runs[1][2].contains("CONTESTO-RISERVATO"));
+
+    // chat senza strumenti: negli argomenti solo testo fisso, contesto e domanda su stdin
+    let r = opskey_llm::chat(&c, "CONTESTO-RISERVATO", &ask("DOMANDA")).await;
+    assert_eq!(r.as_deref(), Ok("solo testo"));
+    let log = std::fs::read_to_string(cwd.join("avvii.txt")).unwrap();
+    let run: Vec<&str> = log.lines().last().unwrap().splitn(3, '|').collect();
+    assert!(run[0].contains("--tools\u{1f}\u{1f}") && !run[0].contains("--allowedTools"));
+    assert!(!run[0].contains("DOMANDA") && !run[0].contains("CONTESTO-RISERVATO"), "{log}");
+    assert!(run[2].contains("DOMANDA") && run[2].contains("CONTESTO-RISERVATO"));
 
     // inattività: errore, e muore anche il processo avviato dalla CLI
     let r = chat_full_access(&c, &access(Duration::from_secs(3)), "", &ask("BLOCCATI"), |_| {}).await;

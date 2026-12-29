@@ -270,6 +270,9 @@ fn cli_program(cfg: &ProviderConfig) -> Result<(PathBuf, &str), LlmError> {
 /// Risposta Markdown alla conversazione; `context` viene da [`chat::context_block`].
 pub async fn chat(cfg: &ProviderConfig, context: &str, messages: &[ChatMessage]) -> Result<String, LlmError> {
     let history = chat::cap_history(messages)?;
+    if cfg.kind == ProviderKind::ClaudeCli {
+        return complete(cfg, chat::SYSTEM_PROMPT, &chat::cli_prompt(context, &history)).await;
+    }
     complete_messages(cfg, &chat::system_prompt(context), &history).await
 }
 

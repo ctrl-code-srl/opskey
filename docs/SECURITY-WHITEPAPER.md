@@ -260,7 +260,8 @@ Il contenuto del file è leggibile da qualsiasi processo che giri con l'utente
 OpenAI o compatibile (solo `https`, `http` solo su loopback) e la CLI `claude`
 installata dall'utente (di norma avviata senza server MCP e senza strumenti, salvo
 la sola `WebSearch` per l'approfondimento di un componente, in una cartella neutra,
-con il prompt su stdin; eccezione: l'accesso completo, sotto). Locale = nessun dato lascia il
+con il prompt e il contesto della chat su stdin e solo testo fisso negli argomenti,
+che l'elenco dei processi mostra; eccezione: l'accesso completo, sotto). Locale = nessun dato lascia il
 dispositivo; gli altri sono "cloud" per il codice.
 
 **Consenso.** Un provider non locale è rifiutato dal backend senza il consenso
