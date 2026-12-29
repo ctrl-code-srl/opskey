@@ -231,8 +231,9 @@ fn full_args(model: &str, effort: Option<Effort>, denied: &[String], servers: Op
 /// Windows, `//home/…/**` su Unix. Un percorso non esprimibile è un errore, non un divieto mancante.
 fn deny_rules(dir: &Path) -> Result<Vec<String>, LlmError> {
     let mut paths = BTreeSet::from([dir.to_path_buf()]);
-    // cartella raggiunta da un collegamento: si vieta anche il percorso reale
-    paths.extend(std::fs::canonicalize(dir));
+    // Cartella raggiunta da un collegamento: si vieta anche il percorso reale. Se non esiste
+    // ancora (kubeconfig) lo si ricava dal primo antenato che c'è.
+    paths.extend(dir.ancestors().find_map(|a| Some(a.canonicalize().ok()?.join(dir.strip_prefix(a).ok()?))));
     let mut roots = BTreeSet::new();
     for p in paths {
         roots.insert(p.to_str().and_then(|p| absolute_pattern(p, cfg!(windows))).ok_or(LlmError::InvalidConfig {
@@ -390,6 +391,21 @@ mod tests {
         assert_eq!(win(r"\\?\UNC\server\share"), None);
         assert_eq!(absolute_pattern("/home/a/.local/share/x", false).as_deref(), Some("//home/a/.local/share/x"));
         assert_eq!(absolute_pattern("relativa", false), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deny_rules_follow_links_even_before_the_dir_exists() {
+        let tmp = std::env::temp_dir().canonicalize().unwrap().join(format!("opskey-link-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("vera")).unwrap();
+        std::os::unix::fs::symlink(tmp.join("vera"), tmp.join("link")).unwrap();
+        for sub in ["link", "link/manca/ancora"] {
+            let rules = deny_rules(&tmp.join(sub)).unwrap();
+            for p in [tmp.join(sub), tmp.join(sub.replace("link", "vera"))] {
+                assert!(rules.contains(&format!("Read(/{}/**)", p.display())), "{rules:?}");
+            }
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]
