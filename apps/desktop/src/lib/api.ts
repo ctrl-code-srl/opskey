@@ -336,6 +336,13 @@ export interface Totp {
   account: string;
   credential_id: string | null;
 }
+/** Specchio di `Inspected` in `src-tauri/src/totp.rs`: mai la chiave. */
+export interface TotpInspected {
+  /** Parametri del link o del QR; null per una chiave da sola. */
+  link: Totp | null;
+  /** Chiave sotto gli 80 bit. */
+  weak: boolean;
+}
 /** Specchio di `Code` in `src-tauri/src/totp.rs`. */
 export interface TotpCode {
   code: string;
@@ -416,8 +423,8 @@ export const api = {
   /** `qrPath`: immagine del QR da cui il backend legge la chiave di un codice 2FA. */
   itemSave: (item: Item, qrPath: string | null = null) => invoke<Item>("item_save", { item, qrPath }),
   totpCode: (id: string) => invoke<TotpCode>("totp_code", { id }),
-  /** Controlla chiave, link o QR; dà i parametri del link (mai la chiave), null per una chiave da sola. */
-  totpInspect: (text: string, qrPath: string | null) => invoke<Totp | null>("totp_inspect", { text, qrPath }),
+  /** Controlla chiave, link o QR senza salvare; il QR che si salva deve essere passato di qui. */
+  totpInspect: (text: string, qrPath: string | null) => invoke<TotpInspected>("totp_inspect", { text, qrPath }),
   itemDelete: (id: string) => invoke<void>("item_delete", { id }),
   itemDuplicate: (id: string) => invoke<Item>("item_duplicate", { id }),
   // true: con `app.run` distingue il successo dall'errore (che dà undefined)

@@ -3,9 +3,10 @@ import { save as saveDialog, ask, open as openDialog } from "@tauri-apps/plugin-
 import { Boxes, Copy, Download, GripVertical, Eye, FolderOpen, KeyRound, Loader2, Network, Pencil, Play, Plus, Square, SquareTerminal, Trash2, X } from "lucide-vue-next";
 import { computed, defineAsyncComponent, nextTick, onUnmounted, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
-import { api, blankItem, type Item, type ItemKind, type SshKey, type TunnelDef } from "@/lib/api";
+import { api, blankItem, type Item, type ItemKind, type SshKey, type TotpInspected, type TunnelDef } from "@/lib/api";
 import { copy } from "@/lib/clipboard";
 import { daysSince, nodePath, osStale, secretExpired } from "@/lib/search";
+import { totpPreview } from "@/lib/totp";
 import { useApp } from "@/stores/app";
 import { kindInfo } from "./icons";
 import KeyImport from "./KeyImport.vue";
@@ -35,6 +36,9 @@ const fileText = ref<string | null>(null);
 const showKube = ref(false);
 // immagine del QR scelta per una voce 2FA: la legge il backend al salvataggio
 const qrPath = ref<string | null>(null);
+// esito del controllo della chiave, del link o del QR nel modulo
+const checked = ref<TotpInspected | null>(null);
+const checking = ref(false);
 
 watch(
   () => [props.id, props.newKind] as const,
@@ -43,7 +47,7 @@ watch(
     preview.value = "";
     fileText.value = null;
     showKube.value = false;
-    qrPath.value = null;
+    clearNewKey();
     const it = id ? await app.run(api.itemGet(id)) : kind ? blankItem(kind, app.scope) : null;
     if (!it) return;
     item.value = it;
@@ -78,18 +82,20 @@ const splitTags = (s: string) =>
     .filter(Boolean);
 
 async function save() {
-  if (!item.value) return;
+  const it = item.value;
+  if (!it) return;
   busy.value = true;
-  const srv = item.value.server;
+  const srv = it.server;
   // un campo porta vuoto vale "" con v-model.number: 0 fa arrivare il messaggio di validazione del backend invece di un errore serde
   const port = (n: unknown) => (typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 65535 ? n : 0);
   const server = srv && { ...srv, tunnels: srv.tunnels.map((t) => ({ ...t, local_port: port(t.local_port), remote_port: port(t.remote_port) })) };
-  const t = item.value.totp;
+  const t = it.totp;
   const totp = t && { ...t, period: Number.isInteger(t.period) && t.period > 0 && t.period < 2 ** 32 ? t.period : 0 };
-  const saved = await app.saveItem({ ...item.value, server, ...(totp && { totp }), tags: splitTags(tagText.value) }, qrPath.value);
+  const saved = await app.saveItem({ ...it, title: shownTotp.value?.title || it.title, server, ...(totp && { totp }), tags: splitTags(tagText.value) }, qrPath.value);
   busy.value = false;
-  if (saved) {
-    qrPath.value = null;
+  // leggere un QR può richiedere secondi: intanto l'utente può aver aperto un'altra voce
+  if (saved && item.value === it) {
+    clearNewKey();
     item.value = saved;
     original.value = JSON.stringify(saved);
     tagText.value = saved.tags.join(", ");
@@ -214,24 +220,32 @@ function connect(kind: "ssh" | "sftp") {
 const credentials = computed(() => app.items.filter((i) => i.kind === "credential"));
 const linkedTotp = computed(() => app.items.filter((i) => item.value?.id && i.totp?.credential_id === item.value.id));
 const fromLink = computed(() => !!qrPath.value || !!item.value?.totp?.secret.includes(":"));
+const shownTotp = computed(() => item.value?.totp && totpPreview(item.value.totp, item.value.title, checked.value?.link ?? null));
+let checkSeq = 0;
+/** Dimentica QR e anteprima, e scarta un controllo ancora in corso. */
+function clearNewKey() {
+  checkSeq++;
+  qrPath.value = null;
+  checked.value = null;
+  checking.value = false;
+}
 async function inspectTotp(path: string | null) {
   const it = item.value;
+  clearNewKey();
   if (!it?.totp || (!path && !it.totp.secret.trim())) return false;
+  const seq = checkSeq;
+  checking.value = true;
   const found = await app.run(api.totpInspect(path ? "" : it.totp.secret, path));
-  if (found === undefined || item.value !== it) return false;
-  if (found) {
-    Object.assign(it.totp, { algorithm: found.algorithm, digits: found.digits, period: found.period });
-    it.totp.issuer ||= found.issuer;
-    it.totp.account ||= found.account;
-    it.title ||= found.issuer || found.account;
-  }
-  return true;
+  if (seq !== checkSeq) return false;
+  checking.value = false;
+  checked.value = found ?? null;
+  return !!found;
 }
 async function pickQr() {
   const p = await openDialog({ multiple: false, directory: false, title: "Immagine del QR", filters: [{ name: "Immagini", extensions: ["png", "jpg", "jpeg"] }] });
-  if (!p || !(await inspectTotp(p))) return;
-  qrPath.value = p;
-  item.value!.totp!.secret = "";
+  if (!p || !item.value?.totp) return;
+  item.value.totp.secret = "";
+  if (await inspectTotp(p)) qrPath.value = p;
 }
 
 // --- kubeconfig: i nomi dei contesti li ricava il backend, il YAML non esce dal vault per il terminale
@@ -307,7 +321,7 @@ function blockLinks(e: MouseEvent) {
     <form class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4" @submit.prevent="save">
       <div>
         <label class="label" for="it-title">Titolo</label>
-        <input id="it-title" v-model="item.title" class="input text-[15px] font-medium" :autofocus="!item.id" />
+        <input id="it-title" v-model="item.title" class="input text-[15px] font-medium" :placeholder="shownTotp?.title" :autofocus="!item.id" />
       </div>
       <div class="grid grid-cols-2 gap-3">
         <div>
@@ -373,29 +387,32 @@ function blockLinks(e: MouseEvent) {
             secret
             mono
             :placeholder="item.id ? 'Vuoto: resta la chiave salvata' : 'JBSW Y3DP … oppure otpauth://totp/…'"
-            @input="qrPath = null"
+            @input="clearNewKey"
             @change="inspectTotp(null)"
           />
-          <p v-if="qrPath" class="mt-1 flex items-center gap-1 text-[12px] text-muted-foreground">
+          <p v-if="checking" role="status" class="mt-1 flex items-center gap-1 text-[12px] text-muted-foreground"><Loader2 class="size-3.5 animate-spin" /> Controllo della chiave…</p>
+          <p v-else-if="qrPath" class="mt-1 flex items-center gap-1 text-[12px] text-muted-foreground">
             Chiave dal QR in {{ qrPath.split(/[\\/]/).pop() }}: salva per usarla.
-            <Button type="button" variant="ghost" size="icon-xs" title="Non usare il QR" @click="qrPath = null"><X /></Button>
+            <Button type="button" variant="ghost" size="icon-xs" title="Non usare il QR" @click="clearNewKey"><X /></Button>
           </p>
           <p v-else-if="item.id" class="mt-1 text-[11px] text-subtle-foreground">La chiave salvata resta nel vault e non si può rileggere da qui.</p>
+          <p v-if="checked?.weak" role="status" class="mt-1 text-[12px] text-warning">Chiave corta (meno di 80 bit): è più facile da indovinare. Se il servizio lo permette, creane una nuova.</p>
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="label" for="tp-issuer">Emittente</label>
-            <input id="tp-issuer" v-model="item.totp.issuer" class="input" />
+            <input id="tp-issuer" v-model="item.totp.issuer" class="input" :placeholder="shownTotp?.issuer" />
           </div>
           <div>
             <label class="label" for="tp-account">Account</label>
-            <input id="tp-account" v-model="item.totp.account" class="input" />
+            <input id="tp-account" v-model="item.totp.account" class="input" :placeholder="shownTotp?.account" />
           </div>
         </div>
         <div class="grid grid-cols-3 gap-3">
           <div>
             <label class="label" for="tp-algo">Algoritmo</label>
-            <select id="tp-algo" v-model="item.totp.algorithm" class="input" :disabled="fromLink">
+            <select v-if="fromLink" id="tp-algo" :value="shownTotp?.algorithm" class="input" disabled><option :value="shownTotp?.algorithm">{{ shownTotp?.algorithm.toUpperCase() }}</option></select>
+            <select v-else id="tp-algo" v-model="item.totp.algorithm" class="input">
               <option value="sha1">SHA1</option>
               <option value="sha256">SHA256</option>
               <option value="sha512">SHA512</option>
@@ -403,13 +420,15 @@ function blockLinks(e: MouseEvent) {
           </div>
           <div>
             <label class="label" for="tp-digits">Cifre</label>
-            <select id="tp-digits" v-model="item.totp.digits" class="input" :disabled="fromLink">
+            <select v-if="fromLink" id="tp-digits" :value="shownTotp?.digits" class="input" disabled><option :value="shownTotp?.digits">{{ shownTotp?.digits }}</option></select>
+            <select v-else id="tp-digits" v-model="item.totp.digits" class="input">
               <option v-for="n in [6, 7, 8]" :key="n" :value="n">{{ n }}</option>
             </select>
           </div>
           <div>
             <label class="label" for="tp-period">Periodo (secondi)</label>
-            <input id="tp-period" v-model.number="item.totp.period" type="number" min="10" max="300" class="input" :disabled="fromLink" />
+            <input v-if="fromLink" id="tp-period" :value="shownTotp?.period" class="input" disabled />
+            <input v-else id="tp-period" v-model.number="item.totp.period" type="number" min="10" max="300" class="input" />
           </div>
         </div>
         <div>
@@ -652,7 +671,7 @@ function blockLinks(e: MouseEvent) {
 
       <div class="sticky bottom-0 flex items-center justify-end gap-2 border-t border-border bg-background py-3">
         <span v-if="dirty" class="mr-auto text-[12px] text-warning">Modifiche non salvate</span>
-        <Button type="submit" :disabled="busy || !item.title.trim() || (!dirty && !!item.id)">Salva</Button>
+        <Button type="submit" :disabled="busy || checking || !(shownTotp?.title || item.title.trim()) || (!dirty && !!item.id)"><Loader2 v-if="busy && qrPath" class="animate-spin" /> Salva</Button>
       </div>
     </form>
   </div>

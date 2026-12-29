@@ -4,7 +4,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import { api, type TotpCode } from "@/lib/api";
 import { copy } from "@/lib/clipboard";
-import { expiresAt, groupCode } from "@/lib/totp";
+import { expiresAt, groupCode, isStale } from "@/lib/totp";
 import { useApp } from "@/stores/app";
 
 /** Codice 2FA corrente: lo chiede al backend solo quando scade, il conto alla rovescia è locale. */
@@ -49,7 +49,7 @@ watch(
 
 const timer = setInterval(() => {
   now.value = Date.now();
-  if (current.value && now.value >= current.value.until) {
+  if (current.value && isStale(current.value.until, current.value.period, now.value)) {
     copied.value = false;
     load();
   }
