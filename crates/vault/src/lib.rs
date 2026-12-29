@@ -1013,6 +1013,17 @@ impl Vault {
                 node.folders.push(item.folder.clone()); // la cartella scritta a mano diventa esplicita
             }
         }
+        // prima dell'età dei segreti: una chiave 2FA non reinviata è quella salvata
+        let stored = self.data.items.iter().find(|i| i.id == item.id);
+        if item.totp.is_some() != (item.kind == ItemKind::Totp) || stored.is_some_and(|s| (s.kind == ItemKind::Totp) != (item.kind == ItemKind::Totp)) {
+            return Err(Error::Invalid("i dati del codice 2FA non corrispondono al tipo della voce".into()));
+        }
+        if let Some(t) = item.totp.as_mut().filter(|t| t.secret.is_empty()) {
+            t.secret = stored.and_then(|s| s.totp.as_ref()).map(|s| s.secret.clone()).unwrap_or_default();
+            if t.secret.is_empty() {
+                return Err(Error::Invalid("manca la chiave del codice 2FA".into()));
+            }
+        }
         item.updated_at = now();
         let has_secret = !item.secret_material().is_empty();
         if item.id.is_empty() {
@@ -1226,6 +1237,11 @@ impl Vault {
                 s.key_item_id = None;
             }
         }
+        for t in self.data.items.iter_mut().filter_map(|i| i.totp.as_mut()) {
+            if t.credential_id.as_deref() == Some(id) {
+                t.credential_id = None;
+            }
+        }
         self.save() // toglie anche voce e blob da disco
     }
 
@@ -1271,6 +1287,7 @@ impl Vault {
             updated_at: now(),
             secret_changed_at: 0,
             kube: None,
+            totp: None,
         };
         if let Some(n) = &item.node_id {
             self.node(n)?;

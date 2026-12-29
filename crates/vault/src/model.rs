@@ -97,6 +97,8 @@ pub enum ItemKind {
     File,
     /// Kubeconfig YAML, aperto in un terminale locale con `KUBECONFIG`.
     Kubeconfig,
+    /// Codice 2FA a tempo (TOTP, RFC 6238).
+    Totp,
 }
 
 /// Scansione in sola lettura di un server: inventario e mappa AI facoltativa.
@@ -365,6 +367,37 @@ pub struct Kubeconfig {
     pub contexts: Vec<String>,
     /// Voce `server` da usare come jump o tunnel verso l'API: preparato, non ancora usato.
     pub jump_server_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TotpAlgorithm {
+    #[default]
+    Sha1,
+    Sha256,
+    Sha512,
+}
+
+/// Generatore di codici di una voce `totp`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Totp {
+    /// Chiave in Base32 maiuscolo senza padding. Non lascia mai il backend: vuota verso
+    /// l'interfaccia, e vuota in un salvataggio vuol dire "tieni quella salvata".
+    pub secret: Secret,
+    pub algorithm: TotpAlgorithm,
+    pub digits: u8,
+    pub period: u32,
+    pub issuer: String,
+    pub account: String,
+    /// Voce `credential` di cui è il secondo fattore; può non esistere più.
+    pub credential_id: Option<String>,
+}
+
+impl Default for Totp {
+    fn default() -> Self {
+        Self { secret: Secret::default(), algorithm: TotpAlgorithm::Sha1, digits: 6, period: 30, issuer: String::new(), account: String::new(), credential_id: None }
+    }
 }
 
 /// Tunnel locale: `127.0.0.1:local_port` → `remote_host:remote_port` visto dal server.
@@ -727,6 +760,11 @@ pub struct Item {
     pub server: Option<Server>,
     #[serde(default)]
     pub kube: Option<Kubeconfig>,
+    /// Solo nelle voci `totp` (lo impone `save_item`): una versione che non conosce il tipo
+    /// lascia la voce com'è, mentre un campo ignoto su un tipo noto lo perderebbe. Assente dal
+    /// JSON delle altre voci, che così non cambia e non le fa riscrivere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp: Option<Totp>,
     /// Testo markdown (documenti) o note libere.
     #[serde(default)]
     pub content: Secret,
@@ -760,7 +798,15 @@ impl Item {
         if let Some(k) = it.kube.as_mut() {
             k.config.clear();
         }
-        it
+        it.without_totp_secret()
+    }
+
+    /// La voce come va all'interfaccia anche quando la si apre: la chiave 2FA non esce mai.
+    pub fn without_totp_secret(mut self) -> Item {
+        if let Some(t) = self.totp.as_mut() {
+            t.secret.clear();
+        }
+        self
     }
 
     /// Materiale segreto non vuoto, per capire se un salvataggio lo cambia.
@@ -769,7 +815,8 @@ impl Item {
         let key = self.key.iter().flat_map(|k| [k.private_key.as_str(), k.passphrase.as_str()]);
         let server = self.server.iter().map(|s| s.password.as_str());
         let kube = self.kube.iter().map(|k| k.config.as_str());
-        fields.chain(key).chain(server).chain(kube).filter(|v| !v.is_empty()).collect()
+        let totp = self.totp.iter().map(|t| t.secret.as_str());
+        fields.chain(key).chain(server).chain(kube).chain(totp).filter(|v| !v.is_empty()).collect()
     }
 }
 

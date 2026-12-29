@@ -20,6 +20,7 @@ fn item(kind: ItemKind, title: &str) -> Item {
         updated_at: 0,
         secret_changed_at: 0,
         kube: None,
+        totp: None,
     }
 }
 
@@ -2510,7 +2511,7 @@ fn register_of_an_unreadable_moved_server_is_kept() {
 
 /// Una voce di un tipo che questa versione non conosce, scritta da una più recente (JSON
 /// come lo scriverebbe, busta autentica).
-const FUTURE_KIND: &str = "totp";
+const FUTURE_KIND: &str = "tipo_futuro";
 
 fn write_future_item(dir: &Path, v: &Vault, id: &str, rev: u64) -> Vec<u8> {
     let plain = format!(
@@ -2577,4 +2578,86 @@ fn unknown_item_kind_from_outside_is_refused_untouched() {
     assert!(found.is_empty());
     assert_eq!(refused.len(), 1);
     assert_eq!(fs::read(&copy).unwrap(), raw);
+}
+
+// --- codici 2FA ---
+
+const TOTP_KEY: &str = "JBSWY3DPEHPK3PXP";
+
+fn totp(title: &str, credential: Option<&str>) -> Item {
+    let mut it = item(ItemKind::Totp, title);
+    it.totp = Some(Totp { secret: TOTP_KEY.into(), issuer: "Acme".into(), credential_id: credential.map(Into::into), ..Default::default() });
+    it
+}
+
+#[test]
+fn totp_secret_stays_in_the_backend_and_survives_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    assert!(v.save_item(Item { totp: Some(Totp::default()), ..item(ItemKind::Totp, "senza chiave") }).is_err());
+    let it = v.save_item(totp("mfa", None)).unwrap();
+    assert!(it.secret_changed_at > 0);
+    let shown = it.redacted();
+    assert!(!serde_json::to_string(&shown).unwrap().contains(TOTP_KEY) && !format!("{it:?}").contains(TOTP_KEY));
+    assert_eq!(shown.totp.as_ref().unwrap().issuer, "Acme");
+    assert!(v.search_content("jbswy3dpehpk3pxp").is_empty());
+
+    // il modulo rimanda la voce senza chiave: resta quella salvata, con la sua età
+    v.data.items[0].secret_changed_at = 7;
+    let edited = v.save_item(Item { title: "mfa 2".into(), ..shown.clone() }).unwrap();
+    assert_eq!((edited.totp.as_ref().unwrap().secret.as_str(), edited.secret_changed_at), (TOTP_KEY, 7));
+    let mut other = shown.clone();
+    other.totp.as_mut().unwrap().secret = "GEZDGNBVGY3TQOJQ".into();
+    assert!(v.save_item(other).unwrap().secret_changed_at > 7);
+    let copy = v.duplicate_item(&it.id).unwrap();
+    assert_eq!(copy.totp.unwrap().secret, "GEZDGNBVGY3TQOJQ");
+
+    // i dati 2FA non cambiano tipo e non stanno su altri tipi (una versione vecchia li perderebbe)
+    assert!(v.save_item(Item { kind: ItemKind::Credential, ..shown.clone() }).is_err());
+    assert!(v.save_item(Item { kind: ItemKind::Credential, totp: None, ..shown.clone() }).is_err());
+    assert!(v.save_item(Item { id: String::new(), kind: ItemKind::Credential, ..shown }).is_err());
+    drop(v);
+    assert!(!disk_contains(dir.path(), b"GEZDGNBVGY3TQOJQ"));
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    assert_eq!(v.item(&it.id).unwrap().totp.as_ref().unwrap().secret, "GEZDGNBVGY3TQOJQ");
+}
+
+#[test]
+fn totp_link_to_a_credential_can_dangle() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let cred = v.save_item(item(ItemKind::Credential, "db")).unwrap();
+    let linked = v.save_item(totp("mfa", Some(&cred.id))).unwrap();
+    let lost = v.save_item(totp("altrove", Some("credenziale-non-leggibile"))).unwrap();
+    v.delete_item(&cred.id).unwrap();
+    assert_eq!(v.item(&linked.id).unwrap().totp.as_ref().unwrap().credential_id, None);
+
+    // cambia collezione come ogni voce, e il riferimento che non si risolve resta
+    let n = v.save_node(node(None, NodeKind::Client, "Acme")).unwrap();
+    let col = v.create_collection(&n.id).unwrap();
+    v.save_item(Item { node_id: Some(n.id), ..lost.clone().redacted() }).unwrap();
+    drop(v);
+    let v = Vault::unlock(dir.path(), PW).unwrap();
+    assert!(v.open_warnings().is_empty());
+    assert_eq!(v.collection_of(&lost.id), Some(col.as_str()));
+    let t = v.item(&lost.id).unwrap().totp.clone().unwrap();
+    assert_eq!((t.secret.as_str(), t.credential_id.as_deref()), (TOTP_KEY, Some("credenziale-non-leggibile")));
+}
+
+/// Il campo nuovo non cambia il JSON delle voci esistenti: aprire e salvare un vault scritto
+/// prima dei codici 2FA non ne riscrive nessuna (altrimenti ogni `rev` salirebbe da sola).
+#[test]
+fn totp_field_does_not_rewrite_existing_items() {
+    assert!(!serde_json::to_string(&item(ItemKind::Credential, "c")).unwrap().contains("totp"));
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(dir.path(), PW).unwrap();
+    let c = v.save_item(item(ItemKind::Credential, "c")).unwrap();
+    let path = dir.path().join("entries").join(format!("{}.json", c.id));
+    let before = fs::read(&path).unwrap();
+    drop(v);
+    let mut v = Vault::unlock(dir.path(), PW).unwrap();
+    v.save_item(totp("mfa", Some(&c.id))).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let header: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("vault.json")).unwrap()).unwrap();
+    assert_eq!(header["version"], 4);
 }
