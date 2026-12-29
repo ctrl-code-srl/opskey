@@ -1111,7 +1111,7 @@ pub fn run() {
             tunnel_list,
             ai::ai_suggest,
             ai::ai_chat,
-            ai::ai_chat_stop,
+            ai::ai_chat_stop, ai::ai_chat_dir,
             ai::ai_full_access,
             ai::ai_full_access_set,
             ai::ai_command_dangerous,

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 use opskey_llm::{ChatMessage, Context, Effort, ProviderConfig, ProviderKind, Research, ResearchInput, Suggestion, ollama};
 use opskey_secscan::component::{Cves, sheet};
 use opskey_secscan::lifecycle::Lifecycle;
@@ -100,6 +100,8 @@ pub struct ChatContext {
     cwd: Option<String>,
     /// Id della sessione della scheda, per la cartella di lavoro dell'accesso completo.
     session: Option<String>,
+    /// Cartella di lavoro mostrata all'utente ([`ai_chat_dir`]): se non è più quella non parte nulla.
+    work_dir: Option<String>,
     /// Opt-in: ultime righe del terminale attivo.
     terminal_output: Option<String>,
     /// Opt-in: server della mappa attiva di cui includere inventario, alert e note.
@@ -194,6 +196,53 @@ pub fn ai_chat_stop(window: WebviewWindow, state: State<AppState>, request_id: S
     Ok(())
 }
 
+/// Cartelle vietate all'agente: dati dell'app (vault, id del dispositivo) e kubeconfig temporanei.
+fn denied_dirs<R: Runtime>(app: &AppHandle<R>) -> Res<[PathBuf; 2]> {
+    Ok([app.path().app_data_dir().map_err(err)?, crate::kube::dir()])
+}
+
+/// Cartella dell'agente senza un terminale locale. Nella cache e non fra i dati: su Linux e macOS
+/// `app_local_data_dir` è la cartella dati, che è vietata.
+fn neutral_dir<R: Runtime>(app: &AppHandle<R>) -> Res<PathBuf> {
+    Ok(app.path().app_cache_dir().map_err(err)?.join("claude-chat"))
+}
+
+fn is_denied(dir: &Path, denied: &[PathBuf]) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+    // il percorso reale di ciò che non esiste ancora non si conosce: si confronta anche com'è scritto
+    denied.iter().any(|d| dir.starts_with(d) || real(dir).starts_with(real(d)))
+}
+
+/// Cartella di lavoro dell'accesso completo: quella del terminale locale `session`, o la neutra.
+async fn work_dir(app: &AppHandle, state: &AppState, session: Option<&str>) -> Res<PathBuf> {
+    let denied = denied_dirs(app)?;
+    let source = session.and_then(|id| state.terms.lock().unwrap().get(id).and_then(|s| s.cwd_source()));
+    if let Some(source) = source {
+        if let Some(dir) = crate::term::resolve_cwd(source).await.filter(|d| !is_denied(d, &denied)) {
+            return Ok(dir);
+        }
+    }
+    let dir = neutral_dir(app)?;
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    if is_denied(&dir, &denied) {
+        return Err("la cartella di lavoro dell'assistente è dentro la cartella dati di OpsKey: apri un terminale locale altrove".into());
+    }
+    Ok(dir)
+}
+
+/// Cartella in cui lavorerebbe ora l'agente, da mostrare prima dell'invio.
+#[tauri::command]
+pub async fn ai_chat_dir(app: AppHandle, window: WebviewWindow, state: State<'_, AppState>, session: Option<String>) -> Res<String> {
+    main_only(window.label())?;
+    Ok(work_dir(&app, &state, session.as_deref()).await?.to_string_lossy().into_owned())
+}
+
+/// La cartella usata è quella che l'utente ha visto, o non parte nulla.
+fn confirm_dir(shown: Option<&str>, dir: &Path) -> Res<()> {
+    let now = dir.to_string_lossy();
+    if shown == Some(&*now) { Ok(()) } else { Err(format!("la cartella di lavoro è cambiata: ora è «{now}». Controllala e riprova")) }
+}
+
 async fn chat_reply(app: &AppHandle, state: &AppState, messages: Vec<ChatMessage>, context: ChatContext, on_activity: Channel<opskey_llm::Activity>) -> Res<String> {
     let cfg = config(app, state, Purpose::Agent)?;
     let infra = match &context.server_id {
@@ -203,10 +252,11 @@ async fn chat_reply(app: &AppHandle, state: &AppState, messages: Vec<ChatMessage
     let os = if context.os.trim().is_empty() && !context.shell.is_empty() && !context.shell.starts_with("ssh") { std::env::consts::OS.to_owned() } else { context.os };
     let block = opskey_llm::chat::context_block(&context.shell, &os, context.cwd.as_deref(), context.terminal_output.as_deref(), infra.as_ref());
     if cfg.kind == ProviderKind::ClaudeCli && full_access_flag(app)?.exists() {
-        let cwd = context.session.and_then(|id| state.terms.lock().unwrap().get(&id).and_then(|s| s.local_cwd())).filter(|p| p.is_dir());
+        let dir = work_dir(app, state, context.session.as_deref()).await?;
+        confirm_dir(context.work_dir.as_deref(), &dir)?;
         let access = opskey_llm::FullAccess {
-            cwd: cwd.as_deref().unwrap_or(&cfg.cli_workdir),
-            denied_dirs: &[app.path().app_data_dir().map_err(err)?, crate::kube::dir()],
+            cwd: &dir,
+            denied_dirs: &denied_dirs(app)?,
             servers: &state.mcp_servers,
             idle: opskey_llm::IDLE_TIMEOUT,
         };
@@ -512,6 +562,22 @@ mod tests {
         (0..100).for_each(|i| c.stop(format!("x{i}")));
         assert_eq!(c.early_stops.len(), MAX_EARLY_STOPS);
         assert!(c.start("x99").is_none());
+    }
+
+    /// Con i percorsi veri del sistema su cui gira il test (la CI copre i tre).
+    #[test]
+    fn neutral_dir_is_never_denied() {
+        let app = tauri::test::mock_app();
+        let denied = denied_dirs(app.handle()).unwrap();
+        assert!(!is_denied(&neutral_dir(app.handle()).unwrap(), &denied));
+        assert!(is_denied(&denied[0].join("vault"), &denied));
+    }
+
+    #[test]
+    fn only_the_shown_dir_is_used() {
+        assert!(confirm_dir(Some("/a/b"), Path::new("/a/b")).is_ok());
+        assert!(confirm_dir(None, Path::new("/a/b")).is_err());
+        assert!(confirm_dir(Some("/a"), Path::new("/a/b")).unwrap_err().contains("«/a/b»"));
     }
 
     #[test]

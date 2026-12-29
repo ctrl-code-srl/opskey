@@ -444,6 +444,8 @@ export const api = {
   aiChat: (messages: ChatMessage[], context: ChatContext, requestId: string, onActivity: Channel<AiActivity>) =>
     invoke<string>("ai_chat", { messages, context, requestId, onActivity }),
   aiChatStop: (requestId: string) => invoke<void>("ai_chat_stop", { requestId }),
+  /** Cartella in cui lavorerebbe ora l'agente con accesso completo. */
+  aiChatDir: (session?: string) => invoke<string>("ai_chat_dir", { session }),
   aiFullAccess: () => invoke<boolean>("ai_full_access"),
   /** Chiede conferma (dialogo del backend) e restituisce lo stato risultante. */
   aiFullAccessSet: (on: boolean) => invoke<boolean>("ai_full_access_set", { on }),
@@ -514,6 +516,8 @@ export interface ChatContext {
   cwd?: string | null;
   /** Sessione della scheda: il backend ne ricava la cartella di lavoro dell'accesso completo. */
   session?: string;
+  /** Cartella mostrata all'utente (`aiChatDir`): se nel frattempo è cambiata il backend rifiuta. */
+  work_dir?: string;
   terminal_output?: string | null;
   server_id?: string | null;
   include_hosts?: boolean;

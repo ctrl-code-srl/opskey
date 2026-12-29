@@ -45,6 +45,24 @@ fn process_cwd(pid: u32) -> Option<PathBuf> {
     String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix('n')).map(PathBuf::from)
 }
 
+/// Da dove si ricava la cartella di un terminale locale: su Windows è quella annunciata dalla
+/// shell, perché PowerShell non cambia la cartella del processo; altrove è quella del processo.
+#[cfg(windows)]
+pub type CwdSource = PathBuf;
+#[cfg(unix)]
+pub type CwdSource = u32;
+
+/// Cartella esistente indicata da `source`. Può avviare un programma (`lsof`) o toccare un disco
+/// lento: da chiamare senza lock.
+pub async fn resolve_cwd(source: CwdSource) -> Option<PathBuf> {
+    let find = move || {
+        #[cfg(unix)]
+        let source = process_cwd(source)?;
+        Some(source).filter(|p| p.is_dir())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), tokio::task::spawn_blocking(find)).await.ok()?.ok()?
+}
+
 pub enum Session {
     /// `_kube`: file per `KUBECONFIG`, cancellato quando la sessione viene rilasciata.
     Local { writer: Box<dyn Write + Send>, master: Box<dyn MasterPty + Send>, child: Box<dyn Child + Send + Sync>, out: Sink, _kube: Option<crate::kube::KubeFile> },
@@ -143,17 +161,15 @@ pub enum SshInput {
 }
 
 impl Session {
-    /// Cartella corrente di un terminale locale; che esista lo verifica il chiamante. Su Windows è
-    /// quella annunciata dalla shell, perché PowerShell non cambia la cartella del processo.
-    /// Mai per una sessione SSH: il suo percorso è remoto.
-    pub fn local_cwd(&self) -> Option<PathBuf> {
+    /// Per [`resolve_cwd`]. Mai per una sessione SSH: il suo percorso è remoto.
+    pub fn cwd_source(&self) -> Option<CwdSource> {
         #[cfg(windows)]
         let Self::Local { out, .. } = self else { return None };
         #[cfg(windows)]
         return out.lock().unwrap().cwd.clone();
         #[cfg(not(windows))]
         match self {
-            Self::Local { child, .. } => child.process_id().and_then(process_cwd),
+            Self::Local { child, .. } => child.process_id(),
             Self::Ssh(..) => None,
         }
     }
@@ -393,7 +409,7 @@ mod tests {
             // risposta alla posizione del cursore, che in app dà xterm.js
             s.write(b"\x1b[1;1R").unwrap();
             let start = std::time::Instant::now();
-            while !s.local_cwd().is_some_and(|c| c.is_dir()) {
+            while !s.cwd_source().is_some_and(|c| c.is_dir()) {
                 assert!(start.elapsed().as_secs() < 30, "{}", p.id);
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
@@ -414,7 +430,7 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let out = super::Output::new(tauri::ipc::Channel::new(|_| Ok(())));
         out.lock().unwrap().push(b"\x1b]9;9;C:\\\x07".to_vec());
-        assert_eq!(super::Session::Ssh(tx, out).local_cwd(), None);
+        assert_eq!(super::Session::Ssh(tx, out).cwd_source(), None);
     }
 
     #[test]

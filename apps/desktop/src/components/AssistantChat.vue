@@ -31,6 +31,7 @@ const error = ref("");
 const copied = ref("");
 const activities = ref<AiActivity[]>([]); // azioni dell'accesso completo, dell'ultima risposta
 const running = ref<{ id: string; tab: Tab } | null>(null);
+const workDir = ref(""); // dove lavorerebbe l'agente: la calcola il backend
 let token = 0; // ogni richiesta ha il suo; Esc lo incrementa e la risposta tardiva viene ignorata
 let lastCtx: ChatContext | null = null;
 const list = ref<HTMLElement>();
@@ -42,6 +43,14 @@ watch(() => props.tab.id, () => {
   error.value = "";
   withOutput.value = withInfra.value = withHosts.value = false;
 });
+const session = computed(() => (props.tab.kind === "local" ? app.sessions[props.tab.id] : undefined));
+let dirAsk = 0;
+async function refreshDir() {
+  const mine = ++dirAsk;
+  const dir = app.fullAccessActive ? await api.aiChatDir(session.value).catch(() => "") : "";
+  if (mine === dirAsk) workDir.value = dir;
+}
+watch(() => [app.fullAccessActive, props.tab.id, session.value], refreshDir, { immediate: true });
 watch(() => [thread.value.length, busy.value, error.value, activities.value.length], () => nextTick(() => list.value?.scrollTo({ top: list.value.scrollHeight })), { immediate: true });
 
 /** HTML della parte Markdown da `markdown_html` (HTML grezzo già reso come testo). */
@@ -67,7 +76,6 @@ async function send() {
     ctx.server_id = props.tab.target;
     ctx.include_hosts = withHosts.value;
   }
-  if (app.fullAccessActive && props.tab.kind === "local") ctx.session = app.sessions[props.tab.id];
   if (ctx.terminal_output && !(await confirmContextSend(provider, [`ultime righe dell'output del terminale "${props.tab.title}" (fino a 200)`]))) return;
   if (ctx.server_id && !(await confirmAiSend(provider, withHosts.value, { extra: ["alert di sicurezza (titolo, gravità, componente, porta, CVE)", "note della mappa AI"] }))) return;
   app.chats[props.tab.id] = [...thread.value, { role: "user", content: text }];
@@ -84,6 +92,7 @@ async function request(ctx: ChatContext) {
   onActivity.onmessage = (a) => mine === token && (activities.value = mergeActivity(activities.value, a));
   activities.value = [];
   running.value = { id: requestId, tab: props.tab };
+  if (app.fullAccessActive) Object.assign(ctx, { session: session.value, work_dir: workDir.value });
   lastCtx = ctx;
   busy.value = true;
   error.value = "";
@@ -98,6 +107,7 @@ async function request(ctx: ChatContext) {
     if (mine === token) {
       busy.value = false;
       running.value = null;
+      void refreshDir(); // se è cambiata, l'avviso mostra quella nuova prima di un altro invio
     }
   }
 }
@@ -231,7 +241,8 @@ function onKey(e: KeyboardEvent) {
     </div>
 
     <div v-if="app.fullAccessActive" class="flex items-center gap-2 border-t border-danger/40 bg-danger/10 px-3 py-1.5 text-[12px]" role="status">
-      <span class="min-w-0 flex-1"><strong>Accesso completo attivo.</strong> Claude può eseguire comandi e modificare file su questo computer senza chiedere.</span>
+      <span class="min-w-0 flex-1"><strong>Accesso completo attivo.</strong> Claude può eseguire comandi e modificare file su questo computer senza chiedere.
+        <span class="block break-all">Cartella di lavoro: <code>{{ workDir || "non disponibile" }}</code></span></span>
       <Button type="button" size="sm" variant="secondary" class="h-6 px-2 text-[12px]" title="Spegne l'accesso completo e interrompe la risposta in corso" @click="app.setFullAccess(false)">Spegni</Button>
     </div>
     <form class="space-y-2 border-t border-border p-3" @submit.prevent="send">
@@ -255,6 +266,7 @@ function onKey(e: KeyboardEvent) {
         maxlength="8000"
         aria-label="Messaggio all'assistente"
         :placeholder="isMap ? 'es. quali servizi esposti dovrei chiudere?' : 'es. perché questo comando fallisce?'"
+        @focus="refreshDir"
         @keydown="onKey"
       />
       <div class="flex items-center justify-between gap-2">
