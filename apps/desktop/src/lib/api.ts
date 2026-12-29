@@ -441,7 +441,12 @@ export const api = {
   aiSuggest: (shell: string, os: string, cwd: string | null, request: string) =>
     invoke<AiSuggestion>("ai_suggest", { shell, os, cwd, request }),
   /** Risposta Markdown; output del terminale e server della mappa solo su opt-in dell'utente. */
-  aiChat: (messages: ChatMessage[], context: ChatContext) => invoke<string>("ai_chat", { messages, context }),
+  aiChat: (messages: ChatMessage[], context: ChatContext, requestId: string, onActivity: Channel<AiActivity>) =>
+    invoke<string>("ai_chat", { messages, context, requestId, onActivity }),
+  aiChatStop: (requestId: string) => invoke<void>("ai_chat_stop", { requestId }),
+  aiFullAccess: () => invoke<boolean>("ai_full_access"),
+  /** Chiede conferma (dialogo del backend) e restituisce lo stato risultante. */
+  aiFullAccessSet: (on: boolean) => invoke<boolean>("ai_full_access_set", { on }),
   aiCommandDangerous: (command: string) => invoke<boolean>("ai_command_dangerous", { command }),
   aiTest: () => invoke<AiSuggestion>("ai_test"),
   aiKeysStatus: () => invoke<{ anthropic: boolean; openai: boolean }>("ai_keys_status"),
@@ -494,11 +499,21 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
 }
+/** Specchio di `Activity` in `crates/llm/src/cli_full.rs`; `is_error` nullo finché è in corso. */
+export interface AiActivity {
+  id: string;
+  tool: string;
+  target: string | null;
+  subagent: boolean;
+  is_error: boolean | null;
+}
 /** Specchio di `ChatContext` in `src-tauri/src/ai.rs`. */
 export interface ChatContext {
   shell: string;
   os: string;
   cwd?: string | null;
+  /** Sessione della scheda: il backend ne ricava la cartella di lavoro dell'accesso completo. */
+  session?: string;
   terminal_output?: string | null;
   server_id?: string | null;
   include_hosts?: boolean;

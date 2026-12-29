@@ -11,6 +11,40 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::mpsc::UnboundedSender;
 use zeroize::{Zeroize, Zeroizing};
 
+/// Solo percorsi assoluti su un disco: il testo arriva dal terminale, e controllare un
+/// percorso di rete (`\\server\…`) manderebbe le credenziali Windows a quel server.
+#[cfg(windows)]
+fn disk_path(p: &str) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    let path = PathBuf::from(p);
+    let disk = matches!(path.components().next(), Some(Component::Prefix(x)) if matches!(x.kind(), Prefix::Disk(_)));
+    (disk && path.is_absolute()).then_some(path)
+}
+
+/// Ultima cartella annunciata con OSC 9;9 (vedi [`announce_cwd`]) in `bytes`. Un annuncio
+/// ancora a metà non conta: vale il precedente.
+#[cfg(windows)]
+fn announced_cwd(bytes: &[u8]) -> Option<&str> {
+    const START: &[u8] = b"\x1b]9;9;";
+    let starts = bytes.windows(START.len()).enumerate().rev().filter(|(_, w)| *w == START);
+    let last = starts.map(|(i, _)| &bytes[i + START.len()..]).find_map(|rest| {
+        let end = rest.iter().position(|&b| b == 0x07 || b == 0x1b)?;
+        (rest[end] == 0x07 || rest.get(end + 1) == Some(&b'\\')).then_some(&rest[..end])
+    })?;
+    Some(std::str::from_utf8(last).unwrap_or_default().trim_matches('"'))
+}
+
+#[cfg(target_os = "linux")]
+fn process_cwd(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_cwd(pid: u32) -> Option<PathBuf> {
+    let out = std::process::Command::new("lsof").args(["-a", "-d", "cwd", "-Fn", "-p", &pid.to_string()]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix('n')).map(PathBuf::from)
+}
+
 pub enum Session {
     /// `_kube`: file per `KUBECONFIG`, cancellato quando la sessione viene rilasciata.
     Local { writer: Box<dyn Write + Send>, master: Box<dyn MasterPty + Send>, child: Box<dyn Child + Send + Sync>, out: Sink, _kube: Option<crate::kube::KubeFile> },
@@ -60,17 +94,33 @@ impl Tail {
 pub struct Output {
     ch: Option<Channel<InvokeResponseBody>>,
     tail: Tail,
+    /// Cartella annunciata dalla shell. Si legge qui e non nella webview: vale anche per un
+    /// terminale staccato e la coda rimandata all'attach non la riporta indietro.
+    #[cfg(windows)]
+    cwd: Option<PathBuf>,
 }
+
+/// Byte finali in cui cercare l'annuncio, oltre a quelli appena arrivati: può essere spezzato fra due letture.
+#[cfg(windows)]
+const ANNOUNCE_MAX: usize = 4096;
 
 impl Output {
     pub fn new(ch: Channel<InvokeResponseBody>) -> Sink {
-        Arc::new(Mutex::new(Output { ch: Some(ch), tail: Tail::default() }))
+        Arc::new(Mutex::new(Output { ch: Some(ch), tail: Tail::default(), #[cfg(windows)] cwd: None }))
     }
 
     /// Conserva e manda alla finestra collegata. Una finestra chiusa non ferma la sessione:
     /// l'uscita resta nella coda finché un'altra non si collega.
     pub fn push(&mut self, bytes: Vec<u8>) {
         self.tail.push(&bytes);
+        #[cfg(windows)]
+        {
+            let buf = &self.tail.buf;
+            if let Some(cwd) = announced_cwd(&buf[buf.len().saturating_sub(bytes.len() + ANNOUNCE_MAX)..]) {
+                // una cartella non ammessa (di rete) toglie la precedente, che non è più quella corrente
+                self.cwd = disk_path(cwd);
+            }
+        }
         if self.ch.as_ref().is_some_and(|ch| !send(ch, bytes)) {
             self.ch = None;
         }
@@ -90,6 +140,21 @@ pub enum SshInput {
 }
 
 impl Session {
+    /// Cartella corrente di un terminale locale; che esista lo verifica il chiamante. Su Windows è
+    /// quella annunciata dalla shell, perché PowerShell non cambia la cartella del processo.
+    /// Mai per una sessione SSH: il suo percorso è remoto.
+    pub fn local_cwd(&self) -> Option<PathBuf> {
+        #[cfg(windows)]
+        let Self::Local { out, .. } = self else { return None };
+        #[cfg(windows)]
+        return out.lock().unwrap().cwd.clone();
+        #[cfg(not(windows))]
+        match self {
+            Self::Local { child, .. } => child.process_id().and_then(process_cwd),
+            Self::Ssh(..) => None,
+        }
+    }
+
     pub fn write(&mut self, data: &[u8]) -> Result<(), String> {
         match self {
             Session::Local { writer, .. } => writer.write_all(data).and_then(|_| writer.flush()).map_err(|e| e.to_string()),
@@ -190,6 +255,21 @@ pub fn profiles() -> Vec<Profile> {
     out
 }
 
+/// Su Windows la cartella corrente della shell si sa solo dal prompt: lo si fa annunciare con
+/// OSC 9;9 (la sequenza di Windows Terminal), senza toccare i profili né l'aspetto del prompt.
+/// Serve come cartella di lavoro della chat con accesso completo.
+fn announce_cwd(shell: &str, cmd: &mut CommandBuilder) {
+    const POWERSHELL: &str = "$global:__opskey_prompt = $function:prompt; function global:prompt { \
+        $r = & $global:__opskey_prompt; $l = $ExecutionContext.SessionState.Path.CurrentLocation; \
+        if ($l.Provider.Name -eq 'FileSystem') { $r = [string][char]27 + ']9;9;' + $l.ProviderPath + [char]7 + $r }; $r }";
+    match shell {
+        "pwsh" | "powershell" => cmd.args(["-NoExit", "-Command", POWERSHELL]),
+        "cmd" => cmd.env("PROMPT", format!(r"$E]9;9;$P$E\{}", std::env::var("PROMPT").unwrap_or_else(|_| "$P$G".into()))),
+        "gitbash" => cmd.env("PROMPT_COMMAND", r#"printf '\033]9;9;%s\007' "$(pwd -W)""#),
+        _ => {}
+    }
+}
+
 /// `wsl -l -q` scrive in UTF-16LE.
 fn wsl_distros(wsl: &Path) -> Vec<String> {
     let mut cmd = std::process::Command::new(wsl);
@@ -225,6 +305,7 @@ pub fn spawn_local(
     let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| e.to_string())?;
     let mut cmd = CommandBuilder::new(&p.program);
     cmd.args(&p.args);
+    announce_cwd(&p.id, &mut cmd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     if let Some(k) = &kube {
@@ -252,6 +333,62 @@ pub fn spawn_local(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn reported_cwd_only_on_a_local_disk() {
+        assert_eq!(super::disk_path(r"C:\Progetti\a b"), Some(r"C:\Progetti\a b".into()));
+        for bad in [r"\\server\share", r"\\?\C:\x", "//server/share", r"C:relativo", "/home/x", ""] {
+            assert_eq!(super::disk_path(bad), None, "{bad}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn last_whole_announcement_wins() {
+        let out = super::Output::new(tauri::ipc::Channel::new(|_| Ok(())));
+        let after = |b: &[u8]| {
+            let mut o = out.lock().unwrap();
+            o.push(b.to_vec());
+            o.cwd.clone().map(|p| p.to_string_lossy().into_owned())
+        };
+        assert_eq!(after(b"PS> "), None);
+        assert_eq!(after(b"\x1b]9;9;C:\\a\x07x\x1b]9;9;\"C:\\b c\"\x1b\\PS> ").as_deref(), Some(r"C:\b c"));
+        // annuncio spezzato fra due letture: fino alla fine vale il precedente
+        assert_eq!(after(b"\x1b]9;9;D:\\nu").as_deref(), Some(r"C:\b c"));
+        assert_eq!(after(b"ova\x07").as_deref(), Some(r"D:\nuova"));
+        assert_eq!(after(b"\x1b]9;9;\\\\server\\share\x07"), None);
+        assert_eq!(after(b"\x1b]9;9;D:\\nuova\x07").as_deref(), Some(r"D:\nuova"));
+        // resta valido anche quando l'annuncio è uscito dalla coda e dopo il cambio di finestra
+        assert_eq!(after(&vec![b'x'; super::TAIL_MAX + 1]).as_deref(), Some(r"D:\nuova"));
+        out.lock().unwrap().attach(tauri::ipc::Channel::new(|_| Ok(())));
+        assert_eq!(after(b"").as_deref(), Some(r"D:\nuova"));
+    }
+
+    /// Le shell installate annunciano la cartella attraverso lo pseudo-terminale.
+    #[cfg(windows)]
+    #[test]
+    fn windows_shells_announce_the_cwd() {
+        for p in super::profiles().iter().filter(|p| !p.id.starts_with("wsl:")) {
+            let mut s = super::spawn_local(&p.id, 120, 30, tauri::ipc::Channel::new(|_| Ok(())), || {}, None).unwrap();
+            // risposta alla posizione del cursore, che in app dà xterm.js
+            s.write(b"\x1b[1;1R").unwrap();
+            let start = std::time::Instant::now();
+            while !s.local_cwd().is_some_and(|c| c.is_dir()) {
+                assert!(start.elapsed().as_secs() < 30, "{}", p.id);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            s.close();
+        }
+    }
+
+    #[test]
+    fn ssh_sessions_never_give_a_local_cwd() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let out = super::Output::new(tauri::ipc::Channel::new(|_| Ok(())));
+        out.lock().unwrap().push(b"\x1b]9;9;C:\\\x07".to_vec());
+        assert_eq!(super::Session::Ssh(tx, out).local_cwd(), None);
+    }
+
     #[test]
     fn parses_utf16_wsl_list() {
         let raw: Vec<u8> = "\u{feff}Ubuntu\r\nDebian\r\n\r\n".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();

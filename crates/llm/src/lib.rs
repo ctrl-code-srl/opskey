@@ -13,9 +13,11 @@ pub mod archmap;
 pub mod assist;
 pub mod chat;
 mod cli;
+mod cli_full;
 mod error;
 mod http;
 pub mod ollama;
+mod process;
 mod redact;
 mod research;
 pub mod security;
@@ -26,10 +28,12 @@ use std::time::Duration;
 
 pub use assist::{Context, Suggestion, looks_dangerous};
 pub use chat::{ChatMessage, Role};
+pub use cli_full::{Activity, FullAccess, IDLE_TIMEOUT, McpServers, chat_full_access};
 pub use cli::{CLI_DEFAULT_MODEL, CLI_MODELS, resolve_cli_program};
 pub use error::LlmError;
 pub use research::{Issue, MAX_CVE_IDS, Research, ResearchInput, Source, Update, web_url};
 pub use http::is_loopback_base_url;
+pub use process::kill_running;
 
 pub const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
 pub const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";

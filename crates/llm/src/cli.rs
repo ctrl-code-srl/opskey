@@ -77,7 +77,7 @@ pub fn cli_args(model: &str, effort: Option<Effort>, system: &str, web: bool) ->
     args
 }
 
-fn effort_args(effort: Option<Effort>) -> impl Iterator<Item = String> {
+pub(crate) fn effort_args(effort: Option<Effort>) -> impl Iterator<Item = String> {
     effort.into_iter().flat_map(|e| ["--effort".to_owned(), e.as_str().to_owned()])
 }
 
@@ -93,12 +93,12 @@ pub fn resolve_cli_program(path_var: Option<&OsStr>, home: Option<&Path>) -> Opt
     from_path.chain(from_home).find(|p| p.is_file())
 }
 
-/// Esegue la CLI e restituisce il testo della risposta. Il timeout lo applica
-/// il chiamante: droppare la future termina il processo (`kill_on_drop`).
-pub(crate) async fn run(program: &Path, workdir: &Path, model: &str, effort: Option<Effort>, system: &str, prompt: &str, web: bool) -> Result<(String, bool), LlmError> {
+/// Comando per avviare la CLI con stdin e stdout collegati, senza shell né variabili che
+/// cambierebbero account o endpoint.
+pub(crate) fn command(program: &Path, workdir: &Path, args: Vec<String>) -> Result<tokio::process::Command, LlmError> {
     std::fs::create_dir_all(workdir).map_err(|_| LlmError::InvalidConfig { reason: "cartella di lavoro della CLI non creabile" })?;
     let mut cmd = tokio::process::Command::new(program);
-    cmd.args(cli_args(model, effort, system, web))
+    cmd.args(args)
         .current_dir(workdir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -111,8 +111,13 @@ pub(crate) async fn run(program: &Path, workdir: &Path, model: &str, effort: Opt
     }
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    Ok(cmd)
+}
 
-    let mut child = cmd.spawn().map_err(|_| LlmError::CliNotFound)?;
+/// Esegue la CLI e restituisce il testo della risposta. Il timeout lo applica
+/// il chiamante: droppare la future termina il processo (`kill_on_drop`).
+pub(crate) async fn run(program: &Path, workdir: &Path, model: &str, effort: Option<Effort>, system: &str, prompt: &str, web: bool) -> Result<(String, bool), LlmError> {
+    let mut child = command(program, workdir, cli_args(model, effort, system, web))?.spawn().map_err(|_| LlmError::CliNotFound)?;
     let mut stdin = child.stdin.take().ok_or(LlmError::CliNotFound)?;
     let stdout = child.stdout.take().ok_or(LlmError::CliNotFound)?;
     let write = async move {
@@ -147,6 +152,11 @@ pub(crate) fn parse_output(stdout: &[u8], exit_ok: bool) -> Result<String, LlmEr
         Err(_) if exit_ok => return Err(LlmError::InvalidResponse { reason: "uscita della CLI non riconosciuta" }),
         Err(_) => return Err(LlmError::CliFailed),
     };
+    parse_result(&v, exit_ok)
+}
+
+/// L'evento `result`, uguale in `json` e `stream-json`.
+pub(crate) fn parse_result(v: &Value, exit_ok: bool) -> Result<String, LlmError> {
     let result = v["result"].as_str().unwrap_or_default();
     let is_error = v["is_error"].as_bool().unwrap_or(false) || v["subtype"].as_str().is_some_and(|s| s != "success");
     let lower = result.to_ascii_lowercase();

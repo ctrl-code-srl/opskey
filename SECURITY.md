@@ -29,6 +29,10 @@ stimato. Non servono exploit completi.
 - Vulnerabilità che richiedono già il pieno controllo della macchina o
   dell'account utente.
 - Problemi nei server remoti o nei provider LLM a cui ci si collega.
+- Azioni compiute dall'assistente con l'accesso completo attivato dall'utente
+  (comandi, file, server MCP, prompt injection): sono un rischio accettato,
+  descritto nel whitepaper. Restano nel perimetro l'attivazione senza conferma,
+  l'uso degli strumenti ad accesso spento e l'arrivo di segreti del vault all'agente.
 - Segnalazioni puramente teoriche senza impatto dimostrabile, o su
   dipendenze già note e non raggiungibili dal codice.
 

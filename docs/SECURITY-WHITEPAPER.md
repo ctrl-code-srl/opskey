@@ -258,9 +258,9 @@ Il contenuto del file è leggibile da qualsiasi processo che giri con l'utente
 
 **Provider.** Locale (Ollama o compatibile: solo URL su loopback), Anthropic,
 OpenAI o compatibile (solo `https`, `http` solo su loopback) e la CLI `claude`
-installata dall'utente (la CLI è avviata senza server MCP e senza strumenti, salvo
+installata dall'utente (di norma avviata senza server MCP e senza strumenti, salvo
 la sola `WebSearch` per l'approfondimento di un componente, in una cartella neutra,
-con il prompt su stdin). Locale = nessun dato lascia il
+con il prompt su stdin; eccezione: l'accesso completo, sotto). Locale = nessun dato lascia il
 dispositivo; gli altri sono "cloud" per il codice.
 
 **Consenso.** Un provider non locale è rifiutato dal backend senza il consenso
@@ -304,6 +304,29 @@ dell'approfondimento, che non tocca la macchina): può solo restituire testo. Un
 comando proposto si può inserire nel terminale senza Invio o eseguire dopo una
 conferma esplicita; un'euristica locale segnala i comandi distruttivi. Resta il
 rischio che un utente confermi un comando sbagliato.
+
+**Accesso completo (facoltativo, spento di norma).** Solo con la CLI `claude` e
+solo nella chat, l'utente può dare all'agente gli strumenti di Claude Code.
+
+- *Attivazione:* un dialogo nativo mostrato dal backend elenca i rischi; l'interfaccia
+  non ha un comando per saltarlo e le finestre dei terminali staccati non possono
+  usare né la chat né l'attivazione. Non è una difesa da un'interfaccia compromessa,
+  che può già aprire un terminale locale. Lo stato è un file nella cartella dati
+  locale, non nel vault: una copia o una sincronizzazione del vault non lo
+  portano altrove. Copiare a mano l'intera cartella dati su Linux e macOS sì.
+- *Permessi:* `--permission-mode dontAsk` con elenco esplicito degli strumenti,
+  `--setting-sources user`. Le regole `deny` dell'utente vincono; hook e server
+  MCP del progetto aperto non si caricano.
+- *Segreti:* l'app non passa valori del vault in prompt, argomenti o ambiente.
+  Prompt e contesto vanno su stdin. Le azioni mostrate passano dal filtro dei
+  segreti, che è al meglio.
+- *Cartella dati e kubeconfig temporanei:* vietati in lettura e modifica agli
+  strumenti di file e di ricerca e ai comandi di shell in cui la CLI riconosce
+  il percorso. Uno script (`node`, `python`) può aggirare il divieto.
+- *Fine:* «Interrompi», blocco del vault, spegnimento e uscita terminano la CLI e
+  i suoi discendenti. Un processo che si è staccato dal padre può sopravvivere.
+- *Rischi accettati:* comandi con i permessi dell'utente, azioni non annullabili,
+  prompt injection da file, web e terminale, account collegati ai server MCP.
 
 ## 7. Futuro cloud (solo pianificato)
 

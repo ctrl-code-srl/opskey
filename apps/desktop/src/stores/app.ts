@@ -40,6 +40,12 @@ export const useApp = defineStore("app", () => {
   watch(assistBar, (v) => localStorage.setItem("assistBar", v ? "1" : "0"));
   // chat dell'assistente per scheda: solo in memoria, mai su disco
   const chats = ref<Record<string, ChatMessage[]>>({});
+  /** Accesso completo dell'assistente su questo dispositivo: lo stato vero è nel backend. */
+  const fullAccess = ref(false);
+  const fullAccessActive = computed(() => fullAccess.value && snap.value.settings.ai?.provider === "claude_cli");
+  async function setFullAccess(on: boolean) {
+    fullAccess.value = (await run(api.aiFullAccessSet(on))) ?? fullAccess.value;
+  }
   // id scheda → testo visibile del terminale (registrato da TerminalPane)
   const termSnapshot: Record<string, () => string> = {};
   // incrementato per riportare il focus al terminale attivo (es. dopo "Inserisci")
@@ -112,6 +118,7 @@ export const useApp = defineStore("app", () => {
   }
 
   async function afterUnlock() {
+    fullAccess.value = (await run(api.aiFullAccess())) ?? false;
     unlocked.value = true;
     await refresh();
   }
@@ -270,7 +277,7 @@ export const useApp = defineStore("app", () => {
   }
 
   return {
-    sessions, detached, ended, detachTab, reattachTab, assistantOpen, assistBar, chats, termSnapshot, focusTick, termFontSize, zoomTerminal, sftpWidth, duplicateTab,
+    sessions, detached, ended, detachTab, reattachTab, assistantOpen, assistBar, chats, fullAccess, fullAccessActive, setFullAccess, termSnapshot, focusTick, termFontSize, zoomTerminal, sftpWidth, duplicateTab,
     unlocked, notice, snap, scope, query, selected, section, tabs, layout, focusedGroup, activeTab, error,
     nodes, items, settings, results, securityFocus, tunnels, refreshTunnels, startTunnel, stopTunnel,
     refresh, run, afterUnlock, lock, unsaved, reloadVault, saveItem, duplicateItem, deleteItem, saveNode, deleteNode, saveSettings, openTab, openMap, editItem, closeTab, selectTab, moveTab,

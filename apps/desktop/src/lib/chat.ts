@@ -1,5 +1,7 @@
 /** Funzioni pure della chat dell'assistente (risposte Markdown, output del terminale). */
 
+import type { AiActivity } from "./api";
+
 export type Part = { kind: "md"; text: string } | { kind: "code"; lang: string; code: string };
 
 /** Linguaggi dei blocchi che si possono inserire/eseguire nel terminale. */
@@ -40,6 +42,11 @@ export function runnableCommand(part: Part): string | null {
   if (part.kind !== "code" || !SHELL_LANGS.has(part.lang)) return null;
   const cmd = part.code.trim().replace(/^(\$|PS [^>]*>|>)\s+/, "");
   return cmd && !CONTROL_CHARS.test(cmd) ? cmd : null;
+}
+
+/** Elenco delle azioni con `a` aggiunta, o aggiornata se c'è già (stesso id). */
+export function mergeActivity(all: AiActivity[], a: AiActivity): AiActivity[] {
+  return all.some((x) => x.id === a.id) ? all.map((x) => (x.id === a.id ? a : x)) : [...all, a];
 }
 
 /** Ultime `maxLines` righe non vuote in fondo, al massimo `maxChars` caratteri. */

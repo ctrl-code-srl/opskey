@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runnableCommand, splitBlocks, tailText } from "./chat.ts";
+import { mergeActivity, runnableCommand, splitBlocks, tailText } from "./chat.ts";
 
 test("splitBlocks separa testo e blocchi recintati", () => {
   const md = "Prova:\n\n```bash\nls -la\n```\nPoi\n  ~~~yaml\na: 1\n~~~\n```\nnon chiuso";
@@ -36,4 +36,10 @@ test("tailText tiene la coda e toglie le righe vuote finali", () => {
   assert.equal(tailText("a\nb\nc  \n\n\n", 2), "b\nc");
   assert.equal(tailText("x".repeat(50), 10, 20), "x".repeat(20));
   assert.equal(tailText(""), "");
+});
+
+test("mergeActivity aggiorna l'azione conclusa senza duplicarla", () => {
+  const a = { id: "1", tool: "Bash", target: "ls", subagent: false, is_error: null };
+  const b = { ...a, id: "2" };
+  assert.deepEqual(mergeActivity(mergeActivity(mergeActivity([], a), b), { ...a, is_error: false }), [{ ...a, is_error: false }, b]);
 });

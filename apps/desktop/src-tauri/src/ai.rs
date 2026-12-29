@@ -9,15 +9,22 @@
 //! dopo conferma dell'utente nell'interfaccia per i provider cloud. Lo stesso vale per
 //! [`ai_chat`] con l'output del terminale o l'inventario: solo su opt-in per messaggio.
 //! [`component_research`] manda i soli campi di [`ResearchInput`], mostrati prima della conferma.
+//!
+//! Con l'accesso completo ([`ai_full_access_set`], spento di norma, solo CLI `claude`) la chat
+//! usa gli strumenti di Claude Code su questo computer; le altre funzioni restano senza.
+
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use opskey_llm::{ChatMessage, Context, Effort, ProviderConfig, ProviderKind, Research, ResearchInput, Suggestion, ollama};
 use opskey_secscan::component::{Cves, sheet};
 use opskey_secscan::lifecycle::Lifecycle;
 use opskey_vault::{Alert, AlertCategory, SecurityRegister, ServerInventory};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tokio::sync::oneshot;
 
 use crate::{AppState, Res, err, last_scan, secdata, with_vault};
 
@@ -90,6 +97,8 @@ pub struct ChatContext {
     shell: String,
     os: String,
     cwd: Option<String>,
+    /// Id della sessione della scheda, per la cartella di lavoro dell'accesso completo.
+    session: Option<String>,
     /// Opt-in: ultime righe del terminale attivo.
     terminal_output: Option<String>,
     /// Opt-in: server della mappa attiva di cui includere inventario, alert e note.
@@ -110,17 +119,125 @@ fn infra_context(v: &opskey_vault::Vault, item_id: &str, include_hosts: bool) ->
     Ok(json!({ "inventory": sanitized_inventory(&scan.inventory, include_hosts), "security_alerts": alerts, "map_notes": include_hosts.then_some(&scan.notes) }))
 }
 
+/// La chat e il suo accesso completo sono della finestra principale. Le capability non filtrano
+/// i comandi dell'app: per le finestre dei terminali staccati (`term-*`) il rifiuto è qui.
+fn main_only(label: &str) -> Res<()> {
+    if label == "main" { Ok(()) } else { Err("la chat è disponibile solo nella finestra principale".into()) }
+}
+
 /// Risposta Markdown della chat. La storia vive solo nell'interfaccia (in memoria).
+/// `request_id` serve a [`ai_chat_stop`]; `on_activity` riceve le azioni dell'accesso completo.
 #[tauri::command]
-pub async fn ai_chat(app: AppHandle, state: State<'_, AppState>, messages: Vec<ChatMessage>, context: ChatContext) -> Res<String> {
-    let cfg = config(&app, &state, Purpose::Agent)?;
+pub async fn ai_chat(app: AppHandle, window: WebviewWindow, state: State<'_, AppState>, messages: Vec<ChatMessage>, context: ChatContext, request_id: String, on_activity: Channel<opskey_llm::Activity>) -> Res<String> {
+    main_only(window.label())?;
+    // registrata prima di leggere il vault: un blocco nel frattempo la interrompe comunque
+    let (stop, stopped) = oneshot::channel();
+    state.chats.lock().unwrap().insert(request_id.clone(), stop);
+    let reply = tokio::select! {
+        biased;
+        _ = stopped => Err("risposta interrotta".into()),
+        r = chat_reply(&app, &state, messages, context, on_activity) => r,
+    };
+    state.chats.lock().unwrap().remove(&request_id);
+    reply
+}
+
+/// Interrompe una risposta: con l'accesso completo termina anche i processi avviati.
+#[tauri::command]
+pub fn ai_chat_stop(window: WebviewWindow, state: State<AppState>, request_id: String) -> Res<()> {
+    main_only(window.label())?;
+    state.chats.lock().unwrap().remove(&request_id);
+    Ok(())
+}
+
+async fn chat_reply(app: &AppHandle, state: &AppState, messages: Vec<ChatMessage>, context: ChatContext, on_activity: Channel<opskey_llm::Activity>) -> Res<String> {
+    let cfg = config(app, state, Purpose::Agent)?;
     let infra = match &context.server_id {
-        Some(id) => Some(with_vault(&state, |v| infra_context(v, id, context.include_hosts))?),
+        Some(id) => Some(with_vault(state, |v| infra_context(v, id, context.include_hosts))?),
         None => None,
     };
     let os = if context.os.trim().is_empty() && !context.shell.is_empty() && !context.shell.starts_with("ssh") { std::env::consts::OS.to_owned() } else { context.os };
     let block = opskey_llm::chat::context_block(&context.shell, &os, context.cwd.as_deref(), context.terminal_output.as_deref(), infra.as_ref());
+    if cfg.kind == ProviderKind::ClaudeCli && full_access_flag(app)?.exists() {
+        let cwd = context.session.and_then(|id| state.terms.lock().unwrap().get(&id).and_then(|s| s.local_cwd())).filter(|p| p.is_dir());
+        let access = opskey_llm::FullAccess {
+            cwd: cwd.as_deref().unwrap_or(&cfg.cli_workdir),
+            denied_dirs: &[app.path().app_data_dir().map_err(err)?, crate::kube::dir()],
+            servers: &state.mcp_servers,
+            idle: opskey_llm::IDLE_TIMEOUT,
+        };
+        return opskey_llm::chat_full_access(&cfg, &access, &block, &messages, |a| {
+            let _ = on_activity.send(a);
+        })
+        .await
+        .map_err(err);
+    }
     opskey_llm::chat(&cfg, &block, &messages).await.map_err(err)
+}
+
+const FULL_ACCESS_RISKS: &str = "Nella chat Claude potrà usare, senza chiedere ogni volta, skill, sotto-agenti, comandi, file, web e i tuoi server MCP.\n\n\
+• I comandi girano su questo computer con i tuoi permessi: possono leggere, modificare e cancellare i tuoi file.\n\
+• Le azioni già fatte non si annullano: «Interrompi» ferma solo quelle successive.\n\
+• Istruzioni nascoste in file, pagine web o output del terminale possono ingannare l'agente.\n\
+• I server MCP agiscono sugli account collegati (posta, documenti, altri servizi).\n\
+• Vault e kubeconfig temporanei sono vietati agli strumenti di file, ma uno script può aggirare il divieto.\n\n\
+Le regole «deny» della tua configurazione di Claude restano valide. Vale solo per questo computer.";
+
+/// L'attivazione è un file nella cartella dati *locale* e non nelle impostazioni del vault:
+/// quelle seguono il vault (copia, sincronizzazione) e la attiverebbero su altri computer.
+fn full_access_flag(app: &AppHandle) -> Res<PathBuf> {
+    Ok(app.path().app_local_data_dir().map_err(err)?.join("ai-accesso-completo"))
+}
+
+fn set_flag(flag: &Path, on: bool) -> std::io::Result<()> {
+    if on {
+        flag.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+        return std::fs::write(flag, "");
+    }
+    match std::fs::remove_file(flag) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Accesso completo attivo su questo dispositivo (vale solo con il provider `claude_cli`).
+#[tauri::command]
+pub fn ai_full_access(app: AppHandle, window: WebviewWindow) -> Res<bool> {
+    main_only(window.label())?;
+    Ok(full_access_flag(&app)?.exists())
+}
+
+/// Attiva o spegne l'accesso completo; restituisce lo stato risultante. La conferma è qui e
+/// non nell'interfaccia, che non ha un comando per saltarla. Spegnerlo interrompe le risposte in corso.
+#[tauri::command]
+pub async fn ai_full_access_set(app: AppHandle, window: WebviewWindow, state: State<'_, AppState>, on: bool) -> Res<bool> {
+    main_only(window.label())?;
+    let flag = full_access_flag(&app)?;
+    if on {
+        if config(&app, &state, Purpose::Agent)?.kind != ProviderKind::ClaudeCli {
+            return Err("l'accesso completo richiede il provider «Claude con abbonamento»: salvalo e riprova".into());
+        }
+        let (tx, rx) = oneshot::channel();
+        app.dialog()
+            .message(FULL_ACCESS_RISKS)
+            .title("Attivare l'accesso completo?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom("Attiva".into(), "Annulla".into()))
+            .parent(&window)
+            .show(move |ok| {
+                let _ = tx.send(ok);
+            });
+        if !rx.await.unwrap_or(false) {
+            return Ok(flag.exists());
+        }
+        // il dialogo può restare aperto a lungo: non si attiva nulla a vault bloccato nel frattempo
+        crate::require_unlocked(&state)?;
+    }
+    set_flag(&flag, on).map_err(err)?;
+    if !on {
+        state.chats.lock().unwrap().clear();
+    }
+    Ok(on)
 }
 
 /// Euristica locale dei comandi pericolosi (la stessa dell'assistente rapido).
@@ -321,6 +438,27 @@ mod tests {
             assert!(!text.contains(banned), "{banned}: {text}");
         }
         assert!(research_input(&inv, None, Lifecycle::builtin(), "assente", 0).is_none());
+    }
+
+    #[test]
+    fn full_access_flag_is_off_until_set_and_not_in_vault_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let flag = dir.path().join("locale/ai-accesso-completo");
+        assert!(!flag.exists());
+        set_flag(&flag, false).unwrap(); // già spento: nessun errore
+        set_flag(&flag, true).unwrap();
+        assert!(flag.exists());
+        set_flag(&flag, false).unwrap();
+        assert!(!flag.exists());
+        // nulla nelle impostazioni del vault può rappresentarlo
+        let imported: opskey_vault::AiSettings = serde_json::from_str(r#"{"provider":"claude_cli","full_access":true,"cli_access":"full"}"#).unwrap();
+        assert!(!serde_json::to_string(&imported).unwrap().contains("access"));
+    }
+
+    #[test]
+    fn detached_windows_cannot_use_the_chat() {
+        assert!(main_only("main").is_ok());
+        assert!(main_only("term-0190").is_err() && main_only("").is_err());
     }
 
     #[test]

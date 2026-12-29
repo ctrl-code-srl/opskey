@@ -80,6 +80,14 @@ async function saveKey(value: string) {
   await loadKeys();
 }
 
+const fullBusy = ref(false);
+async function toggleFullAccess() {
+  fullBusy.value = true;
+  if (!app.fullAccess) await app.saveSettings(s.value); // il backend controlla il provider salvato
+  await app.setFullAccess(!app.fullAccess);
+  fullBusy.value = false;
+}
+
 const testing = ref(false);
 const testResult = ref<AiSuggestion | null>(null);
 const testError = ref("");
@@ -318,12 +326,23 @@ function goTo(id: string) {
         <div v-if="isCloud" class="space-y-2 rounded-md border border-border bg-surface-2 p-3 text-[12px]">
           <p>
             Il provider è un servizio esterno. Riceve <strong>solo</strong> la tua richiesta, il tipo di shell, il sistema operativo e,
-            se disponibile, la cartella corrente. Non riceve mai l'output del terminale né dati del vault.
+            se disponibile, la cartella corrente. Output del terminale e inventari solo se li alleghi a un messaggio; mai i segreti del vault.
           </p>
           <label class="flex items-center gap-2">
             <input v-model="consent" type="checkbox" />
             Attiva l'invio a questo provider
           </label>
+        </div>
+
+        <div v-if="ai.provider === 'claude_cli'" class="space-y-2 rounded-md border p-3 text-[12px]" :class="app.fullAccess ? 'border-danger/40 bg-danger/10' : 'border-border bg-surface-2'">
+          <p class="text-sm font-semibold">Accesso completo nella chat: {{ app.fullAccess ? "attivo" : "spento" }}</p>
+          <p>
+            Claude usa skill, sotto-agenti, comandi, file, web e i tuoi server MCP, come in Claude Code. Tutto ciò che legge va al provider.
+            Vale solo per la chat e solo su questo computer: suggerimento comandi, mappa e revisione restano senza strumenti.
+          </p>
+          <Button variant="secondary" :disabled="fullBusy || (!app.fullAccess && !consent)" @click="toggleFullAccess">
+            {{ app.fullAccess ? "Spegni" : "Attiva..." }}
+          </Button>
         </div>
 
         <div class="flex gap-2">

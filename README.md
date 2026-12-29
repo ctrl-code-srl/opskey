@@ -32,7 +32,19 @@ pnpm build      # installer NSIS
 - I tunnel locali ascoltano solo su 127.0.0.1 e si chiudono all'uscita (restano aperti, come i terminali, quando il vault si blocca); il frontend li avvia con l'id della voce, senza ricevere credenziali.
 - Kubeconfig: "Apri terminale kubectl" apre una shell locale con `KUBECONFIG` su un file scritto dal backend (nome casuale, prefisso `kubeconfig-` in una cartella `opskey-kube`): `0600` in una cartella `0700` su Unix (su Linux in `XDG_RUNTIME_DIR` se c'è), su Windows nella cartella temporanea del profilo utente, senza ACL aggiuntive. Il file si cancella alla chiusura della scheda, al blocco del vault e all'uscita; all'avvio si tolgono quelli rimasti.
 - Descrizione completa delle garanzie, del threat model e dei limiti noti: [`docs/SECURITY-WHITEPAPER.md`](docs/SECURITY-WHITEPAPER.md).
+- L'assistente AI di norma non ha strumenti: propone comandi e li esegui tu. Con la CLI `claude` si può attivare l'**accesso completo** nella sola chat (Impostazioni > Assistente AI): vedi sotto.
 - La password principale non si può recuperare.
+
+### Accesso completo dell'assistente
+
+Spento di norma. Si attiva con una conferma, si spegne con un clic e vale solo per il computer su cui lo attivi: non è nel vault. Claude usa skill, sotto-agenti, comandi, file, web e i tuoi server MCP, senza chiedere ogni volta. Rischi che accetti attivandolo:
+
+- i comandi girano con i tuoi permessi e le azioni fatte non si annullano;
+- istruzioni nascoste in file, pagine web o output del terminale possono ingannare l'agente;
+- i server MCP agiscono sugli account collegati;
+- vault e kubeconfig temporanei sono vietati agli strumenti di file, ma uno script può aggirare il divieto. Il vault su disco resta cifrato.
+
+Le regole `deny` della tua configurazione di Claude restano valide. La risposta si ferma con «Interrompi», al blocco del vault (anche automatico) e all'uscita. L'agente lavora nella cartella del terminale locale attivo (PowerShell, cmd e Git Bash su Windows, ogni shell su Linux e macOS), altrimenti in una cartella neutra.
 
 ## Non ancora fatto
 

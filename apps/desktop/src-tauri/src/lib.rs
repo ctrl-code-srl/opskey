@@ -35,6 +35,9 @@ struct AppState {
     sftp: Mutex<HashMap<String, Arc<Sftp>>>,
     tunnels: Mutex<HashMap<String, tunnel::Tunnel>>,
     clip: Mutex<Clip>,
+    /// Risposte della chat in corso: rilasciare il mittente interrompe la risposta.
+    chats: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+    mcp_servers: opskey_llm::McpServers,
 }
 
 /// Ultimo segreto copiato da OpsKey: solo un hash con chiave casuale del processo, mai il valore.
@@ -172,6 +175,8 @@ fn vault_lock(app: AppHandle, state: State<AppState>) {
     clear_clipboard(&app, None);
     // terminali, SFTP e tunnel restano aperti: sono già autenticati e non leggono più il vault
     state.vault.lock().unwrap().take();
+    // dopo il vault: una risposta che parte ora non trova più la configurazione
+    state.chats.lock().unwrap().clear();
     // le finestre dei terminali staccati si nascondono anche loro (`vault-state`)
     let _ = app.emit("vault-state", false);
 }
@@ -1021,6 +1026,8 @@ pub fn run() {
             // principale (ri)caricata: le sue schede sono perse, quindi sessioni e finestre staccate
             // rimaste non hanno più chi le chiuda. SFTP e tunnel non sono legati alle schede e restano.
             let app = w.app_handle();
+            // vale anche per le risposte della chat: nessuno le leggerebbe né potrebbe interromperle
+            app.state::<AppState>().chats.lock().unwrap().clear();
             for (_, s) in app.state::<AppState>().terms.lock().unwrap().drain() {
                 s.close();
             }
@@ -1105,6 +1112,9 @@ pub fn run() {
             tunnel_list,
             ai::ai_suggest,
             ai::ai_chat,
+            ai::ai_chat_stop,
+            ai::ai_full_access,
+            ai::ai_full_access_set,
             ai::ai_command_dangerous,
             ai::ai_test,
             ai::component_research_preview,
@@ -1127,6 +1137,7 @@ pub fn run() {
                     s.close();
                 }
                 let _ = kube::cleanup(&kube::dir());
+                opskey_llm::kill_running();
             }
         });
 }

@@ -3,15 +3,17 @@
 // contesto aggiuntivo solo su opt-in per messaggio, comandi eseguiti solo dopo conferma.
 import { ask } from "@tauri-apps/plugin-dialog";
 import { Check, Copy, Loader2, RotateCcw, SquarePen } from "lucide-vue-next";
-import { computed, nextTick, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { Channel } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { confirmAiSend, confirmContextSend } from "@/lib/aiSend";
-import { api, type ChatContext, type ChatMessage } from "@/lib/api";
-import { runnableCommand, splitBlocks, tailText, type Part } from "@/lib/chat";
+import { api, type AiActivity, type ChatContext, type ChatMessage } from "@/lib/api";
+import { mergeActivity, runnableCommand, splitBlocks, tailText, type Part } from "@/lib/chat";
 import { copy } from "@/lib/clipboard";
 import type { Tab } from "@/stores/app";
 import { useApp } from "@/stores/app";
 
+const SHOWN_ACTIVITIES = 8;
 const props = defineProps<{ tab: Tab }>();
 const app = useApp();
 
@@ -27,6 +29,8 @@ const withHosts = ref(false);
 const busy = ref(false);
 const error = ref("");
 const copied = ref("");
+const activities = ref<AiActivity[]>([]); // azioni dell'accesso completo, dell'ultima risposta
+const running = ref<{ id: string; tab: Tab } | null>(null);
 let token = 0; // ogni richiesta ha il suo; Esc lo incrementa e la risposta tardiva viene ignorata
 let lastCtx: ChatContext | null = null;
 const list = ref<HTMLElement>();
@@ -38,7 +42,7 @@ watch(() => props.tab.id, () => {
   error.value = "";
   withOutput.value = withInfra.value = withHosts.value = false;
 });
-watch(() => [thread.value.length, busy.value, error.value], () => nextTick(() => list.value?.scrollTo({ top: list.value.scrollHeight })), { immediate: true });
+watch(() => [thread.value.length, busy.value, error.value, activities.value.length], () => nextTick(() => list.value?.scrollTo({ top: list.value.scrollHeight })), { immediate: true });
 
 /** HTML della parte Markdown da `markdown_html` (HTML grezzo già reso come testo). */
 function html(text: string): string {
@@ -63,6 +67,7 @@ async function send() {
     ctx.server_id = props.tab.target;
     ctx.include_hosts = withHosts.value;
   }
+  if (app.fullAccessActive && props.tab.kind === "local") ctx.session = app.sessions[props.tab.id];
   if (ctx.terminal_output && !(await confirmContextSend(provider, [`ultime righe dell'output del terminale "${props.tab.title}" (fino a 200)`]))) return;
   if (ctx.server_id && !(await confirmAiSend(provider, withHosts.value, { extra: ["alert di sicurezza (titolo, gravità, componente, porta, CVE)", "note della mappa AI"] }))) return;
   app.chats[props.tab.id] = [...thread.value, { role: "user", content: text }];
@@ -74,18 +79,26 @@ async function send() {
 async function request(ctx: ChatContext) {
   const tabId = props.tab.id;
   const mine = ++token;
+  const requestId = crypto.randomUUID();
+  const onActivity = new Channel<AiActivity>();
+  onActivity.onmessage = (a) => mine === token && (activities.value = mergeActivity(activities.value, a));
+  activities.value = [];
+  running.value = { id: requestId, tab: props.tab };
   lastCtx = ctx;
   busy.value = true;
   error.value = "";
   try {
-    const reply = await api.aiChat(app.chats[tabId] ?? [], ctx);
+    const reply = await api.aiChat(app.chats[tabId] ?? [], ctx, requestId, onActivity);
     if (mine !== token || !app.chats[tabId]) return;
     app.chats[tabId] = [...app.chats[tabId], { role: "assistant", content: reply }];
     lastCtx = null;
   } catch (e) {
     if (mine === token) error.value = String(e);
   } finally {
-    if (mine === token) busy.value = false;
+    if (mine === token) {
+      busy.value = false;
+      running.value = null;
+    }
   }
 }
 
@@ -96,13 +109,29 @@ function retry() {
 function stop() {
   if (!busy.value) return;
   token++;
+  if (running.value) void app.run(api.aiChatStop(running.value.id));
+  running.value = null;
   busy.value = false;
-  error.value = "Attesa interrotta: la risposta verrà ignorata.";
+  error.value = app.fullAccessActive ? "Risposta interrotta. Le azioni già fatte restano." : "Risposta interrotta.";
 }
+
+// scheda chiusa durante la risposta: nessuno la leggerebbe
+watch(
+  () => running.value && !app.chats[running.value.tab.id],
+  (closed) => closed && stop(),
+);
+// con gli strumenti attivi nulla deve proseguire fuori vista e senza «Interrompi»
+onBeforeUnmount(() => {
+  const tabId = running.value?.tab.id;
+  if (!tabId || !app.fullAccessActive) return;
+  stop();
+  if (app.chats[tabId]) app.chats[tabId] = [...app.chats[tabId], { role: "assistant", content: "_Risposta interrotta: il pannello della chat è stato chiuso._" }];
+});
 
 function reset() {
   stop();
   delete app.chats[props.tab.id];
+  activities.value = [];
   error.value = "";
   lastCtx = null;
 }
@@ -186,13 +215,25 @@ function onKey(e: KeyboardEvent) {
           </Button>
         </template>
       </div>
-      <p v-if="busy" class="flex items-center gap-2 text-[12px] text-muted-foreground" role="status"><Loader2 class="size-3.5 animate-spin" /> Sto pensando... (Esc per interrompere)</p>
+      <ul v-if="activities.length" class="space-y-0.5 rounded-md bg-surface-2 p-2 text-[12px] text-muted-foreground" aria-label="Azioni dell'assistente">
+        <li v-if="activities.length > SHOWN_ACTIVITIES">… {{ activities.length - SHOWN_ACTIVITIES }} azioni precedenti</li>
+        <li v-for="a in activities.slice(-SHOWN_ACTIVITIES)" :key="a.id" class="flex gap-1.5" :class="a.subagent && 'pl-3'">
+          <span class="shrink-0" :class="a.is_error && 'text-danger'">{{ a.is_error === null ? (busy ? "in corso" : "interrotta") : a.is_error ? "errore" : "fatto" }}</span>
+          <span class="shrink-0 font-semibold">{{ a.tool }}</span>
+          <span class="truncate font-mono" :title="a.target ?? ''">{{ a.target }}</span>
+        </li>
+      </ul>
+      <p v-if="busy" class="flex items-center gap-2 text-[12px] text-muted-foreground" role="status"><Loader2 class="size-3.5 animate-spin" /> {{ running && running.tab.id !== tab.id ? `Risposta in corso per «${running.tab.title}»...` : "Sto pensando..." }} (Esc per interrompere)</p>
       <div v-if="error" role="alert" class="flex items-start gap-2 rounded-md border border-danger/40 bg-danger/10 p-2 text-[12px] text-danger">
         <span class="min-w-0 flex-1 break-words">{{ error }}</span>
         <Button v-if="lastCtx" size="sm" variant="ghost" class="h-6 px-2 text-[12px]" @click="retry"><RotateCcw class="size-3" /> Riprova</Button>
       </div>
     </div>
 
+    <div v-if="app.fullAccessActive" class="flex items-center gap-2 border-t border-danger/40 bg-danger/10 px-3 py-1.5 text-[12px]" role="status">
+      <span class="min-w-0 flex-1"><strong>Accesso completo attivo.</strong> Claude può eseguire comandi e modificare file su questo computer senza chiedere.</span>
+      <Button type="button" size="sm" variant="secondary" class="h-6 px-2 text-[12px]" title="Spegne l'accesso completo e interrompe la risposta in corso" @click="app.setFullAccess(false)">Spegni</Button>
+    </div>
     <form class="space-y-2 border-t border-border p-3" @submit.prevent="send">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted-foreground">
         <label v-if="isTerm" class="flex items-center gap-1.5" title="Invia le ultime righe visibili del terminale (al massimo 200) solo con questo messaggio">
@@ -218,7 +259,8 @@ function onKey(e: KeyboardEvent) {
       />
       <div class="flex items-center justify-between gap-2">
         <Button type="button" size="sm" variant="ghost" :disabled="!thread.length && !error" title="Cancella la conversazione di questa scheda" @click="reset"><SquarePen /> Nuova conversazione</Button>
-        <Button type="submit" size="sm" :disabled="busy || !input.trim()">{{ busy ? "Attendi..." : "Invia" }}</Button>
+        <Button v-if="busy" type="button" size="sm" variant="secondary" @click="stop">Interrompi</Button>
+        <Button v-else type="submit" size="sm" :disabled="!input.trim()">Invia</Button>
       </div>
     </form>
   </div>
