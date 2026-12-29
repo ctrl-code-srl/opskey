@@ -83,6 +83,7 @@ test("segreti da ruotare e OS da verificare", () => {
   assert.equal(secretExpired(it(now - 179 * 86_400), 180, now), false);
   assert.equal(secretExpired(it(now - 999 * 86_400), 0, now), false, "0 = disattivato");
   assert.equal(secretExpired(it(0), 180, now), false, "senza segreti");
+  assert.equal(secretExpired({ ...it(now - 999 * 86_400), kind: "totp" }, 180, now), false, "chiave 2FA");
   const srv = (checked: number | null): Item => ({ ...items[1]!, server: { ...items[1]!.server!, os: checked === null ? null : { pretty_name: "Debian 12", kernel: "", checked_at: checked } } });
   assert.equal(osStale(srv(null), now), true);
   assert.equal(osStale(srv(now - 31 * 86_400), now), true);

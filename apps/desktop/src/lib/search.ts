@@ -87,9 +87,10 @@ export function parentOptions(nodes: readonly VNode[], selfId: string | null): {
 const DAY = 86_400;
 /** Giorni interi trascorsi da un timestamp unix in secondi. */
 export const daysSince = (ts: number, now = Date.now() / 1000) => Math.floor((now - ts) / DAY);
-/** Segreti più vecchi della soglia (giorni, 0 = avviso disattivato); senza segreti `secret_changed_at` è 0. */
+/** Segreti più vecchi della soglia (giorni, 0 = avviso disattivato); senza segreti `secret_changed_at` è 0.
+ *  Le chiavi 2FA non si ruotano a scadenza: cambiarle vuol dire riattivare il 2FA sul servizio. */
 export const secretExpired = (it: Item, maxDays: number, now?: number) =>
-  maxDays > 0 && it.secret_changed_at > 0 && daysSince(it.secret_changed_at, now) >= maxDays;
+  it.kind !== "totp" && maxDays > 0 && it.secret_changed_at > 0 && daysSince(it.secret_changed_at, now) >= maxDays;
 /** OS del server mai rilevato o rilevato da più di 30 giorni: da ricontrollare collegandosi. */
 export const OS_STALE_DAYS = 30;
 export const osStale = (it: Item, now?: number) => !!it.server && (!it.server.os || daysSince(it.server.os.checked_at, now) >= OS_STALE_DAYS);
