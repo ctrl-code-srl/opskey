@@ -1,52 +1,16 @@
-//! Chat tramite la CLI, con e senza accesso completo, contro una CLI finta. Questo eseguibile è sia il test sia la
-//! CLI: si copia come `claude` in una cartella temporanea messa nel PATH, e avviato con `-p`
-//! si comporta da `claude` (per questo `harness = false`).
+//! Chat tramite la CLI, con e senza accesso completo, contro la CLI finta di `examples/claude.rs`
+//! (`cargo test` la compila da solo; con `--test cli_full` serve prima `cargo build -p opskey-llm --examples`).
 //!
 //! `cargo test -p opskey-llm --test cli_full -- --live` prova invece la CLI vera (haiku).
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use opskey_llm::{Activity, ChatMessage, FullAccess, LlmError, McpServers, ProviderConfig, ProviderKind, chat_full_access};
 
-const INIT: &str = r#"{"type":"system","subtype":"init","mcp_servers":[{"name":"rea","source":"user"}]}"#;
-
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("-p") => fake_cli(&args),
-        Some("--figlio") => std::thread::sleep(Duration::from_secs(60)),
-        _ => {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            if args.iter().any(|a| a == "--live") { rt.block_on(live()) } else { rt.block_on(tests()) }
-        }
-    }
-}
-
-/// Registra come è stata avviata nella cartella corrente e risponde secondo il prompt.
-fn fake_cli(args: &[String]) {
-    let mut prompt = String::new();
-    std::io::stdin().read_to_string(&mut prompt).unwrap();
-    let mut log = std::fs::OpenOptions::new().create(true).append(true).open("avvii.txt").unwrap();
-    writeln!(log, "{}|{}|{}", args.join("\u{1f}").replace('\n', " "), std::env::var("ANTHROPIC_API_KEY").is_ok(), prompt.replace('\n', " ")).unwrap();
-    if args.contains(&"json".to_owned()) {
-        return println!(r#"{{"type":"result","subtype":"success","is_error":false,"result":"solo testo"}}"#);
-    }
-    println!("{INIT}");
-    if !args.contains(&"--allowedTools".to_owned()) {
-        std::thread::sleep(Duration::from_secs(60)); // l'avvio a vuoto deve essere fermato da fuori
-    }
-    if prompt.contains("BLOCCATI") {
-        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--figlio").spawn().unwrap();
-        std::fs::write("figlio.tmp", child.id().to_string()).unwrap();
-        std::fs::rename("figlio.tmp", "figlio.txt").unwrap();
-        std::thread::sleep(Duration::from_secs(60));
-    }
-    println!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"1","name":"Bash","input":{{"command":"TOKEN=abc ls"}}}}]}}}}"#);
-    println!(r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"1","content":"ok"}}]}}}}"#);
-    println!("riga non JSON");
-    println!(r#"{{"type":"result","subtype":"success","is_error":false,"result":"fatto"}}"#);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    if std::env::args().any(|a| a == "--live") { rt.block_on(live()) } else { rt.block_on(tests()) }
 }
 
 fn cfg(cwd: &Path) -> ProviderConfig {
@@ -91,11 +55,14 @@ async fn child_pid(cwd: &Path) -> u32 {
 
 async fn tests() {
     let tmp = std::env::temp_dir().join(format!("opskey-cli-full-{}", std::process::id()));
-    let (bin, cwd, data) = (tmp.join("bin"), tmp.join("lavoro"), tmp.join("dati app"));
-    for d in [&bin, &cwd, &data] {
+    let (cwd, data) = (tmp.join("lavoro"), tmp.join("dati app"));
+    for d in [&cwd, &data] {
         std::fs::create_dir_all(d).unwrap();
     }
-    std::fs::copy(std::env::current_exe().unwrap(), bin.join(if cfg!(windows) { "claude.exe" } else { "claude" })).unwrap();
+    // target/<profilo>/deps/cli_full-… → target/<profilo>/examples
+    let bin = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("examples");
+    let fake = bin.join(if cfg!(windows) { "claude.exe" } else { "claude" });
+    assert!(fake.is_file(), "manca {}: cargo build -p opskey-llm --examples", fake.display());
     let path = std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
     // SAFETY: nessun altro thread legge l'ambiente in questo momento
     unsafe {
