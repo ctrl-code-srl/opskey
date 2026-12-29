@@ -44,7 +44,7 @@ Spento di norma. Si attiva con una conferma, si spegne con un clic e vale solo p
 - i server MCP agiscono sugli account collegati;
 - vault e kubeconfig temporanei sono vietati agli strumenti di file, ma uno script può aggirare il divieto. Il vault su disco resta cifrato.
 
-Le regole `deny` della tua configurazione di Claude restano valide. La risposta si ferma con «Interrompi», al blocco del vault (anche automatico) e all'uscita. L'agente lavora nella cartella del terminale locale attivo (PowerShell, cmd e Git Bash su Windows, ogni shell su Linux e macOS), altrimenti in una cartella neutra.
+Le regole `deny` della tua configurazione di Claude restano valide. La risposta si ferma con «Interrompi», al blocco del vault (anche automatico) e all'uscita. L'agente lavora nella cartella del terminale locale attivo (PowerShell, cmd e Git Bash su Windows, ogni shell su Linux e macOS), altrimenti in una cartella neutra: l'avviso nella chat mostra quale. Un programma che l'agente lascia in background resta attivo anche a risposta finita.
 
 ## Non ancora fatto
 

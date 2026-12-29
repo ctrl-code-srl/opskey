@@ -325,6 +325,12 @@ solo nella chat, l'utente può dare all'agente gli strumenti di Claude Code.
 - *Permessi:* `--permission-mode dontAsk` con elenco esplicito degli strumenti,
   `--setting-sources user`. Le regole `deny` dell'utente vincono; hook e server
   MCP del progetto aperto non si caricano.
+- *Cartella di lavoro:* quella del terminale locale attivo o, senza, una nella
+  cache dell'app. La calcola il backend, l'avviso della chat la mostra e l'invio è
+  rifiutato se nel frattempo è cambiata. Su Windows la annuncia la shell con un
+  valore casuale per sessione: una sequenza uguale nell'uscita di un file o di un
+  server remoto non conta. In cmd il valore sta nella variabile `PROMPT`, che i
+  programmi avviati da lì ereditano.
 - *Segreti:* l'app non passa valori del vault in prompt, argomenti o ambiente.
   Prompt e contesto vanno su stdin. Le azioni mostrate passano dal filtro dei
   segreti, che è al meglio.
@@ -333,6 +339,8 @@ solo nella chat, l'utente può dare all'agente gli strumenti di Claude Code.
   il percorso. Uno script (`node`, `python`) può aggirare il divieto.
 - *Fine:* «Interrompi», blocco del vault, spegnimento e uscita terminano la CLI e
   i suoi discendenti. Un processo che si è staccato dal padre può sopravvivere.
+  A risposta finita normalmente l'app non termina nulla: un programma lasciato
+  in esecuzione dall'agente (per esempio un server avviato in background) resta attivo.
 - *Rischi accettati:* comandi con i permessi dell'utente, azioni non annullabili,
   prompt injection da file, web e terminale, account collegati ai server MCP.
 
