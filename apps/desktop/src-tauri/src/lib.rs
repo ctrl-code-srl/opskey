@@ -233,13 +233,20 @@ async fn item_save(window: WebviewWindow, state: State<'_, AppState>, mut item: 
     }
     if let Some(s) = &item.server {
         tunnel::validate(&s.tunnels)?;
-        let g = state.vault.lock().unwrap();
-        let v = g.as_ref().ok_or("vault bloccato")?;
+    }
+    with_vault(&state, |v| save_checked(v, item).map(|i| v.with_register(i.without_totp_secret())))
+}
+
+/// Ciclo dei jump host e salvataggio sullo stesso vault, sotto un solo lock: due salvataggi in
+/// parallelo non possono chiudere insieme un ciclo che nessuno dei due vede.
+fn save_checked(v: &mut Vault, item: Item) -> Result<Item, opskey_vault::Error> {
+    if let Some(s) = &item.server {
         // la voce in salvataggio conta con i valori nuovi
         let own = s.jump_host_id.clone().filter(|j| !j.is_empty());
-        ssh::jump_chain(&item.id, |id| if id == item.id { own.clone().map(|j| jump_target(&v.data.items, &item.title, j)).transpose() } else { jump_of(&v.data.items, id) })?;
+        ssh::jump_chain(&item.id, |id| if id == item.id { own.clone().map(|j| jump_target(&v.data.items, &item.title, j)).transpose() } else { jump_of(&v.data.items, id) })
+            .map_err(opskey_vault::Error::Invalid)?;
     }
-    with_vault(&state, |v| v.save_item(item).map(|i| v.with_register(i.without_totp_secret())))
+    v.save_item(item)
 }
 
 #[tauri::command]
@@ -1219,5 +1226,15 @@ mod tests {
         assert!(e.starts_with("«Web»") && e.contains("non esiste più"), "{e}");
         let ok = vec![server("a", "Web", None), server("b", "Db", Some("a"))];
         assert_eq!(ssh::jump_chain("b", |id| jump_of(&ok, id)).unwrap(), ["a", "b"]);
+    }
+
+    #[test]
+    fn save_refuses_a_jump_host_cycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::create(dir.path(), "password di prova lunga").unwrap();
+        let a = save_checked(&mut v, server("", "A", None)).unwrap();
+        let b = save_checked(&mut v, server("", "B", Some(&a.id))).unwrap();
+        assert!(save_checked(&mut v, server(&a.id, "A", Some(&b.id))).unwrap_err().to_string().contains("ciclo"));
+        assert_eq!(v.item(&a.id).unwrap().server.as_ref().unwrap().jump_host_id, None);
     }
 }
