@@ -59,10 +59,11 @@ async fn tests() {
     for d in [&cwd, &data] {
         std::fs::create_dir_all(d).unwrap();
     }
-    // target/<profilo>/deps/cli_full-… → target/<profilo>/examples
-    let bin = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("examples");
-    let fake = bin.join(if cfg!(windows) { "claude.exe" } else { "claude" });
-    assert!(fake.is_file(), "manca {}: cargo build -p opskey-llm --examples", fake.display());
+    // `examples` sta nella cartella del profilo; quella di questo eseguibile dipende dalla versione di cargo
+    let name = if cfg!(windows) { "claude.exe" } else { "claude" };
+    let exe = std::env::current_exe().unwrap();
+    let bin = exe.ancestors().map(|a| a.join("examples")).find(|b| b.join(name).is_file());
+    let bin = bin.expect("manca la CLI finta: cargo build -p opskey-llm --examples");
     let path = std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
     // SAFETY: nessun altro thread legge l'ambiente in questo momento
     unsafe {
