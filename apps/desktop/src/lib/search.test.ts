@@ -26,6 +26,12 @@ test("ricerca: gli id dal backend (testo dei documenti) si uniscono ai risultati
   assert.deepEqual(searchItems(items, nodes, "nginx", "g", new Set(["3"])).map((i) => i.id), []);
 });
 
+test("ricerca dei codici 2FA per emittente e account", () => {
+  const totp = { secret: "", algorithm: "sha1", digits: 6, period: 30, issuer: "Acme", account: "mario@example.com", credential_id: "assente" } as const;
+  const list: Item[] = [...items, { ...base, id: "4", node_id: null, kind: "totp", title: "mfa", tags: [], fields: [], totp }];
+  assert.deepEqual(searchItems(list, nodes, "acme mario", null).map((i) => i.id), ["4"]);
+});
+
 test("ricerca per percorso, tag esatto, host e ambito", () => {
   assert.deepEqual(searchItems(items, nodes, "sender netbird", null).map((i) => i.id), ["1"]);
   assert.deepEqual(searchItems(items, nodes, "#vpn", null).map((i) => i.id), ["1"]);

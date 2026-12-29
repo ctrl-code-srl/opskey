@@ -148,8 +148,8 @@ export const useApp = defineStore("app", () => {
     snap.value = { nodes: [], items: [], settings: snap.value.settings };
   }
 
-  async function saveItem(item: Item) {
-    const saved = await run(api.itemSave(item));
+  async function saveItem(item: Item, qrPath: string | null = null) {
+    const saved = await run(api.itemSave(item, qrPath));
     if (saved) {
       await refresh();
       selected.value = saved.id;

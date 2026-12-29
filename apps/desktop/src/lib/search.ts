@@ -51,6 +51,7 @@ function haystack(item: Item, path: string[]): string {
     ...item.fields.map((f) => f.name + (f.secret ? "" : ` ${f.value}`)),
     item.server ? `${item.server.username}@${item.server.host}` : "",
     item.file?.name ?? "",
+    item.totp ? `2fa ${item.totp.issuer} ${item.totp.account}` : "",
     ...path,
   ]
     .join(" ")

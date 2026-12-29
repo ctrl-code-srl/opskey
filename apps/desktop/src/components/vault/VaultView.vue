@@ -118,8 +118,12 @@ function closeDetail() {
   newKind.value = null;
 }
 
-/** Copia rapida: primo valore segreto (credenziale), user@host (server), pubblica (chiave). */
+/** Copia rapida: codice corrente (2FA), primo valore segreto (credenziale), user@host (server), pubblica (chiave). */
 async function quickCopy(it: Item) {
+  if (it.kind === "totp") {
+    const c = await app.run(api.totpCode(it.id));
+    return c && copy(c.code, app.settings.clipboard_clear_seconds);
+  }
   const full = await app.run(api.itemGet(it.id));
   if (!full) return;
   const secret = full.fields.find((f) => f.secret && f.value);
@@ -131,7 +135,7 @@ async function quickCopy(it: Item) {
 const subtitle = (it: Item) =>
   it.server
     ? `${it.server.username}@${it.server.host}${it.server.port !== 22 ? `:${it.server.port}` : ""}${it.server.os?.pretty_name ? ` · ${it.server.os.pretty_name}` : ""}`
-    : it.file ? it.file.name : it.url || it.description;
+    : it.file ? it.file.name : it.totp ? [it.totp.issuer, it.totp.account].filter(Boolean).join(" · ") || it.description : it.url || it.description;
 
 function onKey(e: KeyboardEvent) {
   if (app.section !== "vault") return;

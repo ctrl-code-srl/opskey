@@ -2,7 +2,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 export type NodeKind = "group" | "client" | "brand" | "project";
-export type ItemKind = "credential" | "ssh_key" | "server" | "document" | "file" | "kubeconfig";
+export type ItemKind = "credential" | "ssh_key" | "server" | "document" | "file" | "kubeconfig" | "totp";
 
 export interface VNode {
   id: string;
@@ -317,11 +317,30 @@ export interface Item {
   server: Server | null;
   /** Facoltativo: assente nelle voci salvate prima del tipo kubeconfig. */
   kube?: Kubeconfig | null;
+  /** Solo nelle voci `totp`. */
+  totp?: Totp | null;
   content: string;
   file: { name: string; size: number } | null;
   updated_at: number;
   /** Ultimo cambio dei segreti, impostato dal backend (0 = nessun segreto). */
   secret_changed_at: number;
+}
+/** Specchio di `Totp` in `crates/vault/src/model.rs`. */
+export interface Totp {
+  /** Il backend non la manda mai: qui c'è solo una chiave (o un link otpauth) nuova da salvare. */
+  secret: string;
+  algorithm: "sha1" | "sha256" | "sha512";
+  digits: number;
+  period: number;
+  issuer: string;
+  account: string;
+  credential_id: string | null;
+}
+/** Specchio di `Code` in `src-tauri/src/totp.rs`. */
+export interface TotpCode {
+  code: string;
+  seconds_left: number;
+  period: number;
 }
 /** Specchio di `Kubeconfig` in `crates/vault/src/model.rs`. */
 export interface Kubeconfig {
@@ -376,6 +395,7 @@ export function blankItem(kind: ItemKind, nodeId: string | null): Item {
     key: kind === "ssh_key" ? { algorithm: "", public_key: "", private_key: "", passphrase: "", fingerprint: "" } : null,
     kube: kind === "kubeconfig" ? { config: "", default_context: null, contexts: [], jump_server_id: null } : null,
     server: kind === "server" ? { host: "", port: 22, username: "", password: "", key_item_id: null, host_key: "", jump_host_id: null, tunnels: [] } : null,
+    ...(kind === "totp" ? { totp: { secret: "", algorithm: "sha1", digits: 6, period: 30, issuer: "", account: "", credential_id: null } } : {}),
     content: "",
     file: null,
     updated_at: 0,
@@ -393,7 +413,11 @@ export const api = {
   snapshot: () => invoke<Snapshot>("vault_snapshot"),
   searchContent: (query: string) => invoke<string[]>("vault_search_content", { query }),
   itemGet: (id: string) => invoke<Item>("item_get", { id }),
-  itemSave: (item: Item) => invoke<Item>("item_save", { item }),
+  /** `qrPath`: immagine del QR da cui il backend legge la chiave di un codice 2FA. */
+  itemSave: (item: Item, qrPath: string | null = null) => invoke<Item>("item_save", { item, qrPath }),
+  totpCode: (id: string) => invoke<TotpCode>("totp_code", { id }),
+  /** Controlla chiave, link o QR; dà i parametri del link (mai la chiave), null per una chiave da sola. */
+  totpInspect: (text: string, qrPath: string | null) => invoke<Totp | null>("totp_inspect", { text, qrPath }),
   itemDelete: (id: string) => invoke<void>("item_delete", { id }),
   itemDuplicate: (id: string) => invoke<Item>("item_duplicate", { id }),
   // true: con `app.run` distingue il successo dall'errore (che dà undefined)

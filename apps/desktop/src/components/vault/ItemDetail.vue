@@ -10,6 +10,7 @@ import { useApp } from "@/stores/app";
 import { kindInfo } from "./icons";
 import KeyImport from "./KeyImport.vue";
 import SecretInput from "./SecretInput.vue";
+import TotpCode from "./TotpCode.vue";
 const DocEditor = defineAsyncComponent(() => import("./DocEditor.vue"));
 
 /**
@@ -32,6 +33,8 @@ const editingDoc = ref(false);
 const preview = ref("");
 const fileText = ref<string | null>(null);
 const showKube = ref(false);
+// immagine del QR scelta per una voce 2FA: la legge il backend al salvataggio
+const qrPath = ref<string | null>(null);
 
 watch(
   () => [props.id, props.newKind] as const,
@@ -40,6 +43,7 @@ watch(
     preview.value = "";
     fileText.value = null;
     showKube.value = false;
+    qrPath.value = null;
     const it = id ? await app.run(api.itemGet(id)) : kind ? blankItem(kind, app.scope) : null;
     if (!it) return;
     item.value = it;
@@ -53,6 +57,7 @@ watch(
 
 const dirty = computed(() => {
   if (!item.value) return false;
+  if (qrPath.value) return true;
   return JSON.stringify({ ...item.value, tags: splitTags(tagText.value) }) !== original.value;
 });
 watch(dirty, (d) => (app.unsaved = d), { immediate: true });
@@ -79,9 +84,12 @@ async function save() {
   // un campo porta vuoto vale "" con v-model.number: 0 fa arrivare il messaggio di validazione del backend invece di un errore serde
   const port = (n: unknown) => (typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 65535 ? n : 0);
   const server = srv && { ...srv, tunnels: srv.tunnels.map((t) => ({ ...t, local_port: port(t.local_port), remote_port: port(t.remote_port) })) };
-  const saved = await app.saveItem({ ...item.value, server, tags: splitTags(tagText.value) });
+  const t = item.value.totp;
+  const totp = t && { ...t, period: Number.isInteger(t.period) && t.period > 0 && t.period < 2 ** 32 ? t.period : 0 };
+  const saved = await app.saveItem({ ...item.value, server, ...(totp && { totp }), tags: splitTags(tagText.value) }, qrPath.value);
   busy.value = false;
   if (saved) {
+    qrPath.value = null;
     item.value = saved;
     original.value = JSON.stringify(saved);
     tagText.value = saved.tags.join(", ");
@@ -202,6 +210,30 @@ function connect(kind: "ssh" | "sftp") {
   if (!it?.id || !it.server) return;
   app.openTab(kind, it.id, `${kind === "sftp" ? "SFTP " : ""}${it.title}`);
 }
+// --- codici 2FA: la chiave salvata non arriva mai qui, si può solo sostituire
+const credentials = computed(() => app.items.filter((i) => i.kind === "credential"));
+const linkedTotp = computed(() => app.items.filter((i) => item.value?.id && i.totp?.credential_id === item.value.id));
+const fromLink = computed(() => !!qrPath.value || !!item.value?.totp?.secret.includes(":"));
+async function inspectTotp(path: string | null) {
+  const it = item.value;
+  if (!it?.totp || (!path && !it.totp.secret.trim())) return false;
+  const found = await app.run(api.totpInspect(path ? "" : it.totp.secret, path));
+  if (found === undefined || item.value !== it) return false;
+  if (found) {
+    Object.assign(it.totp, { algorithm: found.algorithm, digits: found.digits, period: found.period });
+    it.totp.issuer ||= found.issuer;
+    it.totp.account ||= found.account;
+    it.title ||= found.issuer || found.account;
+  }
+  return true;
+}
+async function pickQr() {
+  const p = await openDialog({ multiple: false, directory: false, title: "Immagine del QR", filters: [{ name: "Immagini", extensions: ["png", "jpg", "jpeg"] }] });
+  if (!p || !(await inspectTotp(p))) return;
+  qrPath.value = p;
+  item.value!.totp!.secret = "";
+}
+
 // --- kubeconfig: i nomi dei contesti li ricava il backend, il YAML non esce dal vault per il terminale
 async function kubeContexts() {
   const k = item.value?.kube;
@@ -318,6 +350,75 @@ function blockLinks(e: MouseEvent) {
             <SecretInput id="it-url" v-model="item.url" class="flex-1" placeholder="https://…" />
             <a v-if="/^https?:\/\//.test(item.url)" :href="item.url" target="_blank" rel="noopener" class="text-[12px] text-blue hover:underline">Apri</a>
           </div>
+        </div>
+      </template>
+
+      <div v-if="linkedTotp.length" class="space-y-2">
+        <span class="label">Codice 2FA</span>
+        <TotpCode v-for="t in linkedTotp" :id="t.id" :key="`${t.id}:${t.updated_at}`" :label="t.title" />
+      </div>
+
+      <!-- codice 2FA -->
+      <template v-if="item.totp">
+        <TotpCode v-if="stored?.totp" :id="stored.id" :key="`${stored.id}:${stored.updated_at}`" :label="stored.title" />
+        <div>
+          <label class="label flex items-center" for="tp-key">
+            {{ item.id ? "Sostituisci la chiave" : "Chiave o link otpauth" }}
+            <button type="button" class="ml-2 text-blue normal-case hover:underline" @click="pickQr">leggi un QR da file</button>
+          </label>
+          <SecretInput
+            id="tp-key"
+            v-model="item.totp.secret"
+            secret
+            mono
+            :placeholder="item.id ? 'Vuoto: resta la chiave salvata' : 'JBSW Y3DP … oppure otpauth://totp/…'"
+            @input="qrPath = null"
+            @change="inspectTotp(null)"
+          />
+          <p v-if="qrPath" class="mt-1 flex items-center gap-1 text-[12px] text-muted-foreground">
+            Chiave dal QR in {{ qrPath.split(/[\\/]/).pop() }}: salva per usarla.
+            <Button type="button" variant="ghost" size="icon-xs" title="Non usare il QR" @click="qrPath = null"><X /></Button>
+          </p>
+          <p v-else-if="item.id" class="mt-1 text-[11px] text-subtle-foreground">La chiave salvata resta nel vault e non si può rileggere da qui.</p>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="label" for="tp-issuer">Emittente</label>
+            <input id="tp-issuer" v-model="item.totp.issuer" class="input" />
+          </div>
+          <div>
+            <label class="label" for="tp-account">Account</label>
+            <input id="tp-account" v-model="item.totp.account" class="input" />
+          </div>
+        </div>
+        <div class="grid grid-cols-3 gap-3">
+          <div>
+            <label class="label" for="tp-algo">Algoritmo</label>
+            <select id="tp-algo" v-model="item.totp.algorithm" class="input" :disabled="fromLink">
+              <option value="sha1">SHA1</option>
+              <option value="sha256">SHA256</option>
+              <option value="sha512">SHA512</option>
+            </select>
+          </div>
+          <div>
+            <label class="label" for="tp-digits">Cifre</label>
+            <select id="tp-digits" v-model="item.totp.digits" class="input" :disabled="fromLink">
+              <option v-for="n in [6, 7, 8]" :key="n" :value="n">{{ n }}</option>
+            </select>
+          </div>
+          <div>
+            <label class="label" for="tp-period">Periodo (secondi)</label>
+            <input id="tp-period" v-model.number="item.totp.period" type="number" min="10" max="300" class="input" :disabled="fromLink" />
+          </div>
+        </div>
+        <div>
+          <label class="label" for="tp-cred">Credenziale collegata</label>
+          <select id="tp-cred" v-model="item.totp.credential_id" class="input">
+            <option :value="null">Nessuna</option>
+            <option v-if="item.totp.credential_id && !credentials.some((c) => c.id === item!.totp!.credential_id)" :value="item.totp.credential_id">Voce non disponibile</option>
+            <option v-for="c in credentials" :key="c.id" :value="c.id">{{ c.title }} · {{ nodePath(app.nodes, c.node_id).join(" › ") || "senza posizione" }}</option>
+          </select>
+          <p class="mt-1 text-[11px] text-subtle-foreground">Password e codice nello stesso vault proteggono meno: chi lo apre ha tutti e due i fattori.</p>
         </div>
       </template>
 
