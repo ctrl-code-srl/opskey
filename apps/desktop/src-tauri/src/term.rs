@@ -21,13 +21,13 @@ fn disk_path(p: &str) -> Option<PathBuf> {
     (disk && path.is_absolute()).then_some(path)
 }
 
-/// Ultima cartella annunciata con OSC 9;9 (vedi [`announce_cwd`]) in `bytes`. Un annuncio
+/// Ultima cartella annunciata in `bytes` dopo `marker` (vedi [`announce_cwd`]). Un annuncio
 /// ancora a metà non conta: vale il precedente.
 #[cfg(windows)]
-fn announced_cwd(bytes: &[u8]) -> Option<&str> {
-    const START: &[u8] = b"\x1b]9;9;";
-    let starts = bytes.windows(START.len()).enumerate().rev().filter(|(_, w)| *w == START);
-    let last = starts.map(|(i, _)| &bytes[i + START.len()..]).find_map(|rest| {
+fn announced_cwd<'a>(bytes: &'a [u8], marker: &str) -> Option<&'a str> {
+    let marker = marker.as_bytes();
+    let starts = bytes.windows(marker.len()).enumerate().rev().filter(|(_, w)| *w == marker);
+    let last = starts.map(|(i, _)| &bytes[i + marker.len()..]).find_map(|rest| {
         let end = rest.iter().position(|&b| b == 0x07 || b == 0x1b)?;
         (rest[end] == 0x07 || rest.get(end + 1) == Some(&b'\\')).then_some(&rest[..end])
     })?;
@@ -98,6 +98,9 @@ pub struct Output {
     /// terminale staccato e la coda rimandata all'attach non la riporta indietro.
     #[cfg(windows)]
     cwd: Option<PathBuf>,
+    /// Inizio degli annunci di questa sessione; vuoto se non ne fa (SSH).
+    #[cfg(windows)]
+    marker: String,
 }
 
 /// Byte finali in cui cercare l'annuncio, oltre a quelli appena arrivati: può essere spezzato fra due letture.
@@ -106,7 +109,7 @@ const ANNOUNCE_MAX: usize = 4096;
 
 impl Output {
     pub fn new(ch: Channel<InvokeResponseBody>) -> Sink {
-        Arc::new(Mutex::new(Output { ch: Some(ch), tail: Tail::default(), #[cfg(windows)] cwd: None }))
+        Arc::new(Mutex::new(Output { ch: Some(ch), tail: Tail::default(), #[cfg(windows)] cwd: None, #[cfg(windows)] marker: String::new() }))
     }
 
     /// Conserva e manda alla finestra collegata. Una finestra chiusa non ferma la sessione:
@@ -114,9 +117,9 @@ impl Output {
     pub fn push(&mut self, bytes: Vec<u8>) {
         self.tail.push(&bytes);
         #[cfg(windows)]
-        {
+        if !self.marker.is_empty() {
             let buf = &self.tail.buf;
-            if let Some(cwd) = announced_cwd(&buf[buf.len().saturating_sub(bytes.len() + ANNOUNCE_MAX)..]) {
+            if let Some(cwd) = announced_cwd(&buf[buf.len().saturating_sub(bytes.len() + ANNOUNCE_MAX)..], &self.marker) {
                 // una cartella non ammessa (di rete) toglie la precedente, che non è più quella corrente
                 self.cwd = disk_path(cwd);
             }
@@ -257,15 +260,24 @@ pub fn profiles() -> Vec<Profile> {
 
 /// Su Windows la cartella corrente della shell si sa solo dal prompt: lo si fa annunciare con
 /// OSC 9;9 (la sequenza di Windows Terminal), senza toccare i profili né l'aspetto del prompt.
-/// Serve come cartella di lavoro della chat con accesso completo.
-fn announce_cwd(shell: &str, cmd: &mut CommandBuilder) {
-    const POWERSHELL: &str = "$global:__opskey_prompt = $function:prompt; function global:prompt { \
-        $r = & $global:__opskey_prompt; $l = $ExecutionContext.SessionState.Path.CurrentLocation; \
-        if ($l.Provider.Name -eq 'FileSystem') { $r = [string][char]27 + ']9;9;' + $l.ProviderPath + [char]7 + $r }; $r }";
+/// Serve come cartella di lavoro della chat con accesso completo. `nonce`, casuale per sessione,
+/// distingue l'annuncio della shell da una sequenza uguale scritta da un file o da un server
+/// raggiunto con `ssh`: ai programmi avviati arriva solo da cmd, dove il prompt è una variabile d'ambiente.
+fn announce_cwd(shell: &str, nonce: &str, cmd: &mut CommandBuilder) {
+    // senza risultato PowerShell mostra `PS>`: con l'annuncio davanti il risultato c'è sempre
+    let powershell = "$global:__opskey_prompt = $function:prompt; function global:prompt { \
+        $r = & $global:__opskey_prompt; if (\"$r\" -eq '') { $r = 'PS>' }; \
+        $l = $ExecutionContext.SessionState.Path.CurrentLocation; \
+        if ($l.Provider.Name -eq 'FileSystem') { $r = [string][char]27 + ']9;9;NONCE;' + $l.ProviderPath + [char]7 + $r }; $r }"
+        .replace("NONCE", nonce);
     match shell {
-        "pwsh" | "powershell" => cmd.args(["-NoExit", "-Command", POWERSHELL]),
-        "cmd" => cmd.env("PROMPT", format!(r"$E]9;9;$P$E\{}", std::env::var("PROMPT").unwrap_or_else(|_| "$P$G".into()))),
-        "gitbash" => cmd.env("PROMPT_COMMAND", r#"printf '\033]9;9;%s\007' "$(pwd -W)""#),
+        "pwsh" | "powershell" => cmd.args(["-NoExit", "-Command", &powershell]),
+        "cmd" => cmd.env("PROMPT", format!(r"$E]9;9;{nonce};$P$E\{}", std::env::var("PROMPT").unwrap_or_else(|_| "$P$G".into()))),
+        "gitbash" => {
+            let own = format!(r#"printf '\033]9;9;{nonce};%s\007' "$(pwd -W)"; export -n PROMPT_COMMAND"#);
+            let inherited = std::env::var("PROMPT_COMMAND").ok().filter(|p| !p.trim().is_empty());
+            cmd.env("PROMPT_COMMAND", inherited.map_or(own.clone(), |p| format!("{p}\n{own}")));
+        }
         _ => {}
     }
 }
@@ -305,7 +317,8 @@ pub fn spawn_local(
     let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| e.to_string())?;
     let mut cmd = CommandBuilder::new(&p.program);
     cmd.args(&p.args);
-    announce_cwd(&p.id, &mut cmd);
+    let nonce = opskey_vault::new_id();
+    announce_cwd(&p.id, &nonce, &mut cmd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     if let Some(k) = &kube {
@@ -319,6 +332,10 @@ pub fn spawn_local(
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let out = Output::new(out);
+    #[cfg(windows)]
+    {
+        out.lock().unwrap().marker = format!("\x1b]9;9;{nonce};");
+    }
     let sink = out.clone();
     std::thread::spawn(move || {
         let mut buf = vec![0u8; 16 * 1024];
@@ -346,18 +363,21 @@ mod tests {
     #[test]
     fn last_whole_announcement_wins() {
         let out = super::Output::new(tauri::ipc::Channel::new(|_| Ok(())));
+        out.lock().unwrap().marker = "\x1b]9;9;N;".into();
         let after = |b: &[u8]| {
             let mut o = out.lock().unwrap();
             o.push(b.to_vec());
             o.cwd.clone().map(|p| p.to_string_lossy().into_owned())
         };
         assert_eq!(after(b"PS> "), None);
-        assert_eq!(after(b"\x1b]9;9;C:\\a\x07x\x1b]9;9;\"C:\\b c\"\x1b\\PS> ").as_deref(), Some(r"C:\b c"));
+        assert_eq!(after(b"\x1b]9;9;N;C:\\a\x07x\x1b]9;9;N;\"C:\\b c\"\x1b\\PS> ").as_deref(), Some(r"C:\b c"));
+        // senza il valore della sessione non è un annuncio della shell
+        assert_eq!(after(b"\x1b]9;9;D:\\falsa\x07\x1b]9;9;M;D:\\falsa\x07").as_deref(), Some(r"C:\b c"));
         // annuncio spezzato fra due letture: fino alla fine vale il precedente
-        assert_eq!(after(b"\x1b]9;9;D:\\nu").as_deref(), Some(r"C:\b c"));
+        assert_eq!(after(b"\x1b]9;9;N;D:\\nu").as_deref(), Some(r"C:\b c"));
         assert_eq!(after(b"ova\x07").as_deref(), Some(r"D:\nuova"));
-        assert_eq!(after(b"\x1b]9;9;\\\\server\\share\x07"), None);
-        assert_eq!(after(b"\x1b]9;9;D:\\nuova\x07").as_deref(), Some(r"D:\nuova"));
+        assert_eq!(after(b"\x1b]9;9;N;\\\\server\\share\x07"), None);
+        assert_eq!(after(b"\x1b]9;9;N;D:\\nuova\x07").as_deref(), Some(r"D:\nuova"));
         // resta valido anche quando l'annuncio è uscito dalla coda e dopo il cambio di finestra
         assert_eq!(after(&vec![b'x'; super::TAIL_MAX + 1]).as_deref(), Some(r"D:\nuova"));
         out.lock().unwrap().attach(tauri::ipc::Channel::new(|_| Ok(())));
@@ -376,6 +396,14 @@ mod tests {
             while !s.local_cwd().is_some_and(|c| c.is_dir()) {
                 assert!(start.elapsed().as_secs() < 30, "{}", p.id);
                 std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            if p.id == "gitbash" {
+                // il valore della sessione non passa ai programmi avviati
+                s.write(b"bash -c 'echo fine:${PROMPT_COMMAND:-pulito}:'\r").unwrap();
+                while !String::from_utf8_lossy(&s.out().lock().unwrap().tail.replay()).contains("fine:pulito:") {
+                    assert!(start.elapsed().as_secs() < 30, "PROMPT_COMMAND ereditata");
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
             }
             s.close();
         }
