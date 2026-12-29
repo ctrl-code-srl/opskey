@@ -42,9 +42,9 @@ const modelOptions = computed(() =>
   ai.value.provider === "local"
     ? ollamaList.value
     : ai.value.provider === "anthropic"
-      ? ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+      ? ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"]
       : ai.value.provider === "claude_cli"
-        ? ["haiku", "sonnet", "opus"]
+        ? ["haiku", "sonnet", "opus", "claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"]
         : [],
 );
 const modelRows = [
@@ -306,7 +306,7 @@ function goTo(id: string) {
         </p>
         <p v-if="ai.provider === 'claude_cli'" class="text-[12px] text-muted-foreground">
           Usa il login della CLI <code class="font-mono">claude</code> (nessuna chiave). Se non hai fatto l'accesso, esegui
-          <code class="font-mono">claude</code> una volta in un terminale.
+          <code class="font-mono">claude</code> una volta in un terminale. I nomi brevi (<code class="font-mono">opus</code>) usano la versione più recente prevista dalla CLI, quelli completi la fissano.
         </p>
 
         <div v-if="hasKey">
